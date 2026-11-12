@@ -4,7 +4,9 @@ orders and pass formulas"; built in issue #30). It reads and reports; it
 changes nothing.
 
 - Registry images: `podman auto-update --dry-run` on the host lists the
-  containers whose image has a newer digest.
+  containers whose image has a newer digest. It gets 150 s; a registry that
+  rate-limits it (Docker Hub allows 100 manifest reads an hour) shows up as a
+  failed lookup, and the rest of the report still runs.
 - Pinned tags: for a registry image whose tag holds a version (`v2.5.0`,
   `18-alpine`), the newer tags of the same shape (skopeo list-tags on the
   host).
@@ -36,7 +38,7 @@ GATHER = r"""
 set -u
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-podman auto-update --dry-run --format json </dev/null > "$d/autoupdate.json" 2> "$d/autoupdate.err"
+timeout 150 podman auto-update --dry-run --format json </dev/null > "$d/autoupdate.json" 2> "$d/autoupdate.err"
 echo $? > "$d/autoupdate.exit"
 podman ps -a --format json </dev/null > "$d/containers.json"
 podman ps -a --format '{{.ImageID}}' </dev/null | sort -u > "$d/ids"
@@ -51,8 +53,9 @@ i=0
 for repo in "$@"; do
   i=$((i+1))
   printf '%s' "$repo" > "$d/$i.repo"
-  timeout 60 skopeo list-tags "docker://$repo" </dev/null > "$d/$i.json" 2> "$d/$i.err" || true
+  (timeout 30 skopeo list-tags "docker://$repo" </dev/null > "$d/$i.json" 2> "$d/$i.err" || true) &
 done
+wait
 tar -C "$d" -cf - .
 """
 CHANNEL_TAGS = {"latest", "stable", "main", "master", "edge", "nightly", "beta", "dev"}
@@ -242,11 +245,12 @@ def main():
         autoupdate = json.loads(files["autoupdate.json"] or "[]") or []
     except ValueError:
         autoupdate = []
-    if files["autoupdate.exit"].strip() != "0":
+    au_exit = files["autoupdate.exit"].strip()
+    if au_exit != "0":
         errors.extend([line for line in files["autoupdate.err"].splitlines() if line.strip()][:10])
     if not autoupdate:
-        done("fail", "Freshness failed: podman auto-update --dry-run returned nothing. "
-                     + " ".join(errors)[:500])
+        errors.insert(0, "podman auto-update --dry-run gave no answer"
+                         + (" within 150 s" if au_exit == "124" else f" (exit {au_exit})"))
 
     pending = [u for u in autoupdate if u.get("Updated") == "pending"]
     failed_checks = [u for u in autoupdate if u.get("Updated") == "failed"]
@@ -325,11 +329,12 @@ def main():
              for r in releases]
     (out / "release-notes.md").write_text("\n".join(notes) or "No skipped releases.\n")
 
-    lines = [f"Registry images: {len(pending)} of {len(autoupdate)} have a newer digest"
-             + (": " + ", ".join(u.get("ContainerName") or u["Unit"] for u in pending) if pending else "")
-             + "." + (f" {len(failed_checks)} could not be checked: "
-                      + ", ".join(u.get("ContainerName") or u["Unit"] for u in failed_checks) + "."
-                      if failed_checks else "")]
+    lines = [(f"Registry images: {len(pending)} of {len(autoupdate)} have a newer digest"
+              + (": " + ", ".join(u.get("ContainerName") or u["Unit"] for u in pending) if pending else "")
+              + "." + (f" {len(failed_checks)} could not be checked: "
+                       + ", ".join(u.get("ContainerName") or u["Unit"] for u in failed_checks) + "."
+                       if failed_checks else ""))
+             if autoupdate else "Registry images: not checked; see the failed lookups."]
     behind = [p for p in pinned.values() if p["latest"]]
     lines.append(f"Pinned tags: {len(behind)} of {len(pinned)} have newer tags"
                  + (": " + "; ".join(f"{p['image']} → {p['latest']} ({len(p['newer'])} newer)"
