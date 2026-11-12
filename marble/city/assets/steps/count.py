@@ -3,9 +3,11 @@
 "Models": the test model allows 20 requests a minute and 50 or 1,000 a day;
 built in issue #30).
 
-Every model call that OpenCode makes for a session ends in a step-finish
-part in its database, and each new top-level session costs one more call
-for its title (opencode.json sets small_model to the pass's model). The
+OpenCode keeps every assistant message in its database. A message costs
+one model call per step-start part in it, and at least one: a call that was
+cut off writes no part. Each new top-level session costs one more call for
+its title (opencode.json sets small_model to the pass's model). Retries
+inside a call are not recorded, so the count is a floor. The
 count runs from the creation of the pass's root bead until now; the day is
 counted from 00:00 UTC, when OpenRouter's daily limit resets.
 """
@@ -36,16 +38,18 @@ def pass_start():
 
 def requests_since(db, since_ms):
     """Model requests since a time in milliseconds: (total, busiest minute)."""
-    steps = [row[0] for row in db.execute(
-        "SELECT time_created FROM part WHERE time_created >= ? "
-        "AND json_extract(data, '$.type') = 'step-finish'", (since_ms,))]
-    titles = [row[0] for row in db.execute(
+    calls = [(t, max(1, steps)) for t, steps in db.execute(
+        "SELECT m.time_created, (SELECT count(*) FROM part p WHERE p.message_id = m.id "
+        "AND json_extract(p.data, '$.type') = 'step-start') FROM message m "
+        "WHERE m.time_created >= ? AND json_extract(m.data, '$.role') = 'assistant'",
+        (since_ms,))]
+    calls += [(t, 1) for (t,) in db.execute(
         "SELECT time_created FROM session WHERE time_created >= ? AND parent_id IS NULL",
         (since_ms,))]
     minutes = {}
-    for t in steps + titles:
-        minutes[t // 60000] = minutes.get(t // 60000, 0) + 1
-    return len(steps) + len(titles), max(minutes.values(), default=0)
+    for t, n in calls:
+        minutes[t // 60000] = minutes.get(t // 60000, 0) + n
+    return sum(n for _, n in calls), max(minutes.values(), default=0)
 
 
 def main():

@@ -39,6 +39,11 @@ def bd(*args):
                           text=True, timeout=60).stdout
 
 
+def status(bead):
+    data = json.loads(bd("show", bead, "--json"))
+    return (data[0] if isinstance(data, list) else data).get("status")
+
+
 def set_metadata(bead, metadata, notes=None):
     args = ["update", bead]
     if notes is not None:
@@ -83,6 +88,14 @@ def main():
     root = os.environ.get("GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID", "")
     if not SAFE_ID.fullmatch(root):
         root = bead
+    # A runner that restarts with the factory can reach a step of a pass that
+    # close-interrupted has closed: never run it, never reopen its result.
+    if root != bead and status(root) == "closed":
+        print(f"run-step: pass {root} is closed, so {step} on {bead} does not run")
+        if status(bead) != "closed":
+            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: pass {root} was closed.")
+            bd("close", bead, "--reason", "Not run: the pass was closed")
+        return 0
     pass_dir = PASSES / root
     pass_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, MARBLE_PASS=root, MARBLE_PASS_DIR=str(pass_dir), MARBLE_STEP=step,
@@ -94,6 +107,9 @@ def main():
     outcome = result["outcome"]
     summary = str(result.get("summary") or outcome).strip()
     print(f"run-step: {step} on {bead}: {outcome}: {summary.splitlines()[0]}")
+    if status(bead) == "closed":
+        print(f"run-step: {bead} was closed while {step} ran (pass interrupted); result dropped")
+        return 0
     try:
         set_metadata(root, result.get("root_metadata") or {})
     except (subprocess.SubprocessError, OSError) as e:

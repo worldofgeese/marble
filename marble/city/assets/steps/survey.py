@@ -5,8 +5,9 @@ orders and pass formulas"; built in issue #30).
 Over SSH, capture the logs of every container on loving-kypris into the pass
 directory, count the error, warning, fatal, failure and deprecation lines,
 and group them into patterns. A pattern is such a line with its variable
-parts stripped: numbers, UUIDs, timestamps, hashes, long tokens, e-mail
-addresses, URLs, paths, quoted strings and the values of key=value fields. A
+parts stripped: numbers, UUIDs, timestamps, hashes, long tokens, the
+factory's bead ids, e-mail addresses, URLs, paths, quoted strings and the
+values of key=value fields. A
 counter that reads zero (`errors=0`, `0 failures`) and a file name
 (`error.html`) are not problem lines.
 
@@ -31,7 +32,10 @@ from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLE
 
 LABEL = "log-pattern"
 KEEP_CAPTURES = 10
-VERSION = "v1"  # bump when the matching or stripping below changes
+# Part of every pattern id. A change to the matching or stripping below gives
+# the patterns it affects new ids (and new issues); bumping VERSION would re-key
+# every pattern and duplicate every issue.
+VERSION = "v1"
 MARKER = re.compile(r"<!-- marble-pattern: (v\d+:[0-9a-f]{16}) -->")
 
 CAPTURE = r"""
@@ -60,6 +64,7 @@ DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 STRIP = [(re.compile(p), r) for p, r in [
     (r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "<uuid>"),
+    (r"\bma-(?:wisp-)?[0-9a-z]{2,8}(?:\.\d+)*\b", "<bead>"),  # the factory's own bead ids
     (r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", "<ts>"),
     (rf"\b\d{{1,2}}/{MONTH}/\d{{4}}(?::\d{{2}}:\d{{2}}:\d{{2}})?(?: [+-]\d{{4}})?", "<ts>"),
     (rf"\b{DAY},? \d{{1,2}} {MONTH} \d{{4}}\b", "<ts>"),
@@ -153,9 +158,11 @@ def issue_for(p):
     f = fence(p["pattern"])
     body = (
         f"Marble's survey found a new log pattern in `{p['container']}` "
-        f"(maintenance pass `{PASS}`, {p['lines']} lines in its capture).\n\n"
+        f"(maintenance pass `{PASS}`, {p['lines']} line{'' if p['lines'] == 1 else 's'} "
+        "in its capture).\n\n"
         "The pattern is the log line with numbers, UUIDs, timestamps, hashes, long tokens, "
-        "e-mail addresses, URLs, paths, quoted strings and key=value values stripped:\n\n"
+        "bead ids, e-mail addresses, URLs, paths, quoted strings and key=value values "
+        "stripped:\n\n"
         f"{f}text\n{p['pattern']}\n{f}\n\n"
         f"<!-- marble-pattern: {p['id']} -->\n")
     return {"title": f"Log pattern in {p['container']}: {short}", "body": body}
