@@ -6,7 +6,7 @@ and calls this script with the step's bead in GC_SCRIPT_* variables. The
 step's metadata key marble.step names a script in assets/steps/, which prints
 one JSON object on stdout:
 
-    {"outcome": "pass" or "fail", "summary": "...",
+    {"outcome": "pass", "fail" or "skipped", "summary": "...",
      "metadata": {...}, "root_metadata": {...}}
 
 This script writes the summary to the step's notes, sets gc.outcome and the
@@ -72,7 +72,7 @@ def run(step, env, pass_dir):
     (pass_dir / f"{step}.stderr").write_text(proc.stderr)
     try:
         result = json.loads(proc.stdout)
-        if not isinstance(result, dict) or result.get("outcome") not in ("pass", "fail"):
+        if not isinstance(result, dict) or result.get("outcome") not in ("pass", "fail", "skipped"):
             raise ValueError("no outcome")
     except ValueError:
         last = (proc.stderr.strip().splitlines() or ["no output"])[-1][:300]

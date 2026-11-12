@@ -100,7 +100,7 @@ def main():
                 raise ValueError("no title")
             issue = change.get("issue")
             kept.append({
-                "change_id": f"c{len(kept) + 1}", "class": cls, "title": title,
+                "pass": PASS, "change_id": f"c{len(kept) + 1}", "class": cls, "title": title,
                 "plan": " ".join(str(change.get("plan") or "").split())[:2000],
                 "files": ",".join(files), "units": ",".join(units), "check": check,
                 "issue": str(issue) if isinstance(issue, int) else "",

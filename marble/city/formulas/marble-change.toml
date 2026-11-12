@@ -1,15 +1,21 @@
 # One change of a maintenance pass (spec: Forgejo issue #27, "Change classes and
 # guards" and "Deploying a change"; built in issue #33). The plan step of
-# maintenance-pass instantiates it for each change, one at a time. The clone
-# starts clean, the maintainer commits the change, and the deploy step pushes,
-# deploys and checks it, and undoes it when its check fails.
+# maintenance-pass fans out into this expansion for each change, one at a time.
+# The clone starts clean, the maintainer commits the change, and the deploy step
+# pushes, deploys and checks it, and undoes it when its check fails.
+#
+# An expansion takes single-brace placeholders: {target} is the fan-out item's
+# step id and {change_id} etc. are the vars. Double braces would leave a stray
+# pair of braces around the value.
 formula = "marble-change"
+type = "expansion"
 description = "One change: apply, deploy, check, and undo when the check fails"
 
 [requires]
 formula_compiler = ">=2.0.0"
 
 [vars]
+pass = ""
 change_id = ""
 class = ""
 title = ""
@@ -18,41 +24,42 @@ files = ""
 units = ""
 check = ""
 
-[[steps]]
-id = "prepare"
-title = "Prepare {{change_id}}: the clone back at origin/main"
+[[template]]
+id = "{target}.prepare"
+title = "Prepare {change_id}: the clone back at origin/main"
 description = "assets/steps/prepare.py"
-metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{{change_id}}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}" }
 
-[[steps]]
-id = "apply"
-title = "Apply {{change_id}}: {{title}}"
-needs = ["prepare"]
-metadata = { "gc.run_target" = "maintainer", "marble.change" = "{{change_id}}" }
+[[template]]
+id = "{target}.apply"
+title = "Apply {change_id}: {title}"
+needs = ["{target}.prepare"]
+metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}" }
 description = """
-Make change {{change_id}} ({{class}}): {{title}}
+Make change {change_id} ({class}): {title}
 
-Plan: {{plan}}
+Plan: {plan}
 
-Files: {{files}}. Units: {{units}}. After this step, the pass deploys the change and runs
-its check on loving-kypris: `{{check}}`
+Files: {files}. Units: {units}. After this step, the pass deploys the change and runs
+its check on loving-kypris: `{check}`
 
 1. Read the `AGENTS.md` sections the change needs (`grep -n` in
    `/srv/marble/openclaw-config/AGENTS.md`).
 2. Make the change in `/srv/marble/openclaw-config`, on `main`, in the files above. Update
    `AGENTS.md` when the change alters what it says.
 3. Commit it there as one commit: `git -C /srv/marble/openclaw-config add <files>` and
-   `git -C /srv/marble/openclaw-config commit -m '<type>(<scope>): <what changed>'`. Git is
-   set up as Marble. Don't push, deploy or restart anything: the next step does that, runs
-   the check, and undoes the change when the check fails.
+   `git -C /srv/marble/openclaw-config commit -m '<type>(<scope>): <what changed>' -m 'Marble-Change: {pass}/{change_id}'`.
+   Git is set up as Marble. Keep the `Marble-Change` line exactly as it is: the next step
+   deploys only commits that carry it. Don't push, deploy or restart anything: the next
+   step does that, runs the check, and undoes the change when the check fails.
 
 If the change can't be made safely, make no commit and close this bead with
 `gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.
 """
 
-[[steps]]
-id = "deploy"
-title = "Deploy and check {{change_id}}: {{title}}"
+[[template]]
+id = "{target}.deploy"
+title = "Deploy and check {change_id}: {title}"
 description = "assets/steps/deploy.py: push, deploy, check; undo when the check fails."
-needs = ["apply"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{{change_id}}" }
+needs = ["{target}.apply"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}" }

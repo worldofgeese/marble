@@ -42,9 +42,17 @@ def mail(subject, body, loud):
 def failing(root_meta, steps):
     if root_meta.get("marble.failure") in QUIET_FAILURES:
         return []
-    return [f"{(s.get('metadata') or {}).get('marble.step')}: {(s.get('close_reason') or '')[:160]}"
-            for s in steps if (s.get("metadata") or {}).get("gc.outcome") == "fail"
-            and (s.get("metadata") or {}).get("marble.step") not in ("report", "count")]
+    # Every failed bead of the pass counts: steps by their marble.step, the
+    # rest (a model step, the fan-out's control bead) by their title.
+    out = []
+    for s in steps:
+        m = s.get("metadata") or {}
+        if m.get("gc.outcome") != "fail" or m.get("marble.step") in ("report", "count"):
+            continue
+        name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
+        reason = " ".join((s.get("close_reason") or "").split())[:160]
+        out.append(f"{name}: {reason}" if reason else name)
+    return out
 
 
 def previous_failed():

@@ -8,7 +8,10 @@ the change is the clone's commits that origin/main lacks. This step:
 
 1. drops the change when it made no commit, touches another agent's claim
    (re-read from the live checkout now) or breaks a guard: a removed health
-   check, a deleted test, or a file outside the change's files;
+   check, a deleted test, a file outside the change's files, or a commit
+   that isn't Marble's own for this change (its Marble-Change line names
+   this pass and change, so a model session that outlived its pass can't
+   slip a commit in);
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
    ~/openclaw-config, runs the drift check, installs the bundle and restarts
    the change's units when openclaw.quadlets changed, copies host units when
@@ -170,9 +173,17 @@ def main():
         git("reset", "-q", "--hard", "origin/main")
         why = "; ".join(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
         result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}.", claims=", ".join(hit + busy))
-    if git("log", "-1", "--format=%an").strip() != "Marble":
+    # Only this change's own commits go out: authored as Marble and tagged by
+    # its apply step. A model session that outlived an earlier pass can commit
+    # into the clone too; its commits carry another tag, or none.
+    tag = f"Marble-Change: {PASS}/{cid}"
+    foreign = [sha[:9] for sha in commits
+               if git("log", "-1", "--format=%an", sha) != "Marble"
+               or tag not in [l.strip() for l in git("log", "-1", "--format=%B", sha).splitlines()]]
+    if foreign:
         git("reset", "-q", "--hard", "origin/main")
-        result("skipped", "skipped", change, f"{change['title']}: the commit isn't authored as Marble.")
+        result("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
+               f"{', '.join(foreign)} aren't Marble's commits for this change (no '{tag}').")
 
     push = subprocess.run(["git", "-C", CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
