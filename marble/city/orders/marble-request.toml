@@ -1,0 +1,12 @@
+# Requests through OpenClaw (spec: Forgejo issue #27, "Requests"; built in
+# issue #35): when an open `marble` issue waits, start the request formula.
+# One at a time: assets/order-check.py holds a request back while a pass or a
+# request is open, or a scheduled pass is due. Gas City keeps the order itself
+# to one open run.
+[order]
+description = "Carry out the oldest open marble request"
+formula = "marble-request"
+trigger = "condition"
+check = "python3 assets/order-check.py request"
+check_timeout = "60s"
+schema = 1

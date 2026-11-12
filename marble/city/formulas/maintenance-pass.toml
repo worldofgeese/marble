@@ -70,7 +70,13 @@ its files are in `/srv/marble/passes/<pass>/`. Read:
 
 Focus for this pass: {{focus}}
 
-If that focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
+If `request.json` is in the pass's files, this pass is a request (a `marble` issue Tao opened
+through OpenClaw): its `title` and `body` are the focus. Plan exactly what it asks, under the
+same rules as any change below, and nothing when it asks for no change or only for an answer.
+For a request, add `"answer"` to classify.json: two to five plain sentences to Tao saying what
+you found and what the pass will change, or why it changes nothing.
+
+If the focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
 for an open log-pattern issue, a restart of a failed unit, a pinned-tag bump inside its
 major version, or a docs fix. Plan no migration and no deletion: the backup-first and
@@ -93,7 +99,7 @@ Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 
 `class` is one of log-noise, docs, config, security, secret, suppression, restart, hold,
 version-bump, migration, deletion or factory; `issue` is the log-pattern issue, if any.
-Write `{"changes": []}` when nothing is worth changing. Then close this bead with
+Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`). Then close this bead with
 `gc.outcome=pass`.
 """
 

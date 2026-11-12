@@ -4,7 +4,9 @@ built in issue #33).
 
 A Report goes to Tao when the pass applied or undid a change, the factory
 upgrade (factory-upgrade) included; a pass that
-changed nothing sends nothing. It lists one line per change (class, what
+changed nothing sends nothing. A request (marble.request on the root, issue
+#35) always sends one: first this step comments the answer and the changes on
+the request's issue and closes it. It lists one line per change (class, what
 changed, commit link, check result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, and every limit the factory widened, and it links
@@ -20,7 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, done  # noqa: E402
+from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, done, forgejo  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -71,6 +73,26 @@ def previous_failed():
     return last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES
 
 
+def answer_request(number, lines, fails):
+    """Comment the request's outcome on its issue and close it. Returns an error or None."""
+    try:
+        answer = json.loads((PASS_DIR / "classify.json").read_text()).get("answer") or ""
+    except (OSError, ValueError):
+        answer = ""
+    body = [f"Marble carried out this request in pass [{PASS}]({RUN_PAGE}).", ""]
+    body += [answer.strip() or "Classify left no answer.", "", "Changes:"] + (lines or ["- none"])
+    if fails:
+        body += ["", "Failed: " + "; ".join(fails) + "."]
+    if DRY_RUN:
+        return None
+    try:
+        forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
+        forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
+    except Exception as e:  # the request stays open and runs again
+        return f"could not answer request #{number}: {e}"[:200]
+    return None
+
+
 def main():
     root = bd_json("show", PASS)[0]
     root_meta = root.get("metadata") or {}
@@ -95,17 +117,25 @@ def main():
     except (OSError, ValueError):
         opened = []
     fails = failing(root_meta, steps)
+    request = root_meta.get("marble.request")
+    unanswered = answer_request(request, lines, fails) if request else None
 
     sent = []
-    if changed:
-        body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", "", "Changes:"] + lines
+    if changed or request:
+        body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
+        if request:
+            title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
+            body += [f"Request #{request}, {title}: {FORGEJO_WEB}/{REPO}/issues/{request}"
+                     + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
+        body += ["Changes:"] + (lines or ["- none"])
         if claims["files"] or claims["units"]:
             body += ["", "Left alone as another agent's claim: "
                      + "; ".join(filter(None, [", ".join(claims["files"]), ", ".join(claims["units"])])) + "."]
         if opened:
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
         body += ["", "Upstream issues and PRs: none. Limits widened: none."]
-        mail(f"Report for pass {PASS}", "\n".join(body), loud=False)
+        mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
+             "\n".join(body), loud=False)
         sent.append("Report")
     was_failing = previous_failed()
     if fails and not was_failing:
@@ -117,7 +147,9 @@ def main():
     summary = (f"{len([l for l in lines if not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
-    done("pass", summary, {"marble.sent": ", ".join(sent) or "none"},
+    if request:
+        summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
+    done("fail" if unanswered else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
          {"marble.failing": "yes" if fails else "no"})
 
 

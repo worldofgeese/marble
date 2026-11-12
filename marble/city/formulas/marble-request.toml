@@ -1,0 +1,28 @@
+# Marble's request (spec: Forgejo issue #27, "Requests"; built in issue #35).
+# The condition order marble-request (orders/marble-request.toml) fires it when
+# an open `marble` issue waits and no pass or request runs. It is the
+# maintenance pass with one step in front: request takes the oldest open
+# request and writes it to request.json, which classify plans as its focus.
+# The report step comments the outcome on the issue, closes it and sends the
+# Report. kind = "request" keeps the post-update factory steps off.
+formula = "marble-request"
+description = "Carry out the oldest open marble request on openclaw-config"
+extends = ["maintenance-pass"]
+
+[vars.kind]
+description = "A request runs as its own kind: no pre-update hold, no factory build"
+default = "request"
+enum = ["request"]
+
+[[steps]]
+id = "request"
+title = "Request: take the oldest open marble issue"
+description = "assets/steps/request.py: writes request.json for classify; no request ends the pass."
+metadata = { "gc.run_target" = "runner", "marble.step" = "request" }
+
+[[steps]]
+id = "pick-model"
+title = "Pick the pass's model"
+description = "assets/steps/pick-model.py: DeepSeek V4.1 Flash Free first, else the newest free Zen model."
+needs = ["request"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "pick-model", "marble.gone" = "{{gone}}" }
