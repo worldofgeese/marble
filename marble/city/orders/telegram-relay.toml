@@ -1,0 +1,8 @@
+# Marble's relay (Forgejo issue #9): every 5 minutes, send unread human mail to
+# Tao on Telegram. A script with no model.
+[order]
+description = "Send unread human mail to Tao on Telegram"
+trigger = "cooldown"
+interval = "5m"
+exec = "scripts/telegram-relay.py"
+timeout = "120s"

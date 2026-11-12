@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "provider": {
+    "openrouter": {
+      "options": {
+        "apiKey": "{file:/run/secrets/openrouter_api_key}"
+      }
+    }
+  }
+}
