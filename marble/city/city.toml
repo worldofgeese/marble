@@ -13,6 +13,11 @@ ready_delay_ms = 0
 # OpenRouter key from the mounted secret through opencode.json.
 option_defaults = { model = "openrouter/openrouter/free" }
 
+[orders]
+# mol-dog-stale-db (bd pack) is a formula order that wakes a model session every
+# 4 hours. Models run only in maintenance passes and requests.
+skip = ["mol-dog-stale-db"]
+
 [defaults]
 [defaults.rig]
 [defaults.rig.imports]

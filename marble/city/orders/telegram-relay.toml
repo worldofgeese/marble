@@ -4,5 +4,5 @@
 description = "Send unread human mail to Tao on Telegram"
 trigger = "cooldown"
 interval = "5m"
-exec = "scripts/telegram-relay.py"
+exec = "assets/telegram-relay.py"
 timeout = "120s"
