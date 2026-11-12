@@ -58,10 +58,15 @@ def failing(root_meta, steps):
 def previous_failed():
     roots = [b for b in bd_json("list", "--all", "--metadata-field", "gc.kind=workflow", "--limit", "0")
              if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.outcome")
-             and (b.get("metadata") or {}).get("marble.model")]
+             and (b.get("metadata") or {}).get("marble.model")
+             and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
     if not roots:
         return False
     last = max(roots, key=lambda b: b.get("created_at") or "")["metadata"]
+    # A pass's root can close as pass while one of its steps failed (ma-dgh), so
+    # the report step records its own verdict in marble.failing.
+    if "marble.failing" in last:
+        return last["marble.failing"] == "yes"
     return last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES
 
 
@@ -111,7 +116,8 @@ def main():
     summary = (f"{len([l for l in lines if not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
-    done("pass", summary, {"marble.sent": ", ".join(sent) or "none"})
+    done("pass", summary, {"marble.sent": ", ".join(sent) or "none"},
+         {"marble.failing": "yes" if fails else "no"})
 
 
 if __name__ == "__main__":
