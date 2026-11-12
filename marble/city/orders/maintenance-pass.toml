@@ -1,0 +1,7 @@
+# The maintenance order (spec: Forgejo issue #27). Until the schedule goes on
+# (switch-on step 10), it fires only by hand: gc order run maintenance-pass.
+[order]
+description = "Start a maintenance pass"
+formula = "maintenance-pass"
+trigger = "manual"
+schema = 1

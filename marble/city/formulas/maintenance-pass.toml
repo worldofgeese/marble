@@ -1,0 +1,29 @@
+# Marble's maintenance pass (spec: Forgejo issue #27, "Maintenance orders and
+# pass formulas"). It grows with the build: issue #30 has the survey and the
+# freshness check, which the step runner (agents/runner) runs as scripts with no
+# model, and the count of the pass's model requests. The maintenance order
+# (orders/maintenance-pass.toml) fires it with no vars and no target.
+formula = "maintenance-pass"
+description = "One maintenance pass of the openclaw-config stack on loving-kypris"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[[steps]]
+id = "survey"
+title = "Survey: capture every container's logs and group them into patterns"
+description = "assets/steps/survey.py: one Forgejo issue per new log pattern."
+metadata = { "gc.run_target" = "runner", "marble.step" = "survey" }
+
+[[steps]]
+id = "freshness"
+title = "Freshness: newer digests, newer tags and builds behind their source"
+description = "assets/steps/freshness.py: reads and reports, changes nothing."
+metadata = { "gc.run_target" = "runner", "marble.step" = "freshness" }
+
+[[steps]]
+id = "count"
+title = "Count the pass's model requests"
+description = "assets/steps/count.py: against 20 a minute and 1,000 a day."
+needs = ["survey", "freshness"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "count" }

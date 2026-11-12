@@ -1,0 +1,12 @@
+# Marble's step runner (Forgejo issue #30): it runs the mechanical steps of a
+# maintenance pass (survey, freshness, the model request count) as scripts, with
+# no model. A formula step reaches it with the metadata gc.run_target = "runner"
+# and names its script in marble.step (assets/run-step.py). One process runs one
+# step and exits; the reconciler starts the next while routed steps remain.
+scope = "city"
+start_command = "gc agent-script --script {{.ConfigDir}}/assets/runner.yaml"
+lifecycle = "one_shot"
+nudge = "Check your hook for a pass step."
+idle_timeout = "10m"
+min_active_sessions = 0
+max_active_sessions = 1

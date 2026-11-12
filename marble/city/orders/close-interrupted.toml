@@ -1,0 +1,11 @@
+# At every factory start, close the passes and requests that a restart cut off,
+# marked interrupted, before their orders fire again (spec: Forgejo issue #27,
+# "Maintenance orders and pass formulas"; built in issue #30). A script with no
+# model.
+[order]
+description = "Close every pass and request left open, as interrupted"
+trigger = "event"
+on = "controller.started"
+exec = "assets/close-interrupted.py"
+timeout = "120s"
+schema = 1

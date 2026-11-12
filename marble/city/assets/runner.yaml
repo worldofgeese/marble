@@ -1,0 +1,19 @@
+description: |
+  Marble's step runner (agents/runner, Forgejo issue #30). One process is one
+  step: claim the pass step on the hook, run the script it names through
+  run-step.py, which closes the step with its outcome, and exit. With nothing
+  on the hook, exit so the reconciler can stop the session.
+
+schema_version: v1
+
+turns:
+  - when:
+      hook: has_work
+    do:
+      - bd_claim: "{bead.id}"
+      - shell: 'exec python3 "${GC_CITY:?}/assets/run-step.py"'
+      - exit: 0
+  - when:
+      hook: empty
+    do:
+      - exit: 0

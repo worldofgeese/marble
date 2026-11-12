@@ -8,9 +8,14 @@ install_agent_hooks = ["opencode"]
 [providers]
 [providers.opencode]
 base = "builtin:opencode"
-ready_delay_ms = 0
+# Gas City 1.5.1 passes --model (and --session on resume) to `opencode acp`,
+# which OpenCode 1.19.5 rejects, so no ACP session starts (Forgejo issue #30).
+# Sessions run on the tmux transport instead, where the OpenCode TUI takes both.
+supports_acp = false
 # Test model while the build runs (Forgejo issue #13). OpenCode reads the
-# OpenRouter key from the mounted secret through opencode.json.
+# OpenRouter key from the mounted secret through opencode.json, which also sets
+# small_model (session titles) to this model: the key has credits, so a title
+# must never go to a paid model.
 option_defaults = { model = "openrouter/openrouter/free" }
 
 [orders]
