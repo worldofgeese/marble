@@ -3,7 +3,9 @@
 # scripts (assets/steps/); the maintainer (agents/maintainer) runs the model
 # steps on the pass's model. The plan step fans out into marble-change, one
 # change at a time. The maintenance order (orders/maintenance-pass.toml) fires
-# it with no vars and no target, so every var has a default.
+# it with no vars and no target, so every var has a default. After verify, the
+# post-update pass builds, rehearses and ships the factory's next image
+# (factory-build, factory-upgrade; issue #34).
 formula = "maintenance-pass"
 description = "One maintenance pass of the openclaw-config stack on loving-kypris"
 
@@ -72,7 +74,9 @@ If that focus isn't empty, plan exactly that change and nothing else. Otherwise 
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
 for an open log-pattern issue, a restart of a failed unit, a pinned-tag bump inside its
 major version, or a docs fix. Plan no migration and no deletion: the backup-first and
-rehearsal guards they need aren't built yet, and the plan step drops them. Registry digests need no change: the nightly `podman auto-update`
+rehearsal guards they need aren't built yet, and the plan step drops them. Plan no change to the factory's
+image (`marble/Containerfile` and its tag): the post-update pass's factory steps build, rehearse
+and ship it, and the plan step drops such a change. Registry digests need no change: the nightly `podman auto-update`
 applies them. Before the nightly updates (pre-update), prefer holds, backups and reading
 what the updates bring; start no migration or deletion after 23:15 UTC.
 
@@ -123,10 +127,24 @@ needs = ["plan"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "verify" }
 
 [[steps]]
+id = "factory-build"
+title = "Factory: build the next image ({{kind}} pass)"
+description = "assets/steps/factory-build.py: the post-update pass raises the factory's tools and builds a new tag."
+needs = ["verify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "factory-build", "marble.kind" = "{{kind}}" }
+
+[[steps]]
+id = "factory-upgrade"
+title = "Factory: rehearse the new image and ship it"
+description = "assets/steps/factory-upgrade.py: on a copy of the factory's data; marble-upgrade@<pass> restarts after the pass."
+needs = ["factory-build"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "factory-upgrade" }
+
+[[steps]]
 id = "report"
 title = "Report to Tao"
 description = "assets/steps/report.py: a Report when the pass changed something, Notices for failing passes."
-needs = ["verify"]
+needs = ["factory-upgrade"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "report" }
 
 [[steps]]

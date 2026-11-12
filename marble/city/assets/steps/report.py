@@ -2,7 +2,8 @@
 """Write the pass's Report and its Notices (spec: Forgejo issue #27, "Messages";
 built in issue #33).
 
-A Report goes to Tao when the pass applied or undid a change; a pass that
+A Report goes to Tao when the pass applied or undid a change, the factory
+upgrade (factory-upgrade) included; a pass that
 changed nothing sends nothing. It lists one line per change (class, what
 changed, commit link, check result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
@@ -74,7 +75,7 @@ def main():
     root = bd_json("show", PASS)[0]
     root_meta = root.get("metadata") or {}
     steps = bd_json("list", "--all", "--metadata-field", f"gc.root_bead_id={PASS}", "--limit", "0")
-    deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") == "deploy"),
+    deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") in ("deploy", "factory-upgrade")),
                      key=lambda s: (s.get("metadata") or {}).get("marble.change", ""))
     lines, changed = [], False
     for s in deploys:

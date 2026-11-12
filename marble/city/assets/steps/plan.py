@@ -11,7 +11,8 @@ classify writes classify.json in the pass directory:
 
 A change is dropped, with its reason in the summary, when it names an unknown
 class, touches a claimed file or unit, leaves a path inside the repository,
-has no check, or is a migration or a deletion. Those two classes need the
+has no check, changes the factory's image (marble/Containerfile: the
+factory steps own it), or is a migration or a deletion. Those two classes need the
 backup-first guard (run the volume's Zerobyte job, read the new snapshot back)
 and a rehearsal on a copy, and no step does either yet, so a pass never makes
 them (follow-up of issue #33). At most MAX_CHANGES go ahead, one at a time: this step's
@@ -39,6 +40,8 @@ CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "ho
 NEEDS_BACKUP = {"migration", "deletion"}
 UNIT = re.compile(r"[\w@.-]+\.(service|timer|container|socket)")
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
+# factory-build and factory-upgrade own the factory's image (issue #34).
+FACTORY_IMAGE = {"marble/Containerfile"}
 
 
 def clean_path(p):
@@ -95,6 +98,8 @@ def main():
             check = " ".join(str(change.get("check") or "").split())
             if not check:
                 raise ValueError("no check")
+            if FACTORY_IMAGE & set(files):
+                raise ValueError("the factory's image is built, rehearsed and shipped by the factory steps")
             if cls in NEEDS_BACKUP:
                 raise ValueError("a migration or deletion needs the backup-first and rehearsal guards, "
                                  "which no step runs yet")
