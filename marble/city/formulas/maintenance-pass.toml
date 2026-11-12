@@ -71,8 +71,8 @@ Focus for this pass: {{focus}}
 If that focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
 for an open log-pattern issue, a restart of a failed unit, a pinned-tag bump inside its
-major version, or a docs fix. Plan a migration or a deletion only when the backup-first
-guard is available. Registry digests need no change: the nightly `podman auto-update`
+major version, or a docs fix. Plan no migration and no deletion: the backup-first and
+rehearsal guards they need aren't built yet, and the plan step drops them. Registry digests need no change: the nightly `podman auto-update`
 applies them. Before the nightly updates (pre-update), prefer holds, backups and reading
 what the updates bring; start no migration or deletion after 23:15 UTC.
 

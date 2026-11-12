@@ -27,7 +27,10 @@ cd ~/openclaw-config || exit 3
 echo '== status'; git status --porcelain=v1 --untracked-files=all
 echo '== ahead'; git fetch -q origin 2>/dev/null; git diff --name-only origin/main...HEAD 2>/dev/null
 echo '== drift'; ./quadlet-drift.py </dev/null 2>&1 | grep -E '^DRIFT|^MISSING|^EXTRA|no drift' | head -50
-echo '== failed'; systemctl --user list-units --failed --plain --no-legend 2>/dev/null | awk '{print $1}'
+# Podman's transient health-check units (<container id>-<hex>.service) fail while a
+# container starts; the container's health status is what counts.
+echo '== failed'; systemctl --user list-units --failed --plain --no-legend 2>/dev/null | awk '{print $1}' \
+  | grep -Ev '^[0-9a-f]{64}-[0-9a-f]+[.](service|timer)$'
 echo '== unhealthy'; podman ps --filter health=unhealthy --format '{{.Names}}' </dev/null
 echo '== end'
 """

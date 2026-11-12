@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, done, host  # noqa: E402
 
 READ = r"""
-echo '== failed'; systemctl --user list-units --failed --plain --no-legend 2>/dev/null | awk '{print $1}'
+# Podman's transient health-check units (<container id>-<hex>.service) fail while a
+# container starts; the container's health status is what counts.
+echo '== failed'; systemctl --user list-units --failed --plain --no-legend 2>/dev/null | awk '{print $1}' \
+  | grep -Ev '^[0-9a-f]{64}-[0-9a-f]+[.](service|timer)$'
 echo '== unhealthy'; podman ps --filter health=unhealthy --format '{{.Names}}' </dev/null
 """
 

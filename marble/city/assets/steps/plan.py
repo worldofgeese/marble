@@ -11,8 +11,10 @@ classify writes classify.json in the pass directory:
 
 A change is dropped, with its reason in the summary, when it names an unknown
 class, touches a claimed file or unit, leaves a path inside the repository,
-has no check, or needs a backup first while the backup-first guard is
-unavailable. At most MAX_CHANGES go ahead, one at a time: this step's
+has no check, or is a migration or a deletion. Those two classes need the
+backup-first guard (run the volume's Zerobyte job, read the new snapshot back)
+and a rehearsal on a copy, and no step does either yet, so a pass never makes
+them (follow-up of issue #33). At most MAX_CHANGES go ahead, one at a time: this step's
 gc.output_json feeds the formula marble-change for each.
 
 The verify step must wait for those changes, but a formula can't name the
@@ -93,8 +95,9 @@ def main():
             check = " ".join(str(change.get("check") or "").split())
             if not check:
                 raise ValueError("no check")
-            if cls in NEEDS_BACKUP and not context.get("backup_guard"):
-                raise ValueError("needs a backup first, and the backup-first guard is unavailable")
+            if cls in NEEDS_BACKUP:
+                raise ValueError("a migration or deletion needs the backup-first and rehearsal guards, "
+                                 "which no step runs yet")
             title = " ".join(str(change.get("title") or "").split())[:120]
             if not title:
                 raise ValueError("no title")

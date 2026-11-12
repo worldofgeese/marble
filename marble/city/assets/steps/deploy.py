@@ -8,7 +8,7 @@ the change is the clone's commits that origin/main lacks. This step:
 
 1. drops the change when it made no commit, touches another agent's claim
    (re-read from the live checkout now) or breaks a guard: a removed health
-   check, a deleted test, a file outside the change's files, or a commit
+   check, a deleted test or watchdog file, a file outside the change's files, or a commit
    that isn't Marble's own for this change (its Marble-Change line names
    this pass and change, so a model session that outlived its pass can't
    slip a commit in);
@@ -80,6 +80,8 @@ def guard_violations(diff_range, files):
             problems.append(f"{path} is not one of the change's files")
         if status.startswith("D") and re.search(r"(^|/)(tests?|.*test.*\.\w+)$", path):
             problems.append(f"deletes the test {path}")
+        if status.startswith("D") and "watchdog" in path:
+            problems.append(f"deletes the watchdog's {path}")
     removed = [l for l in git("diff", "-U0", diff_range, "--", "openclaw.quadlets").splitlines()
                if l.startswith("-") and not l.startswith("---")]
     if any(re.match(r"-\s*(HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout)=", l)
