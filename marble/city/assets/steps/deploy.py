@@ -201,7 +201,8 @@ def main():
                commit=head, check="passed")
 
     # Undo: revert this change's commits, push and deploy again.
-    why = out or "the check failed"
+    # The Report names the check that failed (spec: "Messages"), or the deploy error.
+    why = err or f"`{change['check'][:200]}`" + (f": {out[-200:]}" if out else "")
     try:
         for sha in reversed(commits):
             git("revert", "--no-edit", sha)
