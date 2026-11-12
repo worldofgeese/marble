@@ -55,6 +55,6 @@ fi
 printf '%s\n' "${tracked[@]}" > "$manifest"
 
 case "$mode" in
-  --init) cd "$city" && gc init --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city" ;;
+  --init) cd "$city" && gc init --name marble --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city" ;;
   apply) if [ "$changed" = 1 ]; then gc --city "$city" reload; else echo "nothing to apply"; fi ;;
 esac
