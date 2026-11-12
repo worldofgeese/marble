@@ -41,16 +41,17 @@ health='curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-connrefused --ret
 cleanup() { podman rm -f -t 10 $c >/dev/null 2>&1; podman volume rm -f $c-home $c-work >/dev/null 2>&1; }
 start() {
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
-    -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health"
+    -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
 in_city() { podman exec -w /srv/marble/city $c "$@"; }
 errors() { jq -r '.results[] | select(.status == "error") | .name' 2>/dev/null | sort; }
 cleanup; trap cleanup EXIT
 podman exec -w /srv/marble/city marble timeout 120 gc doctor --json 2>/dev/null | errors >/tmp/$c.live &
+# A live store: files can go while tar reads them, which only warns.
 podman volume create $c-home >/dev/null && podman volume create $c-work >/dev/null &&
 podman run --rm --network none --user 0 --entrypoint sh -v openclaw_marble_home:/from/home:ro \
   -v openclaw_marble_work:/from/work:ro -v $c-home:/to/home -v $c-work:/to/work "$new" \
-  -c 'cp -a /from/home/. /to/home/ && cp -a /from/work/. /to/work/' \
+  -c 'for v in home work; do tar -C /from/$v --ignore-failed-read -cf - . 2>/dev/null | tar -C /to/$v -xpf - || exit 1; done' \
   && echo "ok copied the factory's volumes" || { echo "fail could not copy the factory's volumes"; exit 0; }
 start "$new" && echo "ok /health answers on $new" || { echo "fail /health doesn't answer on $new"; exit 0; }
 in_city timeout 90 bd migrate schema >/dev/null 2>&1 && echo "ok bd migrate schema" || echo "fail bd migrate schema"
