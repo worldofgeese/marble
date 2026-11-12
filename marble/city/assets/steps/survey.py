@@ -209,6 +209,8 @@ def main():
         known[p["id"]] = issue["number"]
         opened.append(issue["number"])
     write(patterns)
+    (PASS_DIR / "survey" / "opened.json").write_text(
+        json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
     size = sum(f.stat().st_size for f in logs_dir.glob("*.log"))
     summary = [

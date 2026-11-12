@@ -1,9 +1,9 @@
 # Marble's maintenance pass (spec: Forgejo issue #27, "Maintenance orders and
-# pass formulas"). It grows with the build: the model pick (issue #31), the
-# survey and the freshness check (issue #30), which the step runner
-# (agents/runner) runs as scripts, and the count of the pass's model requests.
-# The maintenance order (orders/maintenance-pass.toml) fires it with no vars and
-# no target, so every var has a default.
+# pass formulas"). The step runner (agents/runner) runs the mechanical steps as
+# scripts (assets/steps/); the maintainer (agents/maintainer) runs the model
+# steps on the pass's model. The plan step fans out into marble-change, one
+# change at a time. The maintenance order (orders/maintenance-pass.toml) fires
+# it with no vars and no target, so every var has a default.
 formula = "maintenance-pass"
 description = "One maintenance pass of the openclaw-config stack on loving-kypris"
 
@@ -12,6 +12,15 @@ formula_compiler = ">=2.0.0"
 
 [vars.gone]
 description = "Models to treat as gone from OpenCode's no-key list, comma-separated (rehearsals)"
+default = ""
+
+[vars.kind]
+description = "Which pass: pre-update (before the nightly updates) or post-update (after them)"
+default = "post-update"
+enum = ["pre-update", "post-update"]
+
+[vars.focus]
+description = "One change to make, in words (a request or a rehearsal); empty lets classify pick"
 default = ""
 
 [[steps]]
@@ -35,8 +44,93 @@ needs = ["pick-model"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "freshness" }
 
 [[steps]]
+id = "context"
+title = "Context: claims, failed units, open log-pattern issues"
+description = "assets/steps/context.py: another agent's uncommitted files and drifted units are claims."
+needs = ["survey", "freshness"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "context" }
+
+[[steps]]
+id = "classify"
+title = "Classify: pick this {{kind}} pass's changes"
+needs = ["context"]
+metadata = { "gc.run_target" = "maintainer" }
+description = """
+Decide the changes of this {{kind}} pass. The pass is `gc.root_bead_id` on this bead, and
+its files are in `/srv/marble/passes/<pass>/`. Read:
+
+- `context.json`: claims (files and units another agent is working on: never plan a change
+  that touches them), failed units, unhealthy containers, the open log-pattern issues, and
+  whether the backup-first guard is available;
+- `survey/patterns.json`: every container's log patterns, with their Forgejo issues;
+- `freshness/freshness.json` and `freshness/release-notes.md`: newer digests and tags,
+  builds behind their source, and the notes of every skipped release.
+
+Focus for this pass: {{focus}}
+
+If that focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
+3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
+for an open log-pattern issue, a restart of a failed unit, a pinned-tag bump inside its
+major version, or a docs fix. Plan a migration or a deletion only when the backup-first
+guard is available. Registry digests need no change: the nightly `podman auto-update`
+applies them. Before the nightly updates (pre-update), prefer holds, backups and reading
+what the updates bring; start no migration or deletion after 23:15 UTC.
+
+For each change, find the files in `/srv/marble/openclaw-config` that hold it (grep
+`AGENTS.md` and `openclaw.quadlets`), and write its check: one shell command that runs on
+loving-kypris and exits 0 only when the change works, such as
+`systemctl --user is-active foo.service` or
+`test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0`.
+
+Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
+
+    {"changes": [{"class": "log-noise", "title": "what changes", "plan": "what to change, where and why",
+                  "files": ["openclaw.quadlets"], "units": ["foo.service"], "check": "...", "issue": 123}]}
+
+`class` is one of log-noise, docs, config, security, secret, suppression, restart, hold,
+version-bump, migration, deletion or factory; `issue` is the log-pattern issue, if any.
+Write `{"changes": []}` when nothing is worth changing. Then close this bead with
+`gc.outcome=pass`.
+"""
+
+[[steps]]
+id = "plan"
+title = "Plan: check the changes and hand them on, one at a time"
+description = "assets/steps/plan.py: drops a change that touches a claim or breaks a guard."
+needs = ["classify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "plan" }
+
+[steps.on_complete]
+for_each = "output.changes"
+bond = "marble-change"
+sequential = true
+
+[steps.on_complete.vars]
+change_id = "{item.change_id}"
+class = "{item.class}"
+title = "{item.title}"
+plan = "{item.plan}"
+files = "{item.files}"
+units = "{item.units}"
+check = "{item.check}"
+
+[[steps]]
+id = "verify"
+title = "Verify: nothing broke during the pass"
+description = "assets/steps/verify.py: failed units and unhealthy containers against the context step."
+needs = ["plan"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "verify" }
+
+[[steps]]
+id = "report"
+title = "Report to Tao"
+description = "assets/steps/report.py: a Report when the pass changed something, Notices for failing passes."
+needs = ["verify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "report" }
+
+[[steps]]
 id = "count"
 title = "Count the pass's model requests"
 description = "assets/steps/count.py: OpenCode's database since the pass started."
-needs = ["survey", "freshness"]
+needs = ["report"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "count" }

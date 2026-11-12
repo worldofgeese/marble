@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Deploy one change, check it and undo it when its check fails (spec: Forgejo
+issue #27, "Change classes and guards" and "Deploying a change"; built in
+issue #33). The step after a change's apply step in marble-change.
+
+The apply step commits the change in the factory's clone without pushing, so
+the change is the clone's commits that origin/main lacks. This step:
+
+1. drops the change when it made no commit, touches another agent's claim
+   (re-read from the live checkout now) or breaks a guard: a removed health
+   check, a deleted test, or a file outside the change's files;
+2. pushes to main as Marble and deploys over SSH: fast-forwards the live
+   ~/openclaw-config, runs the drift check, installs the bundle and restarts
+   the change's units when openclaw.quadlets changed, copies host units when
+   systemd/user changed, and applies the city config when marble/city changed;
+3. runs the change's check on the host, and the change's units must be active;
+4. undoes a change whose check fails: reverts its commits, pushes and deploys
+   again. An undo that fails, and a fast-forward that fails, are loud Notices.
+
+The result is in the step's metadata (marble.result: applied, undone,
+undo-failed, skipped or failed), which the report step reads. An undone change
+is a step that did its job; only a failed undo or deploy fails the step.
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, done, host  # noqa: E402
+
+CLONE = "/srv/marble/openclaw-config"
+CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
+ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
+CHECK_TIMEOUT = 120
+
+
+def git(*args, check=True):
+    proc = subprocess.run(["git", "-C", CLONE, *args], capture_output=True, text=True, timeout=120)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
+    return proc.stdout.strip()
+
+
+def notice(subject, body, loud=True):
+    subprocess.run(["gc", "mail", "send", "human", "-s",
+                    ("" if loud else "[silent] ") + f"Marble: {subject}", "-m", body,
+                    "--dedup", f"marble-{re.sub(r'[^a-z]+', '-', subject.lower())[:40]}-{PASS}"],
+                   cwd=CITY, capture_output=True, timeout=60)
+
+
+def live_claims():
+    proc = host("cd ~/openclaw-config && git status --porcelain=v1 --untracked-files=all && "
+                "./quadlet-drift.py </dev/null 2>&1 | grep -E '^(DRIFT|MISSING|EXTRA)' || true", timeout=90)
+    if proc.returncode != 0:
+        raise RuntimeError(f"could not read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
+    files, units = set(), set()
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        if re.match(r"^(DRIFT|MISSING|EXTRA)\s", line):
+            units.add(line.split()[1])
+        elif len(line) > 3:
+            files.add(line[3:].split(" -> ")[-1].strip('"'))
+    return files, units
+
+
+def guard_violations(diff_range, files):
+    problems = []
+    changed = git("diff", "--name-status", diff_range).splitlines()
+    allowed = set(files) | ALWAYS_ALLOWED
+    for line in changed:
+        status, path = line.split("\t", 1)
+        path = path.split("\t")[-1]
+        if path not in allowed:
+            problems.append(f"{path} is not one of the change's files")
+        if status.startswith("D") and re.search(r"(^|/)(tests?|.*test.*\.\w+)$", path):
+            problems.append(f"deletes the test {path}")
+    removed = [l for l in git("diff", "-U0", diff_range, "--", "openclaw.quadlets").splitlines()
+               if l.startswith("-") and not l.startswith("---")]
+    if any(re.match(r"-\s*(HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout)=", l)
+           for l in removed):
+        problems.append("removes a health check from openclaw.quadlets")
+    return problems
+
+
+def deploy(paths, units):
+    """Fast-forward the live checkout and install what the commits touched."""
+    quadlets = "openclaw.quadlets" in paths
+    host_units = sorted(p for p in paths if p.startswith("systemd/user/"))
+    script = ["set -u", "cd ~/openclaw-config",
+              "./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?",
+              "git pull -q --ff-only || exit 10"]
+    if quadlets:
+        script += ["[ $d -eq 0 ] || { cat /tmp/marble-drift.$$; exit 11; }",
+                   "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
+                   "systemctl --user daemon-reload || exit 12"]
+    for p in host_units:
+        script += [f"cp {p} ~/.config/systemd/user/ || exit 12"]
+    if host_units:
+        script += ["systemctl --user daemon-reload || exit 12"]
+    if units and (quadlets or host_units):
+        script += ["systemctl --user restart " + " ".join(units) + " || exit 13"]
+    script += ["rm -f /tmp/marble-drift.$$"]
+    proc = host("\n".join(script), timeout=300)
+    err = (proc.stdout + proc.stderr).decode(errors="replace").strip()[-400:]
+    if proc.returncode == 10:
+        notice("a deploy stopped: the fast-forward failed",
+               f"Pass {PASS} pushed to main, but `git pull --ff-only` in ~/openclaw-config failed, so "
+               f"nothing was installed. {err[-300:]}")
+        return "the fast-forward of the live checkout failed"
+    if proc.returncode == 11:
+        return f"the drift check shows units another agent changed: {err[-200:]}"
+    if proc.returncode != 0:
+        return f"the install failed (exit {proc.returncode}): {err}"
+    if any(p.startswith("marble/city/") for p in paths):
+        out = subprocess.run([f"{CLONE}/marble/city-apply.sh"], cwd=CLONE, capture_output=True,
+                             text=True, timeout=180)
+        if out.returncode != 0:
+            return f"city-apply.sh failed: {(out.stdout + out.stderr).strip()[-300:]}"
+    return None
+
+
+def check(command, units):
+    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
+    if units:
+        script += " && systemctl --user is-active --quiet " + " ".join(units)
+    proc = host(script, timeout=CHECK_TIMEOUT + 30)
+    return proc.returncode == 0, (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
+
+
+def result(outcome, res, change, summary, **extra):
+    meta = {"marble.result": res, "marble.change": change["change_id"], "marble.class": change["class"],
+            "marble.title": change["title"], "marble.issue": change.get("issue", "")}
+    meta.update({f"marble.{k}": v for k, v in extra.items()})
+    done(outcome, summary, meta)
+
+
+def main():
+    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+    try:
+        change = next(c for c in json.loads((PASS_DIR / "plan.json").read_text())["changes"]
+                      if c["change_id"] == cid)
+    except (OSError, ValueError, StopIteration, KeyError) as e:
+        done("fail", f"Change {cid!r} is not in plan.json: {e}")
+    files = [f for f in change["files"].split(",") if f]
+    units = [u for u in change["units"].split(",") if u]
+    git("fetch", "-q", "origin")
+    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+        git("checkout", "-q", "main")
+    # Leftovers the apply step didn't commit are not part of the change.
+    git("checkout", "-q", "--", ".")
+    git("clean", "-q", "-fd")
+    commits = git("rev-list", "--reverse", "origin/main..HEAD").split()
+    if not commits:
+        git("reset", "-q", "--hard", "origin/main")
+        result("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
+    diff_range = "origin/main..HEAD"
+    paths = git("diff", "--name-only", diff_range).split()
+    try:
+        claimed_files, claimed_units = live_claims()
+    except RuntimeError as e:
+        git("reset", "-q", "--hard", "origin/main")
+        result("fail", "failed", change, f"{change['title']}: {e}")
+    hit = sorted(set(paths) & claimed_files)
+    busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
+    problems = guard_violations(diff_range, files)
+    if hit or busy or problems:
+        git("reset", "-q", "--hard", "origin/main")
+        why = "; ".join(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
+        result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}.", claims=", ".join(hit + busy))
+    if git("log", "-1", "--format=%an").strip() != "Marble":
+        git("reset", "-q", "--hard", "origin/main")
+        result("skipped", "skipped", change, f"{change['title']}: the commit isn't authored as Marble.")
+
+    push = subprocess.run(["git", "-C", CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
+                          text=True, timeout=120)
+    if push.returncode != 0:
+        git("reset", "-q", "--hard", "origin/main")
+        result("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
+    head = git("rev-parse", "HEAD")
+    link = f"{FORGEJO_WEB}/{REPO}/commit/{head}"
+    err = deploy(paths, units)
+    ok, out = (False, err) if err else check(change["check"], units)
+    if ok:
+        result("pass", "applied", change, f"{change['class']}: {change['title']}. Commit {link}. Check passed.",
+               commit=head, check="passed")
+
+    # Undo: revert this change's commits, push and deploy again.
+    why = out or "the check failed"
+    try:
+        for sha in reversed(commits):
+            git("revert", "--no-edit", sha)
+        git("push", "-q", "origin", "HEAD:main")
+        undo_err = deploy(paths, units)
+        if undo_err:
+            raise RuntimeError(undo_err)
+    except (RuntimeError, subprocess.SubprocessError) as e:
+        notice("an undo failed",
+               f"Pass {PASS}: {change['title']} ({link}) failed its check ({why[:200]}), and undoing it "
+               f"failed too: {str(e)[:300]}")
+        result("fail", "undo-failed", change, f"{change['title']}: the check failed ({why}) and the undo "
+               f"failed: {e}", commit=head, check="failed")
+    revert = git("rev-parse", "HEAD")
+    result("pass", "undone", change, f"{change['class']}: {change['title']}. Commit {link} failed its check "
+           f"({why}), so it was undone by {FORGEJO_WEB}/{REPO}/commit/{revert}.",
+           commit=head, revert=revert, check="failed")
+
+
+if __name__ == "__main__":
+    main()

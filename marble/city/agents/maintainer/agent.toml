@@ -1,0 +1,11 @@
+# Marble's maintainer (Forgejo issue #33): the model steps of a maintenance pass,
+# classify and apply, on the pass's model. A formula step reaches it with
+# gc.run_target = "maintainer"; the step's description is the task. It works in
+# the city directory and edits the factory's clone by absolute path; BEADS_DIR
+# keeps bd on the city's store, where the pass's beads live.
+scope = "city"
+nudge = "Check your hook for a maintenance step."
+idle_timeout = "30m"
+min_active_sessions = 0
+max_active_sessions = 1
+env = { BEADS_DIR = "/srv/marble/city/.beads" }
