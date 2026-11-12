@@ -2,12 +2,5 @@
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
   "share": "disabled",
-  "small_model": "openrouter/openrouter/free",
-  "provider": {
-    "openrouter": {
-      "options": {
-        "apiKey": "{file:/run/secrets/openrouter_api_key}"
-      }
-    }
-  }
+  "small_model": "opencode/deepseek-v4.1-flash-free"
 }

@@ -39,9 +39,13 @@ def bd(*args):
                           text=True, timeout=60).stdout
 
 
-def status(bead):
+def show(bead):
     data = json.loads(bd("show", bead, "--json"))
-    return (data[0] if isinstance(data, list) else data).get("status")
+    return data[0] if isinstance(data, list) else data
+
+
+def status(bead):
+    return show(bead).get("status")
 
 
 def set_metadata(bead, metadata, notes=None):
@@ -90,11 +94,16 @@ def main():
         root = bead
     # A runner that restarts with the factory can reach a step of a pass that
     # close-interrupted has closed: never run it, never reopen its result.
-    if root != bead and status(root) == "closed":
-        print(f"run-step: pass {root} is closed, so {step} on {bead} does not run")
+    # A pass whose model pick failed (marble.failure) skips its other steps,
+    # except the request count.
+    pass_bead = show(root) if root != bead else {}
+    failure = (pass_bead.get("metadata") or {}).get("marble.failure")
+    if pass_bead.get("status") == "closed" or (failure and step != "count"):
+        why = f"pass {root} was closed" if pass_bead.get("status") == "closed" else failure
+        print(f"run-step: {step} on {bead} does not run: {why}")
         if status(bead) != "closed":
-            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: pass {root} was closed.")
-            bd("close", bead, "--reason", "Not run: the pass was closed")
+            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
+            bd("close", bead, "--reason", f"Not run: {why}")
         return 0
     pass_dir = PASSES / root
     pass_dir.mkdir(parents=True, exist_ok=True)

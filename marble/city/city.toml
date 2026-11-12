@@ -12,11 +12,10 @@ base = "builtin:opencode"
 # which OpenCode 1.19.5 rejects, so no ACP session starts (Forgejo issue #30).
 # Sessions run on the tmux transport instead, where the OpenCode TUI takes both.
 supports_acp = false
-# Test model while the build runs (Forgejo issue #13). OpenCode reads the
-# OpenRouter key from the mounted secret through opencode.json, which also sets
-# small_model (session titles) to this model: the key has credits, so a title
-# must never go to a paid model.
-option_defaults = { model = "openrouter/openrouter/free" }
+# The production model (Forgejo issues #15 and #31): Zen's free DeepSeek through
+# OpenCode with no key, so no paid model is reachable. Each pass picks its model
+# (assets/steps/pick-model.py) and records it on its root bead as marble.model.
+option_defaults = { model = "opencode/deepseek-v4.1-flash-free" }
 
 [orders]
 # mol-dog-stale-db (bd pack) is a formula order that wakes a model session every
