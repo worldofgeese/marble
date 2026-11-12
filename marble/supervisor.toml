@@ -1,0 +1,10 @@
+# Marble's Gas City supervisor (copied to ~/.gc/supervisor.toml at every start).
+# The API and dashboard listen on the container's address and stay read-only:
+# without allow_mutations nothing on openclaw_default or the tailnet can drive
+# the factory, and gc inside the container writes its store directly
+# (Forgejo issue #18, "Visibility of passes"). Docktail serves port 8372 on the
+# tailnet as marble.
+[supervisor]
+bind = "0.0.0.0"
+port = 8372
+allowed_hosts = ["marble", "marble.hound-celsius.ts.net"]

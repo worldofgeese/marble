@@ -1,0 +1,13 @@
+# Marble's shell on the host (Forgejo issue #10, "Host access"):
+# worldofgeese@loving-kypris with the factory's own key. The key's forced
+# command (marble/host-shell.sh) records every command in the host journal.
+Host loving-kypris host
+    HostName host.containers.internal
+    Port 22
+    User worldofgeese
+    IdentityFile /run/secrets/factory_ssh_key
+    IdentitiesOnly yes
+    HostKeyAlias loving-kypris
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30

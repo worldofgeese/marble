@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+# gh with Tao's public_repo token (factory_github_token), read at call time so
+# that the token stays out of every other process's environment.
+GH_TOKEN=$(cat /run/secrets/factory_github_token) exec /usr/local/libexec/gh "$@"
