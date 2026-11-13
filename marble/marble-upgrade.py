@@ -87,6 +87,7 @@ def install():
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
     if proc.returncode != 0:
         raise RuntimeError(f"podman quadlet install failed: {(proc.stdout + proc.stderr).strip()[-300:]}")
+    run(str(REPO / "quadlet-drift.py"), "--prune", timeout=600)  # units the bundle no longer holds (issue #232)
     run("systemctl", "--user", "daemon-reload")
     return None
 

@@ -13,8 +13,10 @@ the change is the clone's commits that origin/main lacks. This step:
    this pass and change, so a model session that outlived its pass can't
    slip a commit in);
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
-   ~/openclaw-config, runs the drift check, installs the bundle and restarts
-   the change's units when openclaw.quadlets changed, copies host units when
+   ~/openclaw-config, runs the drift check, installs the bundle, removes the
+   installed units that the bundle no longer holds (`quadlet-drift.py --prune`)
+   and restarts the change's units that still exist when openclaw.quadlets
+   changed, copies host units when
    systemd/user changed, and applies the city config when marble/city changed;
 3. runs the change's check on the host, and the change's units must be active,
    or, for a oneshot unit such as a quadlet .build unit, have succeeded;
@@ -113,13 +115,20 @@ def deploy(paths, units):
     if quadlets:
         script += ["[ $d -eq 0 ] || { cat /tmp/marble-drift.$$; exit 11; }",
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
+                   "./quadlet-drift.py --prune </dev/null >/dev/null || exit 12",
                    "systemctl --user daemon-reload || exit 12"]
     for p in host_units:
         script += [f"cp {p} ~/.config/systemd/user/ || exit 12"]
     if host_units:
         script += ["systemctl --user daemon-reload || exit 12"]
     if units and (quadlets or host_units):
-        script += ["systemctl --user restart " + " ".join(units) + " || exit 13"]
+        # Restart only the units that still exist: an undo that reverts an added
+        # unit removes it, so it has nothing to restart (issue #232). A unit that
+        # is missing after a forward deploy fails the change's check instead.
+        script += ["set --", "for u in " + " ".join(map(shlex.quote, units)) + "; do",
+                   '  [ "$(systemctl --user show -P LoadState -- "$u")" = not-found ] || set -- "$@" "$u"',
+                   "done",
+                   '[ $# -eq 0 ] || systemctl --user restart -- "$@" || exit 13']
     script += ["rm -f /tmp/marble-drift.$$"]
     proc = host("\n".join(script), timeout=300)
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
