@@ -58,6 +58,16 @@ def set_metadata(bead, metadata, notes=None):
         bd(*args)
 
 
+def skip_model_steps(root, why):
+    """Close the pass's open model steps (classify) before they come ready: a
+    model step can't skip itself when the model doesn't answer (issue #38)."""
+    steps = json.loads(bd("list", "--all", "--json", "--limit", "0",
+                          "--metadata-field", f"gc.root_bead_id={root}") or "[]")
+    for s in steps:
+        meta = s.get("metadata") or {}
+        if s.get("status") != "closed" and meta.get("gc.run_target") == "maintainer":
+            set_metadata(s["id"], {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
+            bd("close", s["id"], "--reason", f"Not run: {why}")
 def run(step, env, pass_dir):
     script = STEPS / f"{step}.py"
     if not re.fullmatch(r"[a-z][a-z-]*", step) or not script.is_file():
@@ -95,12 +105,14 @@ def main():
     # A runner that restarts with the factory can reach a step of a pass that
     # close-interrupted has closed: never run it, never reopen its result.
     # A pass whose model pick failed (marble.failure) skips its other steps,
-    # except the request count.
+    # except the request count; its model steps are closed here too.
     pass_bead = show(root) if root != bead else {}
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")
     if pass_bead.get("status") == "closed" or (failure and step != "count"):
         why = f"pass {root} was closed" if pass_bead.get("status") == "closed" else failure
         print(f"run-step: {step} on {bead} does not run: {why}")
+        if failure and pass_bead.get("status") != "closed":
+            skip_model_steps(root, why)
         if status(bead) != "closed":
             set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
             bd("close", bead, "--reason", f"Not run: {why}")
