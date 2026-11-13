@@ -79,6 +79,8 @@ you found and what the pass will change, or why it changes nothing.
 Tao reads the `answer`, each `title` and each `plan` in the Report. Write them with the
 `simple-english` skill, in Plain mode: load it with the skill tool before you write
 classify.json. Keep file names, unit names, commands and quoted log lines exactly as they are.
+Before you save it, run the skill's self-check on the answer, each title and each plan: no
+sentence over 20 words (split it), no `etc.` or `e.g.`, no semicolon, no contraction.
 
 If the focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer

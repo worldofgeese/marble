@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, done, forgejo  # noqa: E402
+from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, sentences  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -53,7 +53,7 @@ def failing(root_meta, steps):
         if m.get("gc.outcome") != "fail" or m.get("marble.step") in ("report", "count"):
             continue
         name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
-        reason = " ".join((s.get("close_reason") or "").split())[:160]
+        reason = clip(s.get("close_reason") or "", 160)
         out.append(f"{name}: {reason}" if reason else name)
     return out
 
@@ -80,9 +80,9 @@ def answer_request(number, lines, fails):
     except (OSError, ValueError):
         answer = ""
     body = [f"Marble carried out this request in pass [{PASS}]({RUN_PAGE}).", ""]
-    body += [answer.strip() or "The classify step wrote no answer.", "", "Changes:"] + (lines or ["- none"])
+    body += [answer.strip() or "Marble wrote no answer to this request.", "", "Changes:"] + (lines or ["- none"])
     if fails:
-        body += ["", "Failed: " + "; ".join(fails) + "."]
+        body += ["", "Failed: " + sentences(fails)]
     if DRY_RUN:
         return None
     try:
@@ -130,7 +130,9 @@ def main():
         body += ["Changes:"] + (lines or ["- none"])
         if claims["files"] or claims["units"]:
             body += ["", "Left alone as another agent's claim: "
-                     + "; ".join(filter(None, [", ".join(claims["files"]), ", ".join(claims["units"])])) + "."]
+                     + " and ".join(filter(None, [("files " if claims["files"] else "") + ", ".join(claims["files"]),
+                                                  ("units " if claims["units"] else "") + ", ".join(claims["units"])]))
+                     + "."]
         if opened:
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
         body += ["", "Upstream issues and PRs: none. Limits widened: none."]
@@ -139,7 +141,7 @@ def main():
         sent.append("Report")
     was_failing = previous_failed()
     if fails and not was_failing:
-        mail("passes are failing", f"Pass {PASS} failed: " + "; ".join(fails) + f". {RUN_PAGE}", loud=True)
+        mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         sent.append("failing Notice")
     elif not fails and was_failing:
         mail("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", loud=False)

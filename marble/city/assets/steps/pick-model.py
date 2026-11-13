@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PASS, done  # noqa: E402
+from _common import PASS, clip, done, sentences  # noqa: E402
 
 PREFERRED = "opencode/deepseek-v4.1-flash-free"
 # Each provider: its OpenCode id, its name for Tao, whether one limit covers
@@ -112,13 +112,13 @@ def probe(model):
         data = err.get("data") or {}
         code = data.get("statusCode")
         message = str(data.get("message", ""))
-        detail = f"{err.get('name')} {code or ''}: {message[:160]}".strip()
+        detail = f"{err.get('name')} {code or ''}: {clip(message, 160)}".strip()
         if (err.get("name") == "APIError" and isinstance(code, int) and 400 <= code < 500
                 and code != 429 and not data.get("isRetryable") and not QUOTA.search(message)):
             return "rejected", detail
         return "temporary", detail
     if proc.returncode != 0 or not any(e.get("type") == "step_finish" for e in events):
-        return "temporary", f"opencode run exited {proc.returncode}: {proc.stderr.strip()[-160:]}"
+        return "temporary", f"opencode run exited {proc.returncode}: {clip(proc.stderr, 160, tail=True)}"
     return "ok", "answered the probe"
 
 
@@ -188,9 +188,9 @@ def main():
             notice("no free model is left",
                    f"No provider lists a free model that the factory may use, so pass {PASS} "
                    "ended and changed nothing. When a free model appears, passes start again "
-                   "by themselves. What the pick found: " + "; ".join(tried) + ".")
-        done("fail", "No free model is left: " + "; ".join(tried or ["every list is empty"])
-                     + ". The pass ends and changes nothing.",
+                   "by themselves. What the pick found: " + sentences(tried))
+        done("fail", "No free model is left. " + sentences(tried or ["Every list is empty"])
+                     + " The pass ends and changes nothing.",
              root_metadata={"marble.model": "none", "marble.failure": "no-free-model"})
 
     picked, temporary, skip = None, False, set()
@@ -209,14 +209,14 @@ def main():
         temporary = temporary or result == "temporary"
         if result == "temporary" and next(p[2] for p in PROVIDERS if p[0] == provider):
             skip.add(provider)
-            tried.append(f"one limit covers every free model of {labels[provider]}, "
+            tried.append(f"One limit covers every free model of {labels[provider]}, "
                          "so the pick skips the others")
     if picked is None:
         if temporary:
-            done("fail", "Every candidate failed (" + "; ".join(tried) + "). The pass ends and "
+            done("fail", "Every candidate failed. " + sentences(tried) + " The pass ends and "
                          "changes nothing. The next pass tries again.",
                  root_metadata={"marble.failure": "model-temporary"})
-        done("fail", "Every candidate rejected the probe: " + "; ".join(tried) + ".",
+        done("fail", "Every candidate rejected the probe. " + sentences(tried),
              root_metadata={"marble.failure": "model-rejected"})
 
     model, provider, meta = picked
@@ -228,15 +228,15 @@ def main():
                      "nothing. The next pass tries again.",
              root_metadata={"marble.failure": "model-temporary"})
     summary = f"Picked {model} ({name}, on {labels[provider]})" + (
-        ", the production model." if model == PREFERRED else ", because " + "; ".join(tried) + ".")
+        ", the production model." if model == PREFERRED else ". " + sentences(tried))
     if before is not None and before != model:
         if model == PREFERRED:
             subject, body = (f"passes are back on {name}",
                              f"{PREFERRED} on OpenCode Zen answers again, so pass {PASS} runs on it.")
         else:
             subject, body = (f"passes moved to {name} on {labels[provider]}",
-                             f"Pass {PASS} runs on {model}, a free model on {labels[provider]}, "
-                             f"because " + "; ".join(tried) + ". When DeepSeek on OpenCode Zen "
+                             f"Pass {PASS} runs on {model}, a free model on {labels[provider]}. "
+                             "What the pick found: " + sentences(tried) + " When DeepSeek on OpenCode Zen "
                              "answers again, passes go back to it.")
         notice(subject, body)
         summary += f" Passes moved from {before}. Tao got a silent Notice."

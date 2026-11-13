@@ -29,6 +29,22 @@ def done(outcome, summary, metadata=None, root_metadata=None):
     sys.exit(0)
 
 
+def clip(text, limit, tail=False):
+    """text on one line, cut at a word boundary to at most limit characters. The cut
+    side gets "...": the start with tail=True (the end of an error is its news)."""
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    if tail:
+        return "... " + text[len(text) - limit:].partition(" ")[2]
+    return text[:limit].rpartition(" ")[0] + " ..."
+
+
+def sentences(items):
+    """Items as sentences, for a text a person reads (no semicolon lists)."""
+    return " ".join(i if i.endswith(".") else i + "." for i in (str(i).strip() for i in items) if i)
+
+
 def host(script, timeout=180):
     """Run a bash script on loving-kypris as worldofgeese (marble/ssh_config,
     Host host); its forced command records it in the host journal. Returns

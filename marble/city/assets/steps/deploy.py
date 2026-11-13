@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, done, host  # noqa: E402
+from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, host, sentences  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
@@ -122,21 +122,21 @@ def deploy(paths, units):
         script += ["systemctl --user restart " + " ".join(units) + " || exit 13"]
     script += ["rm -f /tmp/marble-drift.$$"]
     proc = host("\n".join(script), timeout=300)
-    err = (proc.stdout + proc.stderr).decode(errors="replace").strip()[-400:]
+    err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
     if proc.returncode == 10:
         notice("a deploy stopped: the fast-forward failed",
                f"Pass {PASS} pushed to main, but `git pull --ff-only` in ~/openclaw-config failed, so "
-               f"the deploy installed nothing. {err[-300:]}")
+               f"the deploy installed nothing. {clip(err, 300, tail=True)}")
         return "the fast-forward of the live checkout failed"
     if proc.returncode == 11:
-        return f"the drift check shows units another agent changed: {err[-200:]}"
+        return f"the drift check shows units another agent changed: {clip(err, 200, tail=True)}"
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):
         out = subprocess.run([f"{CLONE}/marble/city-apply.sh"], cwd=CLONE, capture_output=True,
                              text=True, timeout=180)
         if out.returncode != 0:
-            return f"city-apply.sh failed: {(out.stdout + out.stderr).strip()[-300:]}"
+            return f"city-apply.sh failed: {clip(out.stdout + out.stderr, 300, tail=True)}"
     return None
 
 
@@ -145,7 +145,7 @@ def check(command, units):
     if units:
         script += f" && bash -c {shlex.quote(UNITS_UP)} units " + " ".join(map(shlex.quote, units))
     proc = host(script, timeout=CHECK_TIMEOUT + 30)
-    return proc.returncode == 0, (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
+    return proc.returncode == 0, clip((proc.stdout + proc.stderr).decode(errors="replace"), 300, tail=True)
 
 
 def result(outcome, res, change, summary, **extra):
@@ -186,8 +186,8 @@ def main():
     problems = guard_violations(diff_range, files)
     if hit or busy or problems:
         git("reset", "-q", "--hard", "origin/main")
-        why = "; ".join(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
-        result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}.", claims=", ".join(hit + busy))
+        why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
+        result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}", claims=", ".join(hit + busy))
     # Only this change's own commits go out: authored as Marble and tagged by
     # its apply step. A model session that outlived an earlier pass can commit
     # into the clone too; its commits carry another tag, or none.
@@ -215,7 +215,7 @@ def main():
 
     # Undo: revert this change's commits, push and deploy again.
     # The Report names the check that failed (spec: "Messages"), or the deploy error.
-    why = err or f"`{change['check'][:200]}`" + (f": {out[-200:]}" if out else "")
+    why = err or f"`{clip(change['check'], 200)}`" + (f": {clip(out, 200, tail=True)}" if out else "")
     try:
         for sha in reversed(commits):
             git("revert", "--no-edit", sha)
@@ -225,8 +225,8 @@ def main():
             raise RuntimeError(undo_err)
     except (RuntimeError, subprocess.SubprocessError) as e:
         notice("an undo failed",
-               f"Pass {PASS}: {change['title']} ({link}) failed its check ({why[:200]}), and undoing it "
-               f"failed too: {str(e)[:300]}")
+               f"Pass {PASS}: {change['title']} ({link}) failed its check ({clip(why, 200)}), and undoing it "
+               f"failed too: {clip(e, 300, tail=True)}")
         result("fail", "undo-failed", change, f"{change['title']}: the check failed ({why}) and the undo "
                f"failed: {e}", commit=head, check="failed")
     revert = git("rev-parse", "HEAD")
