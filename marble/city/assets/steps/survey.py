@@ -7,9 +7,12 @@ directory, count the error, warning, fatal, failure and deprecation lines,
 and group them into patterns. A pattern is such a line with its variable
 parts stripped: numbers, UUIDs, timestamps, hashes, long tokens, the
 factory's bead ids, e-mail addresses, URLs, paths, quoted strings and the
-values of key=value fields. A
-counter that reads zero (`errors=0`, `0 failures`) and a file name
-(`error.html`) are not problem lines.
+values of key=value fields, the value of a `--tag` option (Zerobyte's random job
+tags), and the `<level> [agent] <time>` prefix of the copy that Zerobyte's
+agent logs of a line. A counter that reads zero (`errors=0`, `0 failures`), a
+file name (`error.html`) and the value of a command-line option
+(`-o LogLevel=ERROR`, `--log-level=error`) are not problem lines; a
+key=value field that is not an option (`level=warning`) still counts.
 
 Each new pattern gets one Forgejo issue labelled log-pattern, which holds
 the pattern but never a raw log line; a pattern that already has an issue,
@@ -57,6 +60,9 @@ SUBWORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 ZERO_AFTER = re.compile(r"\s*[=:]\s*0(?![0-9.])")
 FILE_AFTER = re.compile(r"\.(?:html?|log|js|ts|py|json|txt|md|css|ya?ml|toml)\b")
 ZERO_BEFORE = re.compile(r"(?:^|\s)(?:0|no|zero)\s+$", re.I)
+# The word is the value of a command-line option: `-o LogLevel=ERROR`, `--log-level=error`,
+# also inside another option's value (`-o sftp.args=-o LogLevel=ERROR`).
+OPTION_BEFORE = re.compile(r"(?<![^\s='\"])(?:-{1,2}[\w.-]+=|-\w\s+[\w.-]+=)$")
 
 MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?"
          r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b")
@@ -76,20 +82,24 @@ STRIP = [(re.compile(p), r) for p, r in [
     (r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+", "<url>"),
     (r"(?<![\w.<>/-])[\w.~-]*(?:/[\w.%@+~-]+)+/?", "<path>"),
     (r"(?<=[\w.-]=)[^\s,;)\]}<]+", "<v>"),
+    (r"(?<=--tag )[^\s,;)\]}<]+", "<v>"),  # restic's --tag: a random id per Zerobyte job
     (r"\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}", "<token>"),
     (r"\b(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}\b", "<hex>"),
     (r"\d+", "<n>"),
     (r"\s+", " "),
+    (r"^<ts> \w+ \[agent\] (?=<ts> )", ""),  # Zerobyte's agent copy of a server line
 ]]
 
 
 def is_problem(line):
+    line = ANSI.sub("", line)  # a coloured level word (`\x1b[31merror`) counts too
     for m in TOKEN.finditer(line):
         words = {w.lower() for part in m.group().split("_") for w in SUBWORD.findall(part)}
         if not KEYWORDS & words:
             continue
         if (ZERO_AFTER.match(line, m.end()) or FILE_AFTER.match(line, m.end())
-                or ZERO_BEFORE.search(line, 0, m.start())):
+                or ZERO_BEFORE.search(line, 0, m.start())
+                or OPTION_BEFORE.search(line, 0, m.start())):
             continue
         return True
     return False
