@@ -40,7 +40,9 @@ c=marble-rehearsal
 health='curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 3 http://127.0.0.1:8372/health'
 cleanup() { podman rm -f -t 10 $c >/dev/null 2>&1; podman volume rm -f $c-home $c-work >/dev/null 2>&1; }
 start() {
+  # opencode.json reads the NVIDIA key file: without it, OpenCode can't start (issue #211).
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
+    --secret nvidia_api_key,uid=1000,gid=1000,mode=0400 \
     -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
 in_city() { podman exec -w /srv/marble/city $c "$@"; }

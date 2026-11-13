@@ -2,5 +2,12 @@
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
   "share": "disabled",
-  "small_model": "opencode/deepseek-v4.1-flash-free"
+  "model": "{file:/srv/marble/model}",
+  "small_model": "{file:/srv/marble/model}",
+  "provider": {
+    "nvidia": {
+      "options": { "apiKey": "{file:/run/secrets/nvidia_api_key}" },
+      "whitelist": ["nvidia/nemotron-3-ultra-550b-a55b", "minimaxai/minimax-m3.1-flash"]
+    }
+  }
 }

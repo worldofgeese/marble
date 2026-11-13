@@ -28,7 +28,7 @@ default = ""
 [[steps]]
 id = "pick-model"
 title = "Pick the pass's model"
-description = "assets/steps/pick-model.py: DeepSeek V4.1 Flash Free first, else the newest free Zen model."
+description = "assets/steps/pick-model.py: DeepSeek V4.1 Flash Free first, then the other free Zen models, then free NVIDIA models."
 metadata = { "gc.run_target" = "runner", "marble.step" = "pick-model", "marble.gone" = "{{gone}}" }
 
 [[steps]]

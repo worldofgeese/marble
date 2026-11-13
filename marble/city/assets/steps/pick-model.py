@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""Pick the pass's model (spec: Forgejo issue #27, "Models"; built in issue #31).
+"""Pick the pass's model (spec: Forgejo issue #27, "Models"; built in issues
+#31, #159 and #211).
 
-Passes run on Zen's free models through OpenCode with no key: without a key,
-OpenCode lists only free models and can't reach a paid one. The pick reads
-that list (`opencode models opencode --verbose`) and sends the candidate one
-probe request (`opencode run`):
+Passes run only on free models, through OpenCode. The candidates, in order:
 
-- DeepSeek V4.1 Flash Free is first. When it has left the list, or Zen
-  rejects it with a client error other than 429, the pass takes the newest
-  model in the list by release date, which must pass the same probe.
-- A temporary failure (a 429, a 5xx, a timeout or an unknown error) ends the
-  pass with nothing changed and no message: the next pass is the retry.
-- An empty list ends the pass with nothing changed, and one Notice says that
-  no free model is left. Passes resume by themselves when one appears.
+1. OpenCode Zen with no key: DeepSeek V4.1 Flash Free, then the other free Zen
+   models, newest first. Without a key, OpenCode lists only free Zen models.
+2. The NVIDIA API catalog (key nvidia_api_key): the models in FALLBACKS, in
+   order. Each one did a whole classify in a probe before it went on the list.
+   The catalog's trial endpoints have rate limits and send no bill.
 
-The pick goes to the root bead as marble.model, for the pass's model steps.
-When it differs from the previous pass's model, one silent Notice tells Tao
-(also when passes go back to DeepSeek). The formula var `gone` names models
-to treat as gone, comma-separated, for rehearsals. A pass that ends here
-records marble.failure on its root bead, and run-step.py then skips its
-other steps except the request count.
+The pick reads each provider's list (`opencode models <provider> --verbose`:
+its free, active models) and sends a candidate one probe request (`opencode
+run`). A candidate that fails the probe moves the pick to the next one. A
+quota, rate or timeout failure on Zen skips the other Zen models too, because
+one free limit covers all of them. When every candidate fails, the pass ends
+with nothing changed and no message: the next pass is the retry. When no
+provider lists a free model, one Notice says that no free model is left.
+
+The pick goes to /srv/marble/model, which OpenCode reads as `model` and
+`small_model` (marble/city/opencode.json), so the pass's model steps run on
+it. The city sets no `option_defaults` model, so Gas City passes no --model.
+The pick closes the maintainer's open sessions first: a session started for
+an earlier pass keeps the model it started with. The pick also goes to the
+root bead as marble.model. When it differs from the previous pass's model,
+one silent Notice tells Tao the model and the provider. The formula var `gone`
+names models to treat as gone, comma-separated, for rehearsals. A pass that
+ends here records marble.failure on its root bead, and run-step.py then skips
+its other steps except the request count.
 """
 import json
 import os
@@ -27,15 +35,29 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, done  # noqa: E402
 
 PREFERRED = "opencode/deepseek-v4.1-flash-free"
+# Each provider: its OpenCode id, its name for Tao, whether one limit covers
+# all its free models, and the models it may use (None: every free model it
+# lists). A provider that can send a bill never goes here (issue #211).
+PROVIDERS = [
+    ("opencode", "OpenCode Zen", True, None),
+    ("nvidia", "the NVIDIA API catalog", False,
+     ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/minimaxai/minimax-m3.1-flash"]),
+]
+MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
-PROBE_TIMEOUT = 100
+PROBE_TIMEOUT = 60
+# run-step.py stops a step after 270 s: start no probe that can end after this.
+DEADLINE = 230
 PROBE_TITLE = "marble-probe"  # count.py: a titled session costs no title request
+QUOTA = re.compile(r"usage limit|usage exceeded|rate limit|quota", re.I)
+START = time.monotonic()
 
 
 def run(*args, timeout=60, cwd=CITY):
@@ -48,14 +70,16 @@ def bd_json(*args):
     return json.loads(out) if out else []
 
 
-def free_models():
-    """OpenCode's no-key list: {id: metadata}, free and active models only."""
-    proc = run("opencode", "models", "opencode", "--verbose", timeout=90, cwd=tempfile.gettempdir())
+def free_models(provider):
+    """One provider's list in OpenCode: {id: metadata}, free and active models only."""
+    proc = run("opencode", "models", provider, "--verbose", timeout=90, cwd=tempfile.gettempdir())
     if proc.returncode != 0:
-        raise RuntimeError(f"opencode models exited {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        raise RuntimeError(f"opencode models {provider} exited {proc.returncode}: "
+                           f"{proc.stderr.strip()[-200:]}")
     models, current, lines = {}, None, []
-    for line in proc.stdout.splitlines() + ["opencode/"]:
-        if re.fullmatch(r"opencode/\S*", line.strip()):
+    head = re.compile(re.escape(provider) + r"/\S*")
+    for line in proc.stdout.splitlines() + [f"{provider}/"]:
+        if head.fullmatch(line.strip()):
             if current:
                 models[current] = json.loads("\n".join(lines))
             current, lines = line.strip(), []
@@ -68,7 +92,8 @@ def free_models():
 
 def probe(model):
     """One request through OpenCode: 'ok', 'rejected' (a client error other
-    than 429) or 'temporary', with a detail."""
+    than 429) or 'temporary' (a quota or rate error, a 5xx, a timeout, an
+    unknown error), with a detail."""
     with tempfile.TemporaryDirectory(prefix="marble-probe-") as tmp:
         try:
             proc = run("opencode", "run", "-m", model, "--format", "json", "--title", PROBE_TITLE,
@@ -86,9 +111,10 @@ def probe(model):
         err = errors[0]
         data = err.get("data") or {}
         code = data.get("statusCode")
-        detail = f"{err.get('name')} {code or ''}: {str(data.get('message', ''))[:160]}".strip()
+        message = str(data.get("message", ""))
+        detail = f"{err.get('name')} {code or ''}: {message[:160]}".strip()
         if (err.get("name") == "APIError" and isinstance(code, int) and 400 <= code < 500
-                and code != 429 and not data.get("isRetryable")):
+                and code != 429 and not data.get("isRetryable") and not QUOTA.search(message)):
             return "rejected", detail
         return "temporary", detail
     if proc.returncode != 0 or not any(e.get("type") == "step_finish" for e in events):
@@ -110,63 +136,108 @@ def notice(subject, body):
         "--dedup", f"marble-model-{PASS}", timeout=60).check_returncode()
 
 
-def name_of(models, mid):
-    return (models.get(mid) or {}).get("name") or mid
+def candidates(gone, tried):
+    """[(model, provider, metadata)] in order. Writes what it skips to tried."""
+    out = []
+    for provider, label, _, allowed in PROVIDERS:
+        try:
+            models = free_models(provider)
+        except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
+            tried.append(f"{label}: cannot read its model list ({e})")
+            continue
+        for mid in gone & set(models):
+            tried.append(f"{mid}: treated as gone")
+        models = {mid: m for mid, m in models.items() if mid not in gone}
+        if allowed is not None:
+            order = [mid for mid in allowed if mid in models]
+        else:
+            order = sorted(models, key=lambda mid: (models[mid].get("release_date") or "", mid),
+                           reverse=True)
+            if PREFERRED in order:
+                order.remove(PREFERRED)
+                order.insert(0, PREFERRED)
+        if provider == "opencode" and PREFERRED not in order and PREFERRED not in gone:
+            tried.append(f"{PREFERRED}: not in the no-key list")
+        out += [(mid, provider, models[mid]) for mid in order]
+    return out
+
+
+def use(model):
+    """Make the pass's model steps run on model: write the model file and close
+    the maintainer's open sessions, which keep the model they started with."""
+    MODEL_FILE.write_text(model + "\n")
+    listing = json.loads(run("gc", "session", "list", "--json", "--template", "maintainer").stdout)
+    for s in listing.get("sessions") or []:
+        if not s.get("closed"):
+            run("gc", "session", "close", s["id"]).check_returncode()
 
 
 def main():
     gone = {g.strip() for g in os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_GONE", "").split(",")
             if g.strip()}
-    try:
-        models = {mid: m for mid, m in free_models().items() if mid not in gone}
-    except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
-        done("fail", f"Cannot read the model list of OpenCode: {e}. The pass ends and changes "
-                     "nothing. The next pass tries again.",
-             root_metadata={"marble.failure": "model-temporary"})
+    # OpenCode can't read its config while the model file is missing.
+    if not MODEL_FILE.exists():
+        MODEL_FILE.write_text(PREFERRED + "\n")
+    tried = []
+    found = candidates(gone, tried)
     before = previous_model()
+    labels = {p: label for p, label, _, _ in PROVIDERS}
 
-    if not models:
+    if not found:
         if before != "none":
             notice("no free model is left",
-                   f"The no-key model list of OpenCode is empty, so pass {PASS} ended and changed "
-                   "nothing. When a free model appears, passes start again by themselves.")
-        done("fail", "No free model is left in the no-key list of OpenCode. The pass ends and "
-                     "changes nothing.",
+                   f"No provider lists a free model that the factory may use, so pass {PASS} "
+                   "ended and changed nothing. When a free model appears, passes start again "
+                   "by themselves. What the pick found: " + "; ".join(tried) + ".")
+        done("fail", "No free model is left: " + "; ".join(tried or ["every list is empty"])
+                     + ". The pass ends and changes nothing.",
              root_metadata={"marble.model": "none", "marble.failure": "no-free-model"})
 
-    tried = []
-    candidates = [PREFERRED] if PREFERRED in models else []
-    if not candidates:
-        tried.append(f"{PREFERRED}: not in the no-key list"
-                     + (" (treated as gone)" if PREFERRED in gone else ""))
-    newest = max(models, key=lambda mid: (models[mid].get("release_date") or "", mid))
-    if newest not in candidates:
-        candidates.append(newest)
-    for model in candidates:
+    picked, temporary, skip = None, False, set()
+    for model, provider, meta in found:
+        if provider in skip:
+            continue
+        if time.monotonic() - START + PROBE_TIMEOUT > DEADLINE:
+            tried.append(f"{model}: not probed, the step has no time left")
+            temporary = True
+            break
         result, detail = probe(model)
         if result == "ok":
+            picked = (model, provider, meta)
             break
         tried.append(f"{model}: {detail}")
-        if result == "temporary":
-            done("fail", f"The model failed for a temporary reason ({'; '.join(tried)}). The pass "
-                         "ends and changes nothing. The next pass tries again.",
+        temporary = temporary or result == "temporary"
+        if result == "temporary" and next(p[2] for p in PROVIDERS if p[0] == provider):
+            skip.add(provider)
+            tried.append(f"one limit covers every free model of {labels[provider]}, "
+                         "so the pick skips the others")
+    if picked is None:
+        if temporary:
+            done("fail", "Every candidate failed (" + "; ".join(tried) + "). The pass ends and "
+                         "changes nothing. The next pass tries again.",
                  root_metadata={"marble.failure": "model-temporary"})
-    else:
-        done("fail", "Zen rejected every candidate: " + "; ".join(tried) + ".",
+        done("fail", "Every candidate rejected the probe: " + "; ".join(tried) + ".",
              root_metadata={"marble.failure": "model-rejected"})
 
-    summary = f"Picked {model} ({name_of(models, model)})" + (
-        ", the production model." if model == PREFERRED else
-        f", the newest free model (released {models[model].get('release_date')}), because "
-        + "; ".join(tried) + ".")
+    model, provider, meta = picked
+    name = meta.get("name") or model
+    try:
+        use(model)
+    except (subprocess.SubprocessError, ValueError, OSError, KeyError) as e:
+        done("fail", f"Cannot put the model steps on {model}: {e}. The pass ends and changes "
+                     "nothing. The next pass tries again.",
+             root_metadata={"marble.failure": "model-temporary"})
+    summary = f"Picked {model} ({name}, on {labels[provider]})" + (
+        ", the production model." if model == PREFERRED else ", because " + "; ".join(tried) + ".")
     if before is not None and before != model:
         if model == PREFERRED:
-            subject, body = (f"passes are back on {name_of(models, model)}",
-                             f"{PREFERRED} is usable again, so pass {PASS} runs on it.")
+            subject, body = (f"passes are back on {name}",
+                             f"{PREFERRED} on OpenCode Zen answers again, so pass {PASS} runs on it.")
         else:
-            subject, body = (f"passes moved to {name_of(models, model)}",
-                             f"Pass {PASS} runs on {model}, the newest free Zen model, because "
-                             + "; ".join(tried) + ". When DeepSeek returns, passes go back to it.")
+            subject, body = (f"passes moved to {name} on {labels[provider]}",
+                             f"Pass {PASS} runs on {model}, a free model on {labels[provider]}, "
+                             f"because " + "; ".join(tried) + ". When DeepSeek on OpenCode Zen "
+                             "answers again, passes go back to it.")
         notice(subject, body)
         summary += f" Passes moved from {before}. Tao got a silent Notice."
     done("pass", summary, {"marble.model": model},
