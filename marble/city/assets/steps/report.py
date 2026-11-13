@@ -15,6 +15,9 @@ the pass's run page. Reports are silent.
 A failing pass is loud, once when failures start; the first pass that works
 again says so, silently. A pass that ended on a temporary model error, or for
 lack of a free model, counts as neither: its pick step handled the message.
+A pass whose model stopped answering (marble.stalled, set by stall-watch.py,
+issue #228) counts as neither too. Its request stays open and runs again, and
+its Report, if it sends one, says where the model stopped.
 """
 import json
 import subprocess
@@ -118,7 +121,11 @@ def main():
         opened = []
     fails = failing(root_meta, steps)
     request = root_meta.get("marble.request")
-    unanswered = answer_request(request, lines, fails) if request else None
+    stalled = root_meta.get("marble.stalled")
+    if request and stalled:  # no answer: the request runs again
+        unanswered = f"the model stopped answering in {stalled}"
+    else:
+        unanswered = answer_request(request, lines, fails) if request else None
 
     sent = []
     if changed or request:
@@ -128,6 +135,8 @@ def main():
             body += [f"Request #{request}, {title}: {FORGEJO_WEB}/{REPO}/issues/{request}"
                      + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
         body += ["Changes:"] + (lines or ["- none"])
+        if stalled:
+            body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
         if claims["files"] or claims["units"]:
             body += ["", "Left alone as another agent's claim: "
                      + " and ".join(filter(None, [("files " if claims["files"] else "") + ", ".join(claims["files"]),
@@ -151,7 +160,7 @@ def main():
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
     if request:
         summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
-    done("fail" if unanswered else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
+    done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
          {"marble.failing": "yes" if fails else "no"})
 
 

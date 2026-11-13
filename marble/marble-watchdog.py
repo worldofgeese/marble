@@ -6,8 +6,9 @@ Spec: Forgejo issue #27, "Watchdog" (decided in issues #9 and #11, built in
 the factory container. It speaks when:
 
 - no pass has reached its last step (the `count` step) for 24 hours. A pass
-  whose model pick failed ends early and doesn't count, so a long free-model
-  outage counts as no pass;
+  whose model pick failed ends early and doesn't count, and neither does a pass
+  whose model stopped answering (marble.stalled, issue #228), so a long
+  free-model outage counts as no pass;
 - `human` mail has waited unsent for an hour (the relay isn't sending);
 - it can't reach the factory (`podman exec marble` fails or hangs).
 
@@ -84,7 +85,8 @@ def last_finished_pass():
             continue
         shown = factory("bd", "show", root, "--json")
         shown = shown[0] if isinstance(shown, list) and shown else shown or {}
-        if not (shown.get("metadata") or {}).get("marble.failure"):
+        meta = shown.get("metadata") or {}
+        if not (meta.get("marble.failure") or meta.get("marble.stalled")):
             return root, parse_time(step["closed_at"])
     return None, None
 

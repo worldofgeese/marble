@@ -32,6 +32,8 @@ PASSES = Path("/srv/marble/passes")
 # that, so that it can still be closed as failed.
 STEP_TIMEOUT = 270
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+from workflows import skip_model_steps  # noqa: E402
 
 
 def bd(*args):
@@ -58,18 +60,6 @@ def set_metadata(bead, metadata, notes=None):
         bd(*args)
 
 
-def skip_model_steps(root, why):
-    """Close the pass's open model steps (classify) before they come ready: a
-    model step can't skip itself when the model doesn't answer (issue #38)."""
-    steps = json.loads(bd("list", "--all", "--json", "--limit", "0",
-                          "--metadata-field", f"gc.root_bead_id={root}") or "[]")
-    for s in steps:
-        meta = s.get("metadata") or {}
-        if s.get("status") == "closed" or meta.get("gc.run_target") != "maintainer":
-            continue
-        set_metadata(s["id"], {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
-        # --force: its needs are still open, and it must close before they do.
-        bd("close", s["id"], "--force", "--reason", f"Not run: {why}")
 def run(step, env, pass_dir):
     script = STEPS / f"{step}.py"
     if not re.fullmatch(r"[a-z][a-z-]*", step) or not script.is_file():

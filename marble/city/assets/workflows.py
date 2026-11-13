@@ -28,3 +28,18 @@ def workflows(include_closed=False):
         name = meta.get("gc.formula_name") or meta.get("gc.formula")
         if meta.get("gc.kind") == "workflow" and name in formulas:
             yield bead, name
+
+
+def skip_model_steps(root, why):
+    """Close the pass's open model steps as skipped, the ones still waiting for
+    their needs too: a model step can't skip itself when the model doesn't
+    answer (issues #38 and #228)."""
+    out = run("bd", "list", "--all", "--json", "--limit", "0",
+              "--metadata-field", f"gc.root_bead_id={root}").strip()
+    for s in json.loads(out) if out else []:
+        meta = s.get("metadata") or {}
+        if s.get("status") == "closed" or meta.get("gc.run_target") != "maintainer":
+            continue
+        run("bd", "update", s["id"], "--set-metadata", "gc.outcome=skipped", "--notes", f"Not run: {why}.")
+        # --force: its needs are still open, and it must close before they do.
+        run("bd", "close", s["id"], "--force", "--reason", f"Not run: {why}")
