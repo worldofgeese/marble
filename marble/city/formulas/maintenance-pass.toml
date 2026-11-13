@@ -91,6 +91,12 @@ For each change, find the files in `/srv/marble/openclaw-config` that hold it (g
 loving-kypris and exits 0 only when the change works, such as
 `systemctl --user is-active foo.service` or
 `test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0`.
+The deploy step runs the check the moment its restart returns, and gives it 120 seconds.
+So the check waits for what it tests: loop until each result shows (a unit `active`, units
+that depend on it too, since they restart with it; a status file or log line written after
+the restart), and loop on `podman healthcheck run <container>`, not on the container's
+health status, which stays `starting` until the unit's first `HealthInterval=` (10 minutes
+for some). A check that tests once right after the restart fails a working change.
 
 Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 
