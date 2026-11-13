@@ -1,9 +1,0 @@
-# TEST (issue #35), reverted after the rehearsal: a scheduled pass due from
-# 00:25 UTC that must wait for a running request.
-[order]
-description = "Rehearsal: a scheduled pass that comes due during a request"
-formula = "test-quiet-pass"
-trigger = "condition"
-check = "python3 assets/order-check.py pass test-quiet-pass 00:25 01:30"
-check_timeout = "60s"
-schema = 1
