@@ -5,7 +5,8 @@ issue #27, "Models"; built in issue #228).
 The stall-watch order runs this every 2 minutes. A model step (classify, or
 a change's apply) is quiet when the maintainer has written no assistant
 message or part to OpenCode's database for QUIET, counted from the step's
-start, from the model's last write or from the last nudge. This is what a
+start (or, for a ready step that no session claimed, from the watch's first
+look at it), from the model's last write or from the last nudge. This is what a
 model call with no answer looks like: OpenCode shows "Thinking" and never
 times out, and a quota error makes it retry for ever.
 
@@ -136,20 +137,32 @@ def end_model_work(step, root, name, now, stalled=None):
 
 def main():
     now = datetime.now(timezone.utc)
-    out = run("bd", "list", "--json", "--status", "in_progress", "--limit", "0",
-              "--metadata-field", "gc.run_target=maintainer").strip()
+    steps = []
+    # A step in progress, and a ready one: a model that stops answering at the
+    # session's first call never claims its step.
+    for listing in (["list", "--status", "in_progress"], ["ready"]):
+        out = run("bd", *listing, "--json", "--limit", "0",
+                  "--metadata-field", "gc.run_target=maintainer").strip()
+        steps += json.loads(out) if out else []
     acted = []
-    for step in json.loads(out) if out else []:
+    for step in {s["id"]: s for s in steps}.values():
         step["metadata"] = meta = step.get("metadata") or {}
         root = meta.get("gc.root_bead_id")
-        if not root or not step.get("started_at"):
+        if not root:
+            continue
+        if step.get("started_at"):
+            started = parse(step["started_at"])
+        elif meta.get("marble.ready_since"):
+            started = parse(meta["marble.ready_since"])
+        else:  # the watch counts a ready step's quiet time from its first look
+            run("bd", "update", step["id"], "--set-metadata",
+                f"marble.ready_since={now.isoformat(timespec='seconds')}")
             continue
         shown = json.loads(run("bd", "show", root, "--json"))
         shown = shown[0] if isinstance(shown, list) else shown
         if shown.get("status") == "closed":
             continue
         name = f"apply {meta['marble.change']}" if meta.get("marble.change") else "classify"
-        started = parse(step["started_at"])
         nudged = parse(meta["marble.nudged_at"]) if meta.get("marble.nudged_at") else None
         wrote = last_write(started)
         # A nudge counts until the model writes again.
