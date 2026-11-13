@@ -16,7 +16,8 @@ the change is the clone's commits that origin/main lacks. This step:
    ~/openclaw-config, runs the drift check, installs the bundle and restarts
    the change's units when openclaw.quadlets changed, copies host units when
    systemd/user changed, and applies the city config when marble/city changed;
-3. runs the change's check on the host, and the change's units must be active;
+3. runs the change's check on the host, and the change's units must be active,
+   or, for a oneshot unit such as a quadlet .build unit, have succeeded;
 4. undoes a change whose check fails: reverts its commits, pushes and deploys
    again. An undo that fails, and a fast-forward that fails, are loud Notices.
 
@@ -39,6 +40,18 @@ CLONE = "/srv/marble/openclaw-config"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 CHECK_TIMEOUT = 120
+# Each of a change's units must be up after its check. A oneshot unit (a quadlet
+# .build or .image unit, or any Type=oneshot) is inactive once it succeeds, so it
+# passes when it ran to its end and its result is success; any other unit must be
+# active (issue #36: request #209 was undone because its build unit was inactive).
+UNITS_UP = r'''for u in "$@"; do
+  if [ "$(systemctl --user show -P Type -- "$u")" = oneshot ]; then
+    [ "$(systemctl --user show -P Result -- "$u")" = success ] &&
+      [ "$(systemctl --user show -P ExecMainExitTimestampMonotonic -- "$u")" != 0 ]
+  else
+    systemctl --user is-active --quiet -- "$u"
+  fi || { echo "$u is $(systemctl --user show -P ActiveState -- "$u"), result $(systemctl --user show -P Result -- "$u")"; exit 1; }
+done'''
 
 
 def git(*args, check=True):
@@ -130,7 +143,7 @@ def deploy(paths, units):
 def check(command, units):
     script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
     if units:
-        script += " && systemctl --user is-active --quiet " + " ".join(units)
+        script += f" && bash -c {shlex.quote(UNITS_UP)} units " + " ".join(map(shlex.quote, units))
     proc = host(script, timeout=CHECK_TIMEOUT + 30)
     return proc.returncode == 0, (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
 

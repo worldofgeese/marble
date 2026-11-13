@@ -101,6 +101,13 @@ that depend on it too, since they restart with it; a status file or log line wri
 the restart), and loop on `podman healthcheck run <container>`, not on the container's
 health status, which stays `starting` until the unit's first `HealthInterval=` (10 minutes
 for some). A check that tests once right after the restart fails a working change.
+The check runs on the host, not in a container: read a file inside a container with
+`podman exec foo cat /path`, because the container's paths don't exist on the host.
+A oneshot unit, such as a quadlet `.build` unit (`foo-build.service`), is inactive after it
+succeeds, so never test it with `is-active`: test its result,
+`test "$(systemctl --user show -P Result foo-build.service)" = success`, or the image it built
+(`podman image exists localhost/foo:latest`). After the check, the deploy step tests each of
+the change's units itself: each must be active, or, for a oneshot unit, must have succeeded.
 
 Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 
