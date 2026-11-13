@@ -211,6 +211,23 @@ def marble_tools():
             releases = codeberg_releases(repo, current)
         out.append({"tool": var.lower(), "repo": f"{host_}/{repo}", "current": current,
                     "latest": releases[-1]["tag"] if releases else None, "skipped": releases})
+    # The skills vendored in marble/city/.agents/skills (skills-lock.json pins each to a
+    # commit). Freshness lists their newer releases; factory-build leaves them to a hand bump.
+    try:
+        lock = json.loads((CLONE / "marble" / "city" / "skills-lock.json").read_text())["skills"]
+    except (OSError, ValueError, KeyError) as e:
+        errors.append(f"marble/city/skills-lock.json: {e}")
+        lock = {}
+    for name, pin in sorted(lock.items()):
+        skill = CLONE / "marble" / "city" / ".agents" / "skills" / name / "SKILL.md"
+        try:
+            current = re.search(r'^\s+version: "?([\w.-]+)"?$', skill.read_text(), re.M).group(1)
+        except (OSError, AttributeError) as e:
+            errors.append(f"the version of the skill {name}: {e}")
+            continue
+        releases = skipped_releases(pin["source"], current)
+        out.append({"tool": f"skill {name}", "repo": f"github.com/{pin['source']}", "current": current,
+                    "latest": releases[-1]["tag"] if releases else None, "skipped": releases})
     return out
 
 
@@ -331,10 +348,10 @@ def main():
 
     lines = [(f"Registry images: {len(pending)} of {len(autoupdate)} have a newer digest"
               + (": " + ", ".join(u.get("ContainerName") or u["Unit"] for u in pending) if pending else "")
-              + "." + (f" {len(failed_checks)} could not be checked: "
+              + "." + (f" {len(failed_checks)} were not checked: "
                        + ", ".join(u.get("ContainerName") or u["Unit"] for u in failed_checks) + "."
                        if failed_checks else ""))
-             if autoupdate else "Registry images: not checked; see the failed lookups."]
+             if autoupdate else "Registry images: not checked. See the failed lookups."]
     behind = [p for p in pinned.values() if p["latest"]]
     lines.append(f"Pinned tags: {len(behind)} of {len(pinned)} have newer tags"
                  + (": " + "; ".join(f"{p['image']} → {p['latest']} ({len(p['newer'])} newer)"

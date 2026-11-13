@@ -32,7 +32,7 @@ def main():
             failed.append(f"{name} {root}: {(e.stderr or '').strip()[-200:]}")
     print(f"close-interrupted: closed {len(closed)}" + (": " + ", ".join(closed) if closed else ""))
     for line in failed:
-        print(f"close-interrupted: could not close {line}", file=sys.stderr)
+        print(f"close-interrupted: cannot close {line}", file=sys.stderr)
     return 1 if failed else 0
 
 

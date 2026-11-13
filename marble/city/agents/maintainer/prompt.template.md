@@ -34,6 +34,11 @@ claimed bead. Read it with `bd show <bead id>`: the description is the task, and
   are its claim: leave those files and their units alone.
 - Never push, deploy or restart anything yourself unless the step says so: the pass's
   scripts do that and undo a change whose check fails.
+- Write every text that a person reads with the `simple-english` skill, in Plain mode.
+  Load the skill with the skill tool before you write the first such text. These texts are
+  the request answer, the title and plan of a change, commit messages, close reasons,
+  Forgejo issues and comments, mail, and upstream issues and PRs. Never change an
+  identifier, a command, a path, a quoted error or a fact to follow the skill.
 
 ## Closing the step
 

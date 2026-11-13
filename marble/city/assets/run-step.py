@@ -117,7 +117,7 @@ def main():
             try:
                 skip_model_steps(root, why)
             except (subprocess.SubprocessError, ValueError) as e:
-                print(f"run-step: could not close the model steps of {root}: {e}", file=sys.stderr)
+                print(f"run-step: cannot close the model steps of {root}: {e}", file=sys.stderr)
         if status(bead) != "closed":
             set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
             bd("close", bead, "--reason", f"Not run: {why}")
@@ -129,17 +129,17 @@ def main():
     try:
         result = run(step, env, pass_dir)
     except Exception as e:  # never leave the step open
-        result = {"outcome": "fail", "summary": f"Step {step} could not run: {e}"}
+        result = {"outcome": "fail", "summary": f"Step {step} did not run: {e}"}
     outcome = result["outcome"]
     summary = str(result.get("summary") or outcome).strip()
     print(f"run-step: {step} on {bead}: {outcome}: {summary.splitlines()[0]}")
     if status(bead) == "closed":
-        print(f"run-step: {bead} was closed while {step} ran (pass interrupted); result dropped")
+        print(f"run-step: {bead} was closed while {step} ran (pass interrupted). The result is dropped")
         return 0
     try:
         set_metadata(root, result.get("root_metadata") or {})
     except (subprocess.SubprocessError, OSError) as e:
-        summary += f"\n\nThe pass's metadata could not be written: {e}"
+        summary += f"\n\nCannot write the pass's metadata: {e}"
         outcome = "fail"
     metadata = {"gc.outcome": outcome, **(result.get("metadata") or {})}
     set_metadata(bead, metadata, notes=summary)

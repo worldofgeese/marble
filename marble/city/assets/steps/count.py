@@ -60,7 +60,7 @@ def main():
     try:
         start, model = pass_start()
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError) as e:
-        done("fail", f"Could not read the pass's start from bead {PASS}: {e}")
+        done("fail", f"Cannot read the pass's start from bead {PASS}: {e}")
     midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     if not DB.exists():
         total = peak = today = 0
@@ -77,7 +77,7 @@ def main():
     if limits:
         summary += f" Limits: {limits[0]} a minute, {limits[1]} a day."
         if peak > limits[0] or today > limits[1]:
-            summary += " That is over a limit, so the model will have refused some requests."
+            summary += " That is over a limit, so the model refused some requests."
     metrics = {"marble.model_requests": total, "marble.model_requests_peak_minute": peak,
                "marble.model_requests_today": today}
     done("pass", summary, metrics, root_metadata=metrics)

@@ -52,11 +52,11 @@ podman volume create $c-home >/dev/null && podman volume create $c-work >/dev/nu
 podman run --rm --network none --user 0 --entrypoint sh -v openclaw_marble_home:/from/home:ro \
   -v openclaw_marble_work:/from/work:ro -v $c-home:/to/home -v $c-work:/to/work "$new" \
   -c 'for v in home work; do tar -C /from/$v --ignore-failed-read -cf - . 2>/dev/null | tar -C /to/$v -xpf - || exit 1; done' \
-  && echo "ok copied the factory's volumes" || { echo "fail could not copy the factory's volumes"; exit 0; }
-start "$new" && echo "ok /health answers on $new" || { echo "fail /health doesn't answer on $new"; exit 0; }
+  && echo "ok copied the factory's volumes" || { echo "fail cannot copy the factory's volumes"; exit 0; }
+start "$new" && echo "ok /health answers on $new" || { echo "fail /health does not answer on $new"; exit 0; }
 in_city timeout 90 bd migrate schema >/dev/null 2>&1 && echo "ok bd migrate schema" || echo "fail bd migrate schema"
 in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 && echo "ok the bead store reads" \
-  || echo "fail the bead store doesn't read after the migration"
+  || echo "fail the bead store does not read after the migration"
 help=$(podman exec $c opencode --help 2>&1)
 for f in __FLAGS__; do
   printf '%s\n' "$help" | grep -q -e "$f\b" && echo "ok opencode takes $f" || echo "fail opencode's TUI has no $f"
@@ -69,7 +69,7 @@ rm -f /tmp/$c.live /tmp/$c.new
 podman stop -t 120 $c >/dev/null; podman rm $c >/dev/null
 start "$old" && in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 \
   && echo "ok the previous image $old runs on the migrated copy" \
-  || echo "fail the previous image $old doesn't run on the migrated copy: no rollback"
+  || echo "fail the previous image $old does not run on the migrated copy: no rollback"
 """.replace("__FLAGS__", " ".join(TUI_FLAGS))
 
 
@@ -123,12 +123,12 @@ def main():
         deploy.notice("a deploy stopped: the fast-forward failed",
                       f"Pass {PASS} pushed the factory upgrade {link}, but `git pull --ff-only` in "
                       "~/openclaw-config failed, so the factory stays on its image.")
-        done("fail", f"factory: image {tag} ({state['what']}): pushed as {link}, but the live checkout didn't "
+        done("fail", f"factory: image {tag} ({state['what']}): pushed as {link}, but the live checkout did not "
              "fast-forward, so the factory stays on its image.", {**meta, "marble.result": "failed"})
     unit = f"marble-upgrade@{PASS}.service"
     start = host(f"systemctl --user start --no-block {shlex.quote(unit)}", timeout=60)
     if start.returncode != 0:
-        done("fail", f"factory: image {tag}: pushed as {link}, but {unit} didn't start: "
+        done("fail", f"factory: image {tag}: pushed as {link}, but {unit} did not start: "
              f"{start.stderr.decode(errors='replace').strip()[-200:]}", {**meta, "marble.result": "failed"})
     done("pass", f"factory: image {tag} ({state['what']}), rehearsed on a copy of the factory's data. Commit "
          f"{link}. {unit} restarts the factory on it after this pass and goes back to {previous} if its "

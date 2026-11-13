@@ -83,7 +83,7 @@ def bumps(text, tools):
         try:
             release = github(f"/repos/{repo}/releases/tags/{tag}") or {}
         except (HTTPError, URLError, OSError) as e:
-            notes.append(f"{tool} {version}: its release could not be read ({e})")
+            notes.append(f"{tool} {version}: cannot read its release ({e})")
             continue
         digest = next((a.get("digest") or "" for a in release.get("assets") or [] if a.get("name") == name), "")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
@@ -109,16 +109,16 @@ def main():
         text = (CLONE / CONTAINERFILE).read_text()
         bundle = (CLONE / BUNDLE).read_text()
         if bundle.count(f"={live_image}\n") != 2:
-            done("fail", f"{BUNDLE} doesn't name the live image {live_image} in the factory's build and "
+            done("fail", f"{BUNDLE} does not name the live image {live_image} in the factory's build and "
                          "container: the bundle and the running factory disagree.")
         changed = git("log", "--format=%h", f"--since={created[:19].replace(' ', 'T')}", "origin/main", "--",
                       *IMAGE_FILES).split()
         raised, notes = bumps(text, tools)
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as e:
-        done("fail", f"Could not read the factory's image and pins: {e}")
+        done("fail", f"Cannot read the factory's image and pins: {e}")
     if not raised and not changed:
         done("skipped", "The factory's image is current: no newer release of its tools"
-             + (f" ({'; '.join(notes)})" if notes else "") + ", and its files haven't changed since the build.")
+             + (f" ({'; '.join(notes)})" if notes else "") + ", and its files did not change since the build.")
 
     for var, current, version, sha in raised:
         text = re.sub(rf"^ARG {var}_VERSION=\S+$", f"ARG {var}_VERSION={version}", text, flags=re.M)
@@ -138,7 +138,7 @@ def main():
             "-m", f"Marble-Change: {PASS}/upgrade")
         commit = git("rev-parse", "HEAD")
     except (RuntimeError, subprocess.SubprocessError, OSError) as e:
-        done("fail", f"Could not commit the factory's tag bump: {e}")
+        done("fail", f"Cannot commit the factory's tag bump: {e}")
 
     # The build context is the commit itself, so the image is exactly what ships.
     script = ("set -eu; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -x -C \"$d\"; cd \"$d/marble\"; "
@@ -153,7 +153,7 @@ def main():
         proc, err = None, f"it took over {BUILD_TIMEOUT} s"
     if archive.returncode != 0 or proc is None or proc.returncode != 0:
         git("reset", "-q", "--hard", "origin/main")
-        done("fail", f"The factory image {tag} didn't build: {err or archive.stderr.decode()[-300:]}")
+        done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}")
     (PASS_DIR / "factory.json").write_text(json.dumps(
         {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes}, indent=1) + "\n")
     done("pass", f"Built {tag} ({what}) from commit {commit[:9]} in the clone, not pushed. The live factory "

@@ -86,7 +86,7 @@ def main():
         print(__doc__.strip(), file=sys.stderr)
         return 2
     if not KEY.exists():
-        print(f"zerobyte: no API key in {KEY}; only a signed-in user can make one", file=sys.stderr)
+        print(f"zerobyte: no API key in {KEY}. Only a signed-in user can make one", file=sys.stderr)
         return 3
     key = KEY.read_text().strip()
     try:

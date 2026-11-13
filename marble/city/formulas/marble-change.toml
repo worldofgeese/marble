@@ -49,7 +49,9 @@ its check on loving-kypris: `{check}`
    `AGENTS.md` when the change alters what it says.
 3. Commit it there as one commit: `git -C /srv/marble/openclaw-config add <files>` and
    `git -C /srv/marble/openclaw-config commit -m '<type>(<scope>): <what changed>' -m 'Marble-Change: {pass}/{change_id}'`.
-   Git is set up as Marble. Keep the `Marble-Change` line exactly as it is: the next step
+   Git is set up as Marble. Write the commit message with the `simple-english` skill, in
+   Plain mode: an imperative subject line, and plain sentences in any body. Keep the
+   `Marble-Change` line exactly as it is: the next step
    deploys only commits that carry it. Don't push, deploy or restart anything: the next
    step does that, runs the check, and undoes the change when the check fails.
 

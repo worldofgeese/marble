@@ -29,7 +29,7 @@ def main():
         done("fail", f"No context to compare with: {e}")
     proc = host(READ, timeout=90)
     if proc.returncode != 0:
-        done("fail", f"Could not read the host's units: {proc.stderr.decode(errors='replace')[-200:]}")
+        done("fail", f"Cannot read the host's units: {proc.stderr.decode(errors='replace')[-200:]}")
     now, name = {"failed": [], "unhealthy": []}, None
     for line in proc.stdout.decode(errors="replace").splitlines():
         if line.startswith("== "):

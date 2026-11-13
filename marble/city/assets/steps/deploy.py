@@ -59,7 +59,7 @@ def live_claims():
     proc = host("cd ~/openclaw-config && git status --porcelain=v1 --untracked-files=all && "
                 "./quadlet-drift.py </dev/null 2>&1 | grep -E '^(DRIFT|MISSING|EXTRA)' || true", timeout=90)
     if proc.returncode != 0:
-        raise RuntimeError(f"could not read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
+        raise RuntimeError(f"cannot read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
     files, units = set(), set()
     for line in proc.stdout.decode(errors="replace").splitlines():
         if re.match(r"^(DRIFT|MISSING|EXTRA)\s", line):
@@ -113,7 +113,7 @@ def deploy(paths, units):
     if proc.returncode == 10:
         notice("a deploy stopped: the fast-forward failed",
                f"Pass {PASS} pushed to main, but `git pull --ff-only` in ~/openclaw-config failed, so "
-               f"nothing was installed. {err[-300:]}")
+               f"the deploy installed nothing. {err[-300:]}")
         return "the fast-forward of the live checkout failed"
     if proc.returncode == 11:
         return f"the drift check shows units another agent changed: {err[-200:]}"
@@ -185,7 +185,7 @@ def main():
     if foreign:
         git("reset", "-q", "--hard", "origin/main")
         result("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
-               f"{', '.join(foreign)} aren't Marble's commits for this change (no '{tag}').")
+               f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
 
     push = subprocess.run(["git", "-C", CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
@@ -218,7 +218,7 @@ def main():
                f"failed: {e}", commit=head, check="failed")
     revert = git("rev-parse", "HEAD")
     result("pass", "undone", change, f"{change['class']}: {change['title']}. Commit {link} failed its check "
-           f"({why}), so it was undone by {FORGEJO_WEB}/{REPO}/commit/{revert}.",
+           f"({why}), so Marble undid it with {FORGEJO_WEB}/{REPO}/commit/{revert}.",
            commit=head, revert=revert, check="failed")
 
 

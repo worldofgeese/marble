@@ -53,7 +53,7 @@ def main():
     text = proc.stdout.decode(errors="replace")
     got = sections(text)
     if proc.returncode != 0 or "end" not in got:
-        done("fail", f"Could not read the host's state (exit {proc.returncode}): "
+        done("fail", f"Cannot read the host's state (exit {proc.returncode}): "
                      f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
     claimed_files = sorted({line[3:].split(" -> ")[-1].strip('"') for line in got["status"]}
                            | set(got["ahead"]))
@@ -63,7 +63,7 @@ def main():
         issues = [{"number": i["number"], "title": i["title"]}
                   for i in forgejo_all(f"/repos/{REPO}/issues?state=open&type=issues&labels=log-pattern")]
     except (HTTPError, URLError, OSError) as e:
-        done("fail", f"Could not list the open log-pattern issues: {e}")
+        done("fail", f"Cannot list the open log-pattern issues: {e}")
     context = {
         "claims": {"files": claimed_files, "units": drifted},
         "failed_units": got["failed"],

@@ -62,7 +62,7 @@ def factory(*args):
             ["podman", "exec", "-w", CITY, CONTAINER, *args],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise Unreachable(f"`{args[0]}` in the container didn't answer in {TIMEOUT} s")
+        raise Unreachable(f"`{args[0]}` in the container did not answer in {TIMEOUT} s")
     if out.returncode != 0:
         why = (out.stderr.strip().splitlines() or [f"exit {out.returncode}"])[-1][:200]
         raise Unreachable(f"`{args[0]}` in the container failed: {why}")
@@ -101,22 +101,22 @@ def check(now):
         mail = unsent_mail()
     except Unreachable as e:
         return {"unreachable": (
-            f"Marble: the watchdog can't reach the factory: {e}. "
-            "It doesn't restart it; look at `systemctl --user status marble` on loving-kypris.",
+            f"Marble: the watchdog cannot reach the factory: {e}. The watchdog does not "
+            "restart the factory. Run `systemctl --user status marble` on loving-kypris.",
             "Marble: the watchdog reaches the factory again.")}
     found = {"unreachable": None, "stale": None, "mail": None}
     if finished is None or now - finished >= STALE:
-        since = f"since {show(finished)} ({RUN_PAGE}{root})" if finished else "on record"
+        since = f"since {show(finished)} ({RUN_PAGE}{root})" if finished else "so far"
         found["stale"] = (
-            f"Marble: no pass has finished {since}. A pass that ends early "
-            "for lack of a free model doesn't count.",
+            f"Marble: no pass finished {since}. A pass that ends early "
+            "because no free model is left does not count.",
             "Marble: passes finish again.")
     waiting = [m for m in mail if now - parse_time(m["created_at"]) >= MAIL_WAIT]
     if waiting:
         oldest = min(parse_time(m["created_at"]) for m in waiting)
         found["mail"] = (
-            f"Marble: {len(waiting)} message(s) for you have waited unsent since "
-            f"{show(oldest)}: the telegram-relay order isn't sending them.",
+            f"Marble: {len(waiting)} message(s) for you wait unsent since "
+            f"{show(oldest)}, because the telegram-relay order does not send them.",
             "Marble: the relay sends your messages again.")
     return found
 
@@ -137,7 +137,7 @@ def send(token, text, silent):
     except (urllib.error.URLError, OSError, ValueError) as e:
         # Never print the request URL: it carries the bot token.
         reason = getattr(e, "code", None) or type(e).__name__
-        print(f"marble-watchdog: Telegram didn't take the message ({reason})", file=sys.stderr)
+        print(f"marble-watchdog: Telegram did not take the message ({reason})", file=sys.stderr)
         return False
 
 

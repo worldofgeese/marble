@@ -80,7 +80,7 @@ def answer_request(number, lines, fails):
     except (OSError, ValueError):
         answer = ""
     body = [f"Marble carried out this request in pass [{PASS}]({RUN_PAGE}).", ""]
-    body += [answer.strip() or "Classify left no answer.", "", "Changes:"] + (lines or ["- none"])
+    body += [answer.strip() or "The classify step wrote no answer.", "", "Changes:"] + (lines or ["- none"])
     if fails:
         body += ["", "Failed: " + "; ".join(fails) + "."]
     if DRY_RUN:
@@ -89,7 +89,7 @@ def answer_request(number, lines, fails):
         forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
         forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
     except Exception as e:  # the request stays open and runs again
-        return f"could not answer request #{number}: {e}"[:200]
+        return f"cannot answer request #{number}: {e}"[:200]
     return None
 
 

@@ -99,7 +99,7 @@ def main():
             if not check:
                 raise ValueError("no check")
             if FACTORY_IMAGE & set(files):
-                raise ValueError("the factory's image is built, rehearsed and shipped by the factory steps")
+                raise ValueError("the factory steps build, rehearse and ship the factory's image")
             if cls in NEEDS_BACKUP:
                 raise ValueError("a migration or deletion needs the backup-first and rehearsal guards, "
                                  "which no step runs yet")
@@ -122,7 +122,7 @@ def main():
     try:
         verify_after_fanout()
     except (RuntimeError, subprocess.SubprocessError, ValueError) as e:
-        done("fail", f"Could not make verify wait for the changes: {e}")
+        done("fail", f"Cannot make verify wait for the changes: {e}")
     summary = [f"{len(kept)} changes go ahead, one at a time"
                + (": " + "; ".join(f"{c['change_id']} {c['class']}: {c['title']}" for c in kept) if kept else ".")]
     summary += [f"Dropped {d}" for d in dropped]

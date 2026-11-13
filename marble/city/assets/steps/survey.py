@@ -157,12 +157,12 @@ def issue_for(p):
     short = p["pattern"] if len(p["pattern"]) <= 80 else p["pattern"][:79] + "…"
     f = fence(p["pattern"])
     body = (
-        f"Marble's survey found a new log pattern in `{p['container']}` "
-        f"(maintenance pass `{PASS}`, {p['lines']} line{'' if p['lines'] == 1 else 's'} "
-        "in its capture).\n\n"
-        "The pattern is the log line with numbers, UUIDs, timestamps, hashes, long tokens, "
-        "bead ids, e-mail addresses, URLs, paths, quoted strings and key=value values "
-        "stripped:\n\n"
+        f"Marble's survey found a new log pattern in `{p['container']}` during maintenance "
+        f"pass `{PASS}`. The capture has {p['lines']} line{'' if p['lines'] == 1 else 's'} "
+        "with this pattern.\n\n"
+        "A log pattern is a log line without its variable parts. The survey removes numbers, "
+        "UUIDs, timestamps, hashes, long tokens, bead ids, e-mail addresses, URLs, paths, "
+        "quoted strings, and the values of key=value pairs:\n\n"
         f"{f}text\n{p['pattern']}\n{f}\n\n"
         f"<!-- marble-pattern: {p['id']} -->\n")
     return {"title": f"Log pattern in {p['container']}: {short}", "body": body}
@@ -188,7 +188,7 @@ def main():
                 known.setdefault(pid, issue["number"])
     except (HTTPError, URLError, RuntimeError, OSError) as e:
         write(patterns)
-        done("fail", f"Survey captured {len(containers)} containers but could not read "
+        done("fail", f"Survey captured {len(containers)} containers but cannot read "
                      f"the log-pattern issues: {e}")
 
     opened, failed = [], None

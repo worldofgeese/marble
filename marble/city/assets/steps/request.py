@@ -50,15 +50,15 @@ def main():
     tries = earlier_runs(number)
     root = {"marble.request": number}
     if len(tries) >= MAX_TRIES:
-        note = (f"Marble gave up on this request: passes {', '.join(tries)} took it and none finished. "
-                "Open a new request to try again.")
+        note = (f"Marble stopped work on this request. Passes {', '.join(tries)} took it, and none of "
+                "them finished. To try again, open a new request.")
         if not DRY_RUN:
             forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": note})
             forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
-            subprocess.run(["gc", "mail", "send", "human", "-s", f"Marble: request #{number} given up",
+            subprocess.run(["gc", "mail", "send", "human", "-s", f"Marble: request #{number} stopped",
                             "-m", f"{note} {url}", "--dedup", f"marble-request-{number}-gave-up"],
                            cwd=CITY, capture_output=True, timeout=60, check=True)
-        done("fail", f"Request #{number} gave up after {len(tries)} runs: {', '.join(tries)}.",
+        done("fail", f"Marble stopped request #{number} after {len(tries)} runs: {', '.join(tries)}.",
              root_metadata={**root, "marble.failure": "request-gave-up"})
     body = (issue.get("body") or "").strip()
     if len(body) > MAX_BODY:
@@ -77,5 +77,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:  # without its request, the pass must not run as a free pass
-        done("fail", f"The request could not be read: {e}"[:300],
+        done("fail", f"Cannot read the request: {e}"[:300],
              root_metadata={"marble.failure": "request-unreadable"})

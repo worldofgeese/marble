@@ -120,18 +120,18 @@ def main():
     try:
         models = {mid: m for mid, m in free_models().items() if mid not in gone}
     except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
-        done("fail", f"Could not read OpenCode's model list: {e}. The pass ends with nothing "
-                     "changed; the next pass is the retry.",
+        done("fail", f"Cannot read the model list of OpenCode: {e}. The pass ends and changes "
+                     "nothing. The next pass tries again.",
              root_metadata={"marble.failure": "model-temporary"})
     before = previous_model()
 
     if not models:
         if before != "none":
             notice("no free model is left",
-                   f"OpenCode's no-key model list is empty, so pass {PASS} ended with nothing "
-                   "changed. Passes resume by themselves when a free model appears.")
-        done("fail", "No free model is left in OpenCode's no-key list; the pass ends with "
-                     "nothing changed.",
+                   f"The no-key model list of OpenCode is empty, so pass {PASS} ended and changed "
+                   "nothing. When a free model appears, passes start again by themselves.")
+        done("fail", "No free model is left in the no-key list of OpenCode. The pass ends and "
+                     "changes nothing.",
              root_metadata={"marble.model": "none", "marble.failure": "no-free-model"})
 
     tried = []
@@ -149,7 +149,7 @@ def main():
         tried.append(f"{model}: {detail}")
         if result == "temporary":
             done("fail", f"The model failed for a temporary reason ({'; '.join(tried)}). The pass "
-                         "ends with nothing changed; the next pass is the retry.",
+                         "ends and changes nothing. The next pass tries again.",
                  root_metadata={"marble.failure": "model-temporary"})
     else:
         done("fail", "Zen rejected every candidate: " + "; ".join(tried) + ".",
@@ -166,9 +166,9 @@ def main():
         else:
             subject, body = (f"passes moved to {name_of(models, model)}",
                              f"Pass {PASS} runs on {model}, the newest free Zen model, because "
-                             + "; ".join(tried) + ". Passes go back to DeepSeek when it returns.")
+                             + "; ".join(tried) + ". When DeepSeek returns, passes go back to it.")
         notice(subject, body)
-        summary += f" Passes moved from {before}; Tao got a silent Notice."
+        summary += f" Passes moved from {before}. Tao got a silent Notice."
     done("pass", summary, {"marble.model": model},
          root_metadata={"marble.model": model})
 

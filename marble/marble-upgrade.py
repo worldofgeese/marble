@@ -120,7 +120,7 @@ def record(pass_id, result):
     try:
         factory("bd", "update", pass_id, "--set-metadata", f"marble.upgrade={result}")
     except (RuntimeError, subprocess.SubprocessError) as e:
-        log(f"could not record marble.upgrade={result} on {pass_id}: {e}")
+        log(f"cannot record marble.upgrade={result} on {pass_id}: {e}")
 
 
 def undo(pass_id, commit, new, previous, why, restarted):
@@ -137,7 +137,7 @@ def undo(pass_id, commit, new, previous, why, restarted):
             if err:
                 raise RuntimeError(err)
             if not restart_healthy(previous):
-                raise RuntimeError(f"the factory isn't healthy on {previous} either")
+                raise RuntimeError(f"the factory is not healthy on {previous} either")
     except (RuntimeError, subprocess.SubprocessError) as e:
         log(f"the undo failed: {e}")
         mail(pass_id, "an undo failed", f"Pass {pass_id}: the factory upgrade to {new} ({FORGEJO}/commit/{commit}) "
@@ -146,7 +146,7 @@ def undo(pass_id, commit, new, previous, why, restarted):
         return 1
     mail(pass_id, f"factory upgrade undone (pass {pass_id})",
          f"Pass {pass_id}: the factory upgrade to {new} ({FORGEJO}/commit/{commit}) is undone: {why}. The factory "
-         f"runs on {previous} again; the undo is {FORGEJO}/commit/{revert}.", loud=False)
+         f"runs on {previous} again. The undo is {FORGEJO}/commit/{revert}.", loud=False)
     record(pass_id, "undone")
     return 0
 
@@ -174,15 +174,15 @@ def main(pass_id):
         log("the factory already runs on the new image")
         return 0
     if not ended:
-        return undo(pass_id, commit, new, previous, f"pass {pass_id} didn't end within an hour", False)
+        return undo(pass_id, commit, new, previous, f"pass {pass_id} did not end within an hour", False)
     for image in (new, previous):
         if subprocess.run(["podman", "image", "exists", image], stdin=subprocess.DEVNULL).returncode != 0:
-            return undo(pass_id, commit, new, previous, f"the image {image} isn't on the host", False)
+            return undo(pass_id, commit, new, previous, f"the image {image} is not on the host", False)
     err = install()
     if err:
         return undo(pass_id, commit, new, previous, err, False)
     if not restart_healthy(new):
-        return undo(pass_id, commit, new, previous, f"its health check (`podman healthcheck run marble`) didn't "
+        return undo(pass_id, commit, new, previous, f"its health check (`podman healthcheck run marble`) did not "
                     f"pass within {HEALTHY_WITHIN // 60} minutes of the restart", True)
     log(f"the factory runs on {new} and is healthy")
     for image in run("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "localhost/marble").split():

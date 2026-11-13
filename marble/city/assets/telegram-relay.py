@@ -80,11 +80,11 @@ def main():
         except (urllib.error.URLError, OSError, ValueError) as e:
             # Never print the request URL: it carries the bot token.
             reason = getattr(e, "code", None) or type(e).__name__
-            print(f"telegram-relay: {mail_id} not sent ({reason}); it waits for the next run", file=sys.stderr)
+            print(f"telegram-relay: {mail_id} not sent ({reason}). It waits for the next run", file=sys.stderr)
             failed += 1
             continue
         if not ok:
-            print(f"telegram-relay: {mail_id} refused by Telegram; it waits for the next run", file=sys.stderr)
+            print(f"telegram-relay: {mail_id} refused by Telegram. It waits for the next run", file=sys.stderr)
             failed += 1
             continue
         gc("mail", "mark-read", mail_id)
