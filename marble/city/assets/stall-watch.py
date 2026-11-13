@@ -3,8 +3,8 @@
 issue #27, "Models"; built in issue #228).
 
 The stall-watch order runs this every 2 minutes. A model step (classify, or
-a change's apply) is quiet when the maintainer has written no assistant
-message or part to OpenCode's database for QUIET, counted from the step's
+a change's apply) is quiet when the maintainer has written no part of an
+assistant message to OpenCode's database for QUIET, counted from the step's
 start (or, for a ready step that no session claimed, from the watch's first
 look at it), from the model's last write or from the last nudge. This is what a
 model call with no answer looks like: OpenCode shows "Thinking" and never
@@ -55,24 +55,21 @@ def parse(ts):
 
 
 def last_write(since):
-    """The newest assistant message or part of the maintainer's OpenCode sessions
-    after since, or None."""
+    """The newest part of an assistant message (a streamed answer, a tool call)
+    in the maintainer's OpenCode sessions after since, or None. Only parts
+    count: a nudge's interrupt updates the hung message itself (its error is
+    MessageAbortedError), and that is not an answer."""
     if not OPENCODE_DB.exists():
         return None
     ms = int(since.timestamp() * 1000)
     db = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=20)
     try:
         newest = db.execute("""
-            select max(t) from (
-              select m.time_updated as t from message m join session s on s.id = m.session_id
-               where s.directory = ? and coalesce(s.title, '') != ? and m.time_updated >= ?
-                 and json_extract(m.data, '$.role') = 'assistant'
-              union all
-              select p.time_updated from part p join message m on m.id = p.message_id
-                join session s on s.id = p.session_id
-               where s.directory = ? and coalesce(s.title, '') != ? and p.time_updated >= ?
-                 and json_extract(m.data, '$.role') = 'assistant')""",
-            (str(CITY), PROBE_TITLE, ms, str(CITY), PROBE_TITLE, ms)).fetchone()[0]
+            select max(p.time_updated) from part p join message m on m.id = p.message_id
+              join session s on s.id = p.session_id
+             where s.directory = ? and coalesce(s.title, '') != ? and p.time_updated >= ?
+               and json_extract(m.data, '$.role') = 'assistant'""",
+            (str(CITY), PROBE_TITLE, ms)).fetchone()[0]
     finally:
         db.close()
     return datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
