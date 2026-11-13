@@ -40,6 +40,11 @@ Make change {change_id} ({class}): {title}
 
 Plan: {plan}
 
+The plan is a summary. If `/srv/marble/passes/{pass}/source.md` exists, read it first: it
+holds the words that this pass's changes come from, Tao's request or the pass's focus.
+Where it gives exact text for this change (lines in a code block, or values in backticks),
+write that text into the files word for word. The exact text wins over the plan.
+
 Files: {files}. Units: {units}. After this step, the pass deploys the change and runs
 its check on loving-kypris: `{check}`
 

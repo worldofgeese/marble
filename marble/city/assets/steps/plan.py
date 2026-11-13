@@ -9,6 +9,9 @@ classify writes classify.json in the pass directory:
                   "check": "a host command that exits 0 when the change works",
                   "issue": 123}]}
 
+It also writes source.md, the words the changes come from (the request, or the
+pass's focus), so the apply step can copy exact text that the plan summarized.
+
 A change is dropped, with its reason in the summary, when it names an unknown
 class, touches a claimed file or unit, leaves a path inside the repository,
 has no check, changes the factory's image (marble/Containerfile: the
@@ -66,6 +69,24 @@ def verify_after_fanout():
                            timeout=60, check=True)
 
 
+def write_source():
+    """Write source.md: the words this pass's changes come from, for the apply step.
+    That is the request (request.json) or the pass's focus (the root's gc.var.focus).
+    classify's plan is a summary, and it lost exact text: request #231 gave
+    SetWorkingDirectory=, and its plan dropped it (issue #36)."""
+    try:
+        request = json.loads((PASS_DIR / "request.json").read_text())
+        text = f"# {request.get('title', '')}\n\n{request.get('body', '')}"
+    except FileNotFoundError:
+        out = subprocess.run(["bd", "show", PASS, "--json"], cwd=CITY, capture_output=True, text=True,
+                             timeout=60, check=True)
+        root = json.loads(out.stdout or "{}")
+        root = root[0] if isinstance(root, list) and root else root
+        text = str(((root or {}).get("metadata") or {}).get("gc.var.focus") or "")
+    if text.strip():
+        (PASS_DIR / "source.md").write_text(text.strip() + "\n")
+
+
 def main():
     try:
         context = json.loads((PASS_DIR / "context.json").read_text())
@@ -119,13 +140,18 @@ def main():
         dropped += [f"{c['title']}: over the limit of {MAX_CHANGES} changes a pass" for c in kept[MAX_CHANGES:]]
         kept = kept[:MAX_CHANGES]
     (PASS_DIR / "plan.json").write_text(json.dumps({"changes": kept, "dropped": dropped}, indent=1) + "\n")
+    no_source = None
+    try:
+        write_source()
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError) as e:
+        no_source = f"No source.md for the apply step: {e}"
     try:
         verify_after_fanout()
     except (RuntimeError, subprocess.SubprocessError, ValueError) as e:
         done("fail", f"Cannot make verify wait for the changes: {e}")
     summary = [f"{len(kept)} changes go ahead, one at a time"
                + (": " + "; ".join(f"{c['change_id']} {c['class']}: {c['title']}" for c in kept) if kept else ".")]
-    summary += [f"Dropped {d}" for d in dropped]
+    summary += [f"Dropped {d}" for d in dropped] + ([no_source] if no_source else [])
     done("pass", "\n".join(summary), {"marble.changes": len(kept), "marble.dropped": len(dropped),
                                        "gc.output_json": json.dumps({"changes": kept})})
 
