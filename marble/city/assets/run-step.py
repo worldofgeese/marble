@@ -65,9 +65,11 @@ def skip_model_steps(root, why):
                           "--metadata-field", f"gc.root_bead_id={root}") or "[]")
     for s in steps:
         meta = s.get("metadata") or {}
-        if s.get("status") != "closed" and meta.get("gc.run_target") == "maintainer":
-            set_metadata(s["id"], {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
-            bd("close", s["id"], "--reason", f"Not run: {why}")
+        if s.get("status") == "closed" or meta.get("gc.run_target") != "maintainer":
+            continue
+        set_metadata(s["id"], {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
+        # --force: its needs are still open, and it must close before they do.
+        bd("close", s["id"], "--force", "--reason", f"Not run: {why}")
 def run(step, env, pass_dir):
     script = STEPS / f"{step}.py"
     if not re.fullmatch(r"[a-z][a-z-]*", step) or not script.is_file():
@@ -112,7 +114,10 @@ def main():
         why = f"pass {root} was closed" if pass_bead.get("status") == "closed" else failure
         print(f"run-step: {step} on {bead} does not run: {why}")
         if failure and pass_bead.get("status") != "closed":
-            skip_model_steps(root, why)
+            try:
+                skip_model_steps(root, why)
+            except (subprocess.SubprocessError, ValueError) as e:
+                print(f"run-step: could not close the model steps of {root}: {e}", file=sys.stderr)
         if status(bead) != "closed":
             set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
             bd("close", bead, "--reason", f"Not run: {why}")
