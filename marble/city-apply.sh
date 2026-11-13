@@ -23,7 +23,8 @@ mapfile -t tracked < <(git ls-files "$src" | sed "s|^$src/||")
 
 changed=0
 for rel in "${tracked[@]}"; do
-  cmp -s "$src/$rel" "$city/$rel" && continue
+  # A file differs in its content or its mode (an exec order needs its x bit).
+  cmp -s "$src/$rel" "$city/$rel" && [ "$(stat -c %a "$src/$rel")" = "$(stat -c %a "$city/$rel")" ] && continue
   changed=1
   if [ "$mode" = --check ]; then
     echo "DRIFT    $rel"
