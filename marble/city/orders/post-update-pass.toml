@@ -1,0 +1,13 @@
+# The scheduled post-update pass (spec: Forgejo issue #27, "Maintenance orders
+# and pass formulas"; switched on in issue #38). A condition order, because a
+# cron order can't wait for a running request (issue #35): order-check.py makes
+# it due from 05:15 to 07:00 UTC until the formula has started that day, and
+# never while a pass or request is open. The request check reads this file too
+# and holds requests while the pass is due.
+[order]
+description = "Start the scheduled post-update pass (05:15–07:00 UTC)"
+formula = "post-update-pass"
+trigger = "condition"
+check = "python3 assets/order-check.py pass post-update-pass 05:15 07:00"
+check_timeout = "60s"
+schema = 1

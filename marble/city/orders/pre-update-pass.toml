@@ -1,0 +1,13 @@
+# The scheduled pre-update pass (spec: Forgejo issue #27, "Maintenance orders
+# and pass formulas"; switched on in issue #38). A condition order, because a
+# cron order can't wait for a running request (issue #35): order-check.py makes
+# it due from 22:00 to 23:00 UTC until the formula has started that day, and
+# never while a pass or request is open. The request check reads this file too
+# and holds requests while the pass is due.
+[order]
+description = "Start the scheduled pre-update pass (22:00–23:00 UTC)"
+formula = "pre-update-pass"
+trigger = "condition"
+check = "python3 assets/order-check.py pass pre-update-pass 22:00 23:00"
+check_timeout = "60s"
+schema = 1

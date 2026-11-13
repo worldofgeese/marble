@@ -1,0 +1,11 @@
+# The pre-update pass (spec: Forgejo issue #27, "Maintenance orders and pass
+# formulas"; switched on in issue #38): the maintenance pass with its kind
+# fixed, fired by orders/pre-update-pass.toml with no vars and no target.
+formula = "pre-update-pass"
+description = "The pre-update pass, before the nightly updates: read the pending updates, back up, hold or migrate"
+extends = ["maintenance-pass"]
+
+[vars.kind]
+description = "Which pass"
+default = "pre-update"
+enum = ["pre-update"]

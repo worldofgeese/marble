@@ -1,5 +1,6 @@
-# The maintenance order (spec: Forgejo issue #27). Until the schedule goes on
-# (switch-on step 10), it fires only by hand: gc order run maintenance-pass.
+# The maintenance order (spec: Forgejo issue #27). It fires only by hand:
+# gc order run maintenance-pass. The scheduled passes have their own orders,
+# pre-update-pass and post-update-pass (switch-on step 10, issue #38).
 [order]
 description = "Start a maintenance pass"
 formula = "maintenance-pass"

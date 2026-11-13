@@ -1,0 +1,11 @@
+# The post-update pass (spec: Forgejo issue #27, "Maintenance orders and pass
+# formulas"; switched on in issue #38): the maintenance pass with its kind
+# fixed, fired by orders/post-update-pass.toml with no vars and no target.
+formula = "post-update-pass"
+description = "The post-update pass, after the nightly updates: check and fix what they did, then the rest, and build the factory's next image"
+extends = ["maintenance-pass"]
+
+[vars.kind]
+description = "Which pass"
+default = "post-update"
+enum = ["post-update"]
