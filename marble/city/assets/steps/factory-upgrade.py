@@ -34,7 +34,7 @@ TUI_FLAGS = ("--model", "--session", "--prompt")
 
 # Runs on the host. Prints `ok <what>` or `fail <what>` lines; any fail fails the rehearsal.
 REHEARSE = r"""
-set -u
+set -u -o pipefail
 new=$1 old=$2
 c=marble-rehearsal
 health='curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 3 http://127.0.0.1:8372/health'
@@ -46,14 +46,33 @@ start() {
     -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
 in_city() { podman exec -w /srv/marble/city $c "$@"; }
-errors() { jq -r '.results[] | select(.status == "error") | .name' 2>/dev/null | sort; }
-cleanup; trap cleanup EXIT
-podman exec -w /srv/marble/city marble timeout 120 gc doctor --json 2>/dev/null | errors >/tmp/$c.live &
-# A live store: files can go while tar reads them, which only warns.
+doctor() {
+  container=$1 target=$2
+  payload=$(podman exec -w /srv/marble/city "$container" timeout 120 gc doctor --json 2>/dev/null)
+  status=$?
+  if [ "$status" -gt 1 ] || ! printf '%s\n' "$payload" | jq -e \
+      'type == "object" and (.results | type == "array") and (.results | length > 0) and
+      all(.results[]; type == "object" and (.name | type == "string") and (.status | type == "string"))' \
+      >/dev/null; then
+    echo "fail gc doctor could not read $target checks"
+    return 1
+  fi
+  if ! printf '%s\n' "$payload" | jq -r '.results[] | select(.status == "error") | .name' \
+      | sort >"$doctor_dir/$target"; then
+    echo "fail gc doctor could not process $target checks"
+    return 1
+  fi
+}
+cleanup
+doctor_dir=$(mktemp -d) || { echo "fail cannot create doctor scratch directory"; exit 1; }
+trap 'cleanup; rm -f -- "$doctor_dir/live" "$doctor_dir/new"; rmdir -- "$doctor_dir"' EXIT
+doctor marble live &
+doctor_pid=$!
+# Refuse a copy when tar detects files changing or becoming unreadable.
 podman volume create $c-home >/dev/null && podman volume create $c-work >/dev/null &&
-podman run --rm --network none --user 0 --entrypoint sh -v openclaw_marble_home:/from/home:ro \
+podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
   -v openclaw_marble_work:/from/work:ro -v $c-home:/to/home -v $c-work:/to/work "$new" \
-  -c 'for v in home work; do tar -C /from/$v --ignore-failed-read -cf - . 2>/dev/null | tar -C /to/$v -xpf - || exit 1; done' \
+  -c 'set -o pipefail; for v in home work; do tar -C /from/$v -cf - . | tar -C /to/$v -xpf - || exit 1; done' \
   && echo "ok copied the factory's volumes" || { echo "fail cannot copy the factory's volumes"; exit 0; }
 start "$new" && echo "ok /health answers on $new" || { echo "fail /health does not answer on $new"; exit 0; }
 in_city timeout 90 bd migrate schema >/dev/null 2>&1 && echo "ok bd migrate schema" || echo "fail bd migrate schema"
@@ -63,16 +82,31 @@ help=$(podman exec $c opencode --help 2>&1)
 for f in __FLAGS__; do
   printf '%s\n' "$help" | grep -q -e "$f\b" && echo "ok opencode takes $f" || echo "fail opencode's TUI has no $f"
 done
-in_city timeout 120 gc doctor --json 2>/dev/null | errors >/tmp/$c.new
-wait
-new_errors=$(comm -13 /tmp/$c.live /tmp/$c.new | paste -sd, -)
+doctor "$c" new || exit 0
+wait "$doctor_pid" || exit 0
+new_errors=$(comm -13 "$doctor_dir/live" "$doctor_dir/new" | paste -sd, -) \
+  || { echo "fail cannot compare gc doctor results"; exit 0; }
 [ -z "$new_errors" ] && echo "ok gc doctor fails no check that passes live" || echo "fail gc doctor: $new_errors"
-rm -f /tmp/$c.live /tmp/$c.new
 podman stop -t 120 $c >/dev/null; podman rm $c >/dev/null
 start "$old" && in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 \
   && echo "ok the previous image $old runs on the migrated copy" \
   || echo "fail the previous image $old does not run on the migrated copy: no rollback"
 """.replace("__FLAGS__", " ".join(TUI_FLAGS))
+
+
+def rehearsal_failures(lines, tag, previous):
+    failed = [line[5:] for line in lines if line.startswith("fail ")]
+    required = [
+        "ok copied the factory's volumes",
+        f"ok /health answers on {tag}",
+        "ok bd migrate schema",
+        "ok the bead store reads",
+        *(f"ok opencode takes {flag}" for flag in TUI_FLAGS),
+        "ok gc doctor fails no check that passes live",
+        f"ok the previous image {previous} runs on the migrated copy",
+    ]
+    failed.extend(f"missing rehearsal proof: {line}" for line in required if line not in lines)
+    return failed
 
 
 def drop(state, why, outcome="fail", result="failed"):
@@ -102,7 +136,7 @@ def main():
         drop(state, "the rehearsal took over 250 s")
     lines = proc.stdout.decode(errors="replace").splitlines()
     (PASS_DIR / "factory-rehearsal.txt").write_text("\n".join(lines) + "\n" + proc.stderr.decode(errors="replace"))
-    failed = [l[5:] for l in lines if l.startswith("fail ")]
+    failed = rehearsal_failures(lines, tag, previous)
     if proc.returncode != 0 or failed or not lines:
         drop(state, "the rehearsal failed: " + ("; ".join(failed) or f"exit {proc.returncode}"))
 
