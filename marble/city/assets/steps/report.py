@@ -6,7 +6,7 @@ A Report goes to Tao when the pass applied or undid a change, the factory
 upgrade (factory-upgrade) included; a pass that
 changed nothing sends nothing. A request (marble.request on the root, issue
 #35) always sends one: first this step comments the answer and the changes on
-the request's issue and closes it. It lists one line per change (class, what
+the request's issue and closes it only after successful completion. It lists one line per change (class, what
 changed, commit link, check result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, and every limit the factory widened, and it links
@@ -77,23 +77,60 @@ def previous_failed():
 
 
 def answer_request(number, lines, fails):
-    """Comment the request's outcome on its issue and close it. Returns an error or None."""
+    """Report the request's outcome; leave unsuccessful requests open for retry."""
     try:
-        answer = json.loads((PASS_DIR / "classify.json").read_text()).get("answer") or ""
-    except (OSError, ValueError):
-        answer = ""
-    body = [f"Marble carried out this request in pass [{PASS}]({RUN_PAGE}).", ""]
-    body += [answer.strip() or "Marble wrote no answer to this request.", "", "Changes:"] + (lines or ["- none"])
+        classification = json.loads((PASS_DIR / "classify.json").read_text())
+        answer = classification.get("answer") or ""
+    except (OSError, ValueError, AttributeError) as e:
+        return f"cannot read the request answer: {e}"[:200]
+    if not fails and (not isinstance(answer, str) or not answer.strip()):
+        return "cannot answer request: the model wrote no answer"
+    outcome = "could not finish" if fails else "carried out"
+    body = [f"Marble {outcome} this request in pass [{PASS}]({RUN_PAGE}).", ""]
+    if not fails:
+        body += [answer.strip() or "Marble wrote no answer to this request.", ""]
+    body += ["Changes:"] + (lines or ["- none"])
     if fails:
         body += ["", "Failed: " + sentences(fails)]
     if DRY_RUN:
-        return None
+        return "request remains open: the pass did not finish" if fails else None
     try:
         forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
+        if fails:
+            return "request remains open: the pass did not finish"
         forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
     except Exception as e:  # the request stays open and runs again
         return f"cannot answer request #{number}: {e}"[:200]
     return None
+
+
+def request_failures(steps, fails):
+    """Include changes that were dropped or rolled back, not just failed steps."""
+    failures = list(fails)
+    try:
+        plan = json.loads((PASS_DIR / "plan.json").read_text())
+        dropped = plan["dropped"]
+        changes = plan["changes"]
+        if not isinstance(dropped, list) or not isinstance(changes, list):
+            raise ValueError("changes or dropped changes are not a list")
+        for change in changes:
+            if not isinstance(change, dict) or not isinstance(change.get("change_id"), str):
+                raise ValueError("planned change has no valid change ID")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        failures.append(f"cannot read the request plan: {e}")
+    else:
+        failures.extend(f"dropped: {item}" for item in dropped)
+        deploys = {}
+        for step in steps:
+            meta = step.get("metadata") or {}
+            if meta.get("marble.step") == "deploy":
+                deploys.setdefault(meta.get("marble.change"), []).append(meta.get("marble.result"))
+        for change in changes:
+            results = deploys.get(change["change_id"], [])
+            if results != ["applied"]:
+                failures.append(f"{change.get('title') or change['change_id']}: "
+                                f"deployment not confirmed ({', '.join(str(r) for r in results) or 'missing'})")
+    return failures
 
 
 def main():
@@ -125,7 +162,7 @@ def main():
     if request and stalled:  # no answer: the request runs again
         unanswered = f"the model stopped answering in {stalled}"
     else:
-        unanswered = answer_request(request, lines, fails) if request else None
+        unanswered = answer_request(request, lines, request_failures(steps, fails)) if request else None
 
     sent = []
     if changed or request:
@@ -152,7 +189,7 @@ def main():
     if fails and not was_failing:
         mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         sent.append("failing Notice")
-    elif not fails and was_failing:
+    elif not fails and was_failing and not stalled and not unanswered:
         mail("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", loud=False)
         sent.append("works-again Notice")
     summary = (f"{len([l for l in lines if not l.startswith('- Not deployed')])} changes reported, "
@@ -161,7 +198,7 @@ def main():
     if request:
         summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
     done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
-         {"marble.failing": "yes" if fails else "no"})
+         {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no"})
 
 
 if __name__ == "__main__":
