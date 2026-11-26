@@ -22,14 +22,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, REPO, HTTPError, URLError, done, forgejo_all, host  # noqa: E402
 
 GATHER = r"""
+set -eu -o pipefail
 cd ~/openclaw-config || exit 3
 echo '== status'; git status --porcelain=v1 --untracked-files=all
-echo '== ahead'; git fetch -q origin 2>/dev/null; git diff --name-only origin/main...HEAD 2>/dev/null
-echo '== drift'; ./quadlet-drift.py </dev/null 2>&1 | grep -E '^DRIFT|^MISSING|^EXTRA|no drift' | head -50
+echo '== ahead'; git fetch -q origin; git diff --name-only origin/main...HEAD
+echo '== drift'
+if drift=$(./quadlet-drift.py </dev/null); then
+  [ "$drift" = "no drift" ] || { echo "unexpected drift output" >&2; exit 1; }
+else
+  status=$?
+  [ "$status" -eq 1 ] || { echo "drift check failed: $status" >&2; exit 1; }
+  expected=$(printf '%s\n' "$drift" | tail -n 1)
+  [[ $expected =~ ^[0-9]+\ unit\(s\)\ differ$ ]] || { echo "incomplete drift output" >&2; exit 1; }
+  count=$(printf '%s\n' "$drift" | awk '/^(DRIFT|MISSING|EXTRA)[[:space:]]/ {n++} END {print n+0}')
+  [ "$count" = "${expected%% *}" ] || { echo "incomplete drift list" >&2; exit 1; }
+  printf '%s\n' "$drift" | awk '/^(DRIFT|MISSING|EXTRA)[[:space:]]/ {print $1, $2}'
+fi
 # Podman's transient health-check units (<container id>-<hex>.service) fail while a
 # container starts; the container's health status is what counts.
-echo '== failed'; systemctl --user list-units --failed --plain --no-legend 2>/dev/null | awk '{print $1}' \
-  | grep -Ev '^[0-9a-f]{64}-[0-9a-f]+[.](service|timer)$'
+echo '== failed'; systemctl --user list-units --failed --plain --no-legend | \
+  awk '$1 !~ /^[0-9a-f]{64}-[0-9a-f]+[.](service|timer)$/ {print $1}'
 echo '== unhealthy'; podman ps --filter health=unhealthy --format '{{.Names}}' </dev/null
 echo '== end'
 """
@@ -51,7 +63,7 @@ def main():
     proc = host(GATHER, timeout=120)
     text = proc.stdout.decode(errors="replace")
     got = sections(text)
-    if proc.returncode != 0 or "end" not in got:
+    if proc.returncode != 0 or not {"status", "ahead", "drift", "failed", "unhealthy", "end"} <= got.keys():
         done("fail", f"Cannot read the host's state (exit {proc.returncode}): "
                      f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
     claimed_files = sorted({line[3:].split(" -> ")[-1].strip('"') for line in got["status"]}
