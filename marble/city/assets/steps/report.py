@@ -116,6 +116,9 @@ def answer_request(number, lines, fails):
 def request_failures(steps, fails):
     """Include changes that were dropped or rolled back, not just failed steps."""
     failures = list(fails)
+    if any((step.get("metadata") or {}).get("marble.step") == "factory-upgrade"
+           and (step.get("metadata") or {}).get("marble.result") == "queued" for step in steps):
+        failures.append("factory upgrade: health and rollback outcome not yet confirmed")
     for required in ("plan", "verify"):
         matches = [(step.get("metadata") or {}).get("gc.outcome") for step in steps
                    if (step.get("metadata") or {}).get("marble.step") == required]
@@ -160,6 +163,9 @@ def main():
         if res in ("applied", "undone", "undo-failed"):
             changed = True
             lines.append(f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}")
+        elif res == "queued":
+            changed = True
+            lines.append(f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation.")
         elif res == "skipped":
             lines.append(f"- Not deployed: {(s.get('notes') or '').strip().splitlines()[0] if s.get('notes') else m.get('marble.title')}")
     try:

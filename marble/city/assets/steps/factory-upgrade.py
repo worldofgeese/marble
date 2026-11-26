@@ -152,7 +152,7 @@ def main():
     if push.returncode != 0:
         drop(state, f"the push failed: {push.stderr.strip()[-200:]}")
     link = f"{FORGEJO_WEB}/{REPO}/commit/{commit}"
-    meta = {"marble.result": "applied", "marble.change": "upgrade", "marble.class": "factory",
+    meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}
     ff = host("cd ~/openclaw-config && git pull -q --ff-only </dev/null", timeout=120)
     if ff.returncode != 0:
