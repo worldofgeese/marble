@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run a Zerobyte backup job on demand and read its snapshot back (spec:
-Forgejo issue #27, "Backups"; built in issue #32). The backup-first guard
-runs `zerobyte.py run <job>` before a migration or a deletion, and the
-change goes ahead only when it exits 0.
+Forgejo issue #27, "Backups"; built in issue #32). This helper is not wired
+into an automated migration or deletion guard. Those changes remain blocked
+until backup-first and rehearsal guards are implemented.
 
     zerobyte.py run <job>     start the job, wait for it, check its newest snapshot
     zerobyte.py check <job>   check the job's newest snapshot
@@ -13,7 +13,7 @@ at least one file in it.
 
 It calls Zerobyte's API on openclaw_default (http://zerobyte:4096) with the
 API key in /run/secrets/factory_zerobyte_api_key. Only a signed-in user can
-make that key, so without it this exits 3 and the guard refuses the change.
+make that key, so without it this exits 3.
 Exit codes: 0 done, 1 the job failed or its snapshot doesn't read back,
 2 usage, 3 no key.
 """
