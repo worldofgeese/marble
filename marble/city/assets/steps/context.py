@@ -9,12 +9,11 @@
 - Failed units (`systemctl --user list-units --failed`) and unhealthy
   containers.
 - The open log-pattern issues.
-- Whether the backup-first guard can run: it needs the Zerobyte API key.
+- Whether the backup-first and rehearsal guards can run.
 
 Writes context.json in the pass directory.
 """
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -69,7 +68,7 @@ def main():
         "failed_units": got["failed"],
         "unhealthy_containers": got["unhealthy"],
         "open_pattern_issues": sorted(issues, key=lambda i: i["number"]),
-        "backup_guard": os.path.exists("/run/secrets/factory_zerobyte_api_key"),
+        "backup_guard": False,
     }
     PASS_DIR.mkdir(parents=True, exist_ok=True)
     (PASS_DIR / "context.json").write_text(json.dumps(context, indent=1) + "\n")
@@ -79,8 +78,8 @@ def main():
         + f" and {len(drifted)} drifted units" + (f" ({', '.join(drifted)})" if drifted else "") + ".",
         f"Failed units: {', '.join(got['failed']) or 'none'}. Unhealthy containers: "
         f"{', '.join(got['unhealthy']) or 'none'}.",
-        f"{len(issues)} open log-pattern issues. Backup-first guard: "
-        + ("available." if context["backup_guard"] else "unavailable (no Zerobyte API key)."),
+        f"{len(issues)} open log-pattern issues. Backup-first and rehearsal guards: "
+        "unavailable (not implemented).",
     ]
     done("pass", "\n".join(summary), {"marble.claimed_files": len(claimed_files),
                                        "marble.drifted_units": len(drifted)})
