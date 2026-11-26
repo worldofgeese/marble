@@ -264,6 +264,7 @@ def main():
         autoupdate = []
     au_exit = files["autoupdate.exit"].strip()
     if au_exit != "0":
+        errors.append(f"podman auto-update --dry-run failed (exit {au_exit})")
         errors.extend([line for line in files["autoupdate.err"].splitlines() if line.strip()][:10])
     if not autoupdate:
         errors.insert(0, "podman auto-update --dry-run gave no answer"
@@ -367,7 +368,8 @@ def main():
     if errors:
         lines.append(f"{len(errors)} lookups failed: " + "; ".join(errors)[:600])
     metadata = {"marble.pending_digests": len(pending), "marble.newer_tags": len(behind),
-                "marble.skipped_releases": len(releases), "marble.freshness_errors": len(errors)}
+                "marble.skipped_releases": len(releases),
+                "marble.freshness_errors": len(errors) + len(failed_checks)}
     done("pass", "\n".join(lines), metadata)
 
 

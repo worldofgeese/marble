@@ -53,6 +53,14 @@ def failing(root_meta, steps):
     out = []
     for s in steps:
         m = s.get("metadata") or {}
+        if m.get("marble.step") == "freshness" and m.get("gc.outcome") == "pass":
+            try:
+                errors = int(m.get("marble.freshness_errors", 0))
+            except (TypeError, ValueError):
+                out.append("freshness: invalid lookup failure count")
+            else:
+                if errors:
+                    out.append(f"freshness: {errors} lookup failures; results are incomplete")
         if m.get("gc.outcome") != "fail" or m.get("marble.step") in ("report", "count"):
             continue
         name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
