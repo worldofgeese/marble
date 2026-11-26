@@ -65,6 +65,7 @@ def previous_failed():
     roots = [b for b in bd_json("list", "--all", "--metadata-field", "gc.kind=workflow", "--limit", "0")
              if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.outcome")
              and (b.get("metadata") or {}).get("marble.model")
+             and not (b.get("metadata") or {}).get("marble.stalled")
              and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
     if not roots:
         return False
