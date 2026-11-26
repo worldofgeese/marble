@@ -107,6 +107,11 @@ def answer_request(number, lines, fails):
 def request_failures(steps, fails):
     """Include changes that were dropped or rolled back, not just failed steps."""
     failures = list(fails)
+    for required in ("plan", "verify"):
+        matches = [(step.get("metadata") or {}).get("gc.outcome") for step in steps
+                   if (step.get("metadata") or {}).get("marble.step") == required]
+        if matches != ["pass"]:
+            failures.append(f"{required}: successful completion not confirmed")
     try:
         plan = json.loads((PASS_DIR / "plan.json").read_text())
         dropped = plan["dropped"]
