@@ -113,9 +113,14 @@ def main():
     root = os.environ.get("GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID", "")
     if not SAFE_ID.fullmatch(root):
         root = bead
+    step_bead = show(bead)
+    # A step can close after it is claimed (a pass interrupted). Never run it,
+    # write its metadata or close it again, whatever the state of its root.
+    if step_bead.get("status") == "closed":
+        print(f"run-step: {bead} is closed; {step} does not run")
+        return 0
     # A pass whose model pick failed (marble.failure) skips its other steps,
     # except the request count; its model steps are closed here too.
-    step_bead = show(bead)
     pass_bead = show(root) if root != bead else {}
     closed = pass_bead.get("status") == "closed"
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")

@@ -166,6 +166,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(calls["bd"], [])
         self.assertEqual(calls["set_metadata"], [])
 
+    def test_closed_step_under_open_root_is_not_run(self):
+        rc, calls = self.run_main(teardown_step("closed"), workflow_root(status="open"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls["run"], [])
+        self.assertEqual(calls["bd"], [])
+        self.assertEqual(calls["set_metadata"], [])
+
     def test_open_root_keeps_running(self):
         rc, calls = self.run_main(teardown_step(), workflow_root(status="open"))
         self.assertEqual(rc, 0)
