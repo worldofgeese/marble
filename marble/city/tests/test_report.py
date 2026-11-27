@@ -300,7 +300,123 @@ class TestRequestFailures(unittest.TestCase):
         self.assertIn("verify: successful completion not confirmed", fails)
 
 
+class TestMainIntegration(unittest.TestCase):
+    """Integration tests calling report.main() with mocks."""
 
+    @patch.object(report, "bd_json")
+    @patch.object(report, "mail")
+    @patch.object(report, "forgejo")
+    @patch.object(report, "done")
+    @patch.object(report, "previous_failed", return_value=False)
+    @patch.object(report, "PASS", "ma-current")
+    @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
+    @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
+    @patch("json.loads", side_effect=[
+        {"answer": "test answer"},
+        {"claims": {"files": [], "units": []}},
+        []
+    ])
+    def test_no_works_again_when_current_has_undone(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json):
+        """When current pass has undone deploy, no works-again notice is sent."""
+        mock_bd_json.side_effect = [
+            # bd_json("show", PASS) - root
+            [{
+                "id": "ma-current",
+                "metadata": {
+                    "marble.model": "test-model",
+                    "gc.outcome": "pass",
+                    "marble.failure": "none"
+                }
+            }],
+            # bd_json("list", ..., gc.root_bead_id=PASS) - steps
+            [
+                {
+                    "metadata": {
+                        "marble.step": "deploy",
+                        "gc.outcome": "pass",
+                        "marble.result": "undone",
+                        "marble.change": "c1",
+                        "marble.title": "test change"
+                    },
+                    "close_reason": "health check failed",
+                    "notes": ""
+                }
+            ]
+        ]
+        mock_forgejo.return_value = {"id": 123}
+        
+        report.main()
+        
+        # Check that no works-again notice was sent
+        # mail(subject, body, loud) - loud can be positional or keyword
+        loud_calls = [call for call in mock_mail.call_args_list 
+                      if (len(call[0]) >= 3 and call[0][2] is True) 
+                      or (call[1] and call[1].get("loud") is True)]
+        self.assertEqual(len(loud_calls), 1, "Expected 1 loud call for failing notice")  # only failing notice
+        # The loud call should be "passes are failing"
+        subject = loud_calls[0][0][0]
+        self.assertIn("passes are failing", subject)
+        
+        # Check root_metadata has marble.failing=yes
+        done_call = mock_done.call_args
+        # done(outcome, summary, metadata, root_metadata)
+        root_metadata = done_call[0][3] if len(done_call[0]) >= 4 else done_call[1].get("root_metadata", {})
+        self.assertEqual(root_metadata.get("marble.failing"), "yes")
+
+    @patch.object(report, "bd_json")
+    @patch.object(report, "mail")
+    @patch.object(report, "forgejo")
+    @patch.object(report, "done")
+    @patch.object(report, "previous_failed", return_value=True)
+    @patch.object(report, "PASS", "ma-current")
+    @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
+    @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
+    @patch("json.loads", side_effect=[
+        {"answer": "test answer"},
+        {"claims": {"files": [], "units": []}},
+        []
+    ])
+    def test_works_again_when_current_has_applied(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json):
+        """When current pass has applied deploy and previous failed, works-again is sent."""
+        mock_bd_json.side_effect = [
+            # bd_json("show", PASS) - root
+            [{
+                "id": "ma-current",
+                "metadata": {
+                    "marble.model": "test-model",
+                    "gc.outcome": "pass",
+                    "marble.failure": "none"
+                }
+            }],
+            # bd_json("list", ..., gc.root_bead_id=PASS) - steps
+            [
+                {
+                    "metadata": {
+                        "marble.step": "deploy",
+                        "gc.outcome": "pass",
+                        "marble.result": "applied",
+                        "marble.change": "c1",
+                        "marble.title": "test change"
+                    },
+                    "close_reason": "deployed successfully",
+                    "notes": "deployed successfully"
+                }
+            ]
+        ]
+        mock_forgejo.return_value = {"id": 123}
+        
+        report.main()
+        
+        # Check that works-again notice was sent (silent)
+        works_again_calls = [call for call in mock_mail.call_args_list 
+                            if len(call[0]) >= 1 and "work again" in call[0][0].lower()]
+        self.assertEqual(len(works_again_calls), 1)
+        
+        # Check root_metadata has marble.failing=no
+        done_call = mock_done.call_args
+        # done(outcome, summary, metadata, root_metadata)
+        root_metadata = done_call[0][3] if len(done_call[0]) >= 4 else done_call[1].get("root_metadata", {})
+        self.assertEqual(root_metadata.get("marble.failing"), "no")
 
 
 if __name__ == "__main__":
