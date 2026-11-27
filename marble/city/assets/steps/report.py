@@ -61,6 +61,14 @@ def failing(root_meta, steps):
             else:
                 if errors:
                     out.append(f"freshness: {errors} lookup failures; results are incomplete")
+        # Count deploys with undone or undo-failed as failures even if gc.outcome=pass.
+        if m.get("marble.step") in ("deploy", "factory-upgrade"):
+            res = m.get("marble.result")
+            if res in ("undone", "undo-failed"):
+                name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
+                reason = clip(s.get("close_reason") or "", 160)
+                out.append(f"{name}: {reason}" if reason else name)
+                continue
         if m.get("gc.outcome") != "fail" or m.get("marble.step") in ("report", "count"):
             continue
         name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
@@ -77,25 +85,12 @@ def previous_failed():
              and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
     if not roots:
         return False
-    last = max(roots, key=lambda b: b.get("created_at") or "")
-    last_meta = last.get("metadata") or {}
-    last_id = last.get("id")
+    last = max(roots, key=lambda b: b.get("created_at") or "")["metadata"]
     # A pass's root can close as pass while one of its steps failed (ma-dgh), so
     # the report step records its own verdict in marble.failing.
-    if "marble.failing" in last_meta:
-        return last_meta["marble.failing"] == "yes"
-    if last_meta.get("gc.outcome") == "fail" and last_meta.get("marble.failure") not in QUIET_FAILURES:
-        return True
-    # Also count undone or undo-failed deploys as failures even if the pass closed as pass.
-    if last_id:
-        steps = bd_json("list", "--all", "--metadata-field", f"gc.root_bead_id={last_id}", "--limit", "0")
-        for s in steps:
-            m = s.get("metadata") or {}
-            if m.get("marble.step") in ("deploy", "factory-upgrade"):
-                res = m.get("marble.result")
-                if res in ("undone", "undo-failed"):
-                    return True
-    return False
+    if "marble.failing" in last:
+        return last["marble.failing"] == "yes"
+    return last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES
 
 
 def answer_request(number, lines, fails):

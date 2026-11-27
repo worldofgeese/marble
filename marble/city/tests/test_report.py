@@ -27,8 +27,169 @@ def run_bd_json(*args):
     return data if isinstance(data, list) else [data]
 
 
+class TestFailing(unittest.TestCase):
+    """Test failing() logic."""
+
+    def test_quiet_failure_excluded(self):
+        """failing returns empty list for quiet failures."""
+        root_meta = {"marble.failure": "model-temporary"}
+        steps = []
+        self.assertEqual(report.failing(root_meta, steps), [])
+
+    def test_freshness_errors(self):
+        """failing reports freshness lookup failures."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "freshness",
+                "gc.outcome": "pass",
+                "marble.freshness_errors": 3
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("freshness: 3 lookup failures", fails[0])
+
+    def test_freshness_invalid_count(self):
+        """failing handles invalid freshness error count."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "freshness",
+                "gc.outcome": "pass",
+                "marble.freshness_errors": "not-a-number"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("invalid lookup failure count", fails[0])
+
+    def test_undone_deploy_current_pass(self):
+        """failing counts undone deploy as failure even with gc.outcome=pass."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "deploy",
+                "gc.outcome": "pass",
+                "marble.result": "undone",
+                "marble.change": "c1"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("deploy", fails[0])
+
+    def test_undo_failed_deploy_current_pass(self):
+        """failing counts undo-failed deploy as failure even with gc.outcome=pass."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "deploy",
+                "gc.outcome": "pass",
+                "marble.result": "undo-failed",
+                "marble.change": "c1"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("deploy", fails[0])
+
+    def test_applied_deploy_current_pass(self):
+        """failing does not count applied deploy as failure."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "deploy",
+                "gc.outcome": "pass",
+                "marble.result": "applied",
+                "marble.change": "c1"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 0)
+
+    def test_factory_upgrade_undone(self):
+        """failing counts factory-upgrade undone as failure."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "factory-upgrade",
+                "gc.outcome": "pass",
+                "marble.result": "undone"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("factory-upgrade", fails[0])
+
+    def test_multiple_deploys_one_undone(self):
+        """failing counts undone among multiple deploys."""
+        root_meta = {}
+        steps = [
+            {"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "applied"}},
+            {"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "undone"}},
+        ]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("deploy", fails[0])
+
+    def test_skipped_deploy_not_failure(self):
+        """failing does not count skipped deploy as failure."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "deploy",
+                "gc.outcome": "pass",
+                "marble.result": "skipped",
+                "marble.change": "c1"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 0)
+
+    def test_failed_step_still_reported(self):
+        """failing still reports normally failed steps."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "apply",
+                "gc.outcome": "fail",
+                "marble.failure": "some-error"
+            }
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("apply", fails[0])
+
+    def test_report_and_count_ignored(self):
+        """failing ignores report and count steps even if failed."""
+        root_meta = {}
+        steps = [
+            {"metadata": {"marble.step": "report", "gc.outcome": "fail"}},
+            {"metadata": {"marble.step": "count", "gc.outcome": "fail"}},
+        ]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 0)
+
+    def test_undone_with_close_reason(self):
+        """failing includes close_reason for undone deploy."""
+        root_meta = {}
+        steps = [{
+            "metadata": {
+                "marble.step": "deploy",
+                "gc.outcome": "pass",
+                "marble.result": "undone",
+                "marble.change": "c1"
+            },
+            "close_reason": "health check failed after deploy"
+        }]
+        fails = report.failing(root_meta, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("health check failed after deploy", fails[0])
+
+
 class TestPreviousFailed(unittest.TestCase):
-    """Test previous_failed() logic."""
+    """Test previous_failed() logic - unchanged behavior."""
 
     @patch.object(report, "bd_json")
     def test_no_previous_passes(self, mock_bd_json):
@@ -51,7 +212,7 @@ class TestPreviousFailed(unittest.TestCase):
 
     @patch.object(report, "bd_json")
     def test_previous_pass_quiet_failure(self, mock_bd_json):
-        """previous_failed returns False for quiet failures (model-temporary, no-free-model)."""
+        """previous_failed returns False for quiet failures."""
         mock_bd_json.return_value = [{
             "id": "ma-old",
             "metadata": {
@@ -101,169 +262,6 @@ class TestPreviousFailed(unittest.TestCase):
         }]
         self.assertFalse(report.previous_failed())
 
-    @patch.object(report, "bd_json")
-    def test_previous_pass_undone_deploy(self, mock_bd_json):
-        """previous_failed returns True when last pass had undone deploy."""
-        def side_effect(*args, **kwargs):
-            # Check if this is the call to get steps for the last pass
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [{
-                    "metadata": {
-                        "marble.step": "deploy",
-                        "marble.result": "undone"
-                    }
-                }]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertTrue(report.previous_failed())
-
-    @patch.object(report, "bd_json")
-    def test_previous_pass_undo_failed_deploy(self, mock_bd_json):
-        """previous_failed returns True when last pass had undo-failed deploy."""
-        def side_effect(*args, **kwargs):
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [{
-                    "metadata": {
-                        "marble.step": "deploy",
-                        "marble.result": "undo-failed"
-                    }
-                }]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertTrue(report.previous_failed())
-
-    @patch.object(report, "bd_json")
-    def test_previous_pass_applied_deploy(self, mock_bd_json):
-        """previous_failed returns False when last pass had only applied deploys."""
-        def side_effect(*args, **kwargs):
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [{
-                    "metadata": {
-                        "marble.step": "deploy",
-                        "marble.result": "applied"
-                    }
-                }]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertFalse(report.previous_failed())
-
-    @patch.object(report, "bd_json")
-    def test_previous_pass_skipped_deploy(self, mock_bd_json):
-        """previous_failed returns False when last pass had skipped deploys."""
-        def side_effect(*args, **kwargs):
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [{
-                    "metadata": {
-                        "marble.step": "deploy",
-                        "marble.result": "skipped"
-                    }
-                }]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertFalse(report.previous_failed())
-
-    @patch.object(report, "bd_json")
-    def test_previous_pass_factory_upgrade_undone(self, mock_bd_json):
-        """previous_failed returns True when factory-upgrade was undone."""
-        def side_effect(*args, **kwargs):
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [{
-                    "metadata": {
-                        "marble.step": "factory-upgrade",
-                        "marble.result": "undone"
-                    }
-                }]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertTrue(report.previous_failed())
-
-    @patch.object(report, "bd_json")
-    def test_previous_pass_multiple_deploys_one_undone(self, mock_bd_json):
-        """previous_failed returns True when any deploy was undone."""
-        def side_effect(*args, **kwargs):
-            if len(args) >= 4 and "gc.root_bead_id" in str(args[3]):
-                return [
-                    {"metadata": {"marble.step": "deploy", "marble.result": "applied"}},
-                    {"metadata": {"marble.step": "deploy", "marble.result": "undone"}},
-                ]
-            return [{
-                "id": "ma-old",
-                "metadata": {
-                    "gc.outcome": "pass",
-                    "marble.model": "test-model"
-                }
-            }]
-        mock_bd_json.side_effect = side_effect
-        self.assertTrue(report.previous_failed())
-
-
-class TestFailing(unittest.TestCase):
-    """Test failing() logic."""
-
-    def test_quiet_failure_excluded(self):
-        """failing returns empty list for quiet failures."""
-        root_meta = {"marble.failure": "model-temporary"}
-        steps = []
-        self.assertEqual(report.failing(root_meta, steps), [])
-
-    def test_freshness_errors(self):
-        """failing reports freshness lookup failures."""
-        root_meta = {}
-        steps = [{
-            "metadata": {
-                "marble.step": "freshness",
-                "gc.outcome": "pass",
-                "marble.freshness_errors": 3
-            }
-        }]
-        fails = report.failing(root_meta, steps)
-        self.assertEqual(len(fails), 1)
-        self.assertIn("freshness: 3 lookup failures", fails[0])
-
-    def test_freshness_invalid_count(self):
-        """failing handles invalid freshness error count."""
-        root_meta = {}
-        steps = [{
-            "metadata": {
-                "marble.step": "freshness",
-                "gc.outcome": "pass",
-                "marble.freshness_errors": "not-a-number"
-            }
-        }]
-        fails = report.failing(root_meta, steps)
-        self.assertEqual(len(fails), 1)
-        self.assertIn("invalid lookup failure count", fails[0])
-
 
 class TestRequestFailures(unittest.TestCase):
     """Test request_failures() logic."""
@@ -300,6 +298,9 @@ class TestRequestFailures(unittest.TestCase):
         }]
         fails = report.request_failures(steps, [])
         self.assertIn("verify: successful completion not confirmed", fails)
+
+
+
 
 
 if __name__ == "__main__":
