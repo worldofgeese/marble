@@ -38,7 +38,26 @@ set -u -o pipefail
 new=$1 old=$2
 c=marble-rehearsal
 health='curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 3 http://127.0.0.1:8372/health'
-cleanup() { podman rm -f -t 10 $c >/dev/null 2>&1; podman volume rm -f $c-home $c-work >/dev/null 2>&1; }
+cleanup() {
+  podman rm -f -t 10 "$c" >/dev/null 2>&1 || :
+  podman volume rm -f "$c-home" "$c-work" >/dev/null 2>&1 || :
+}
+copy_volumes() {
+  # Refuse a copy when tar detects files changing or becoming unreadable.
+  local attempt=1
+  while [ "$attempt" -le 3 ]; do
+    cleanup
+    if podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null &&
+       podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
+         -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
+         -c 'set -o pipefail; for v in home work; do tar -C /from/$v -cf - . | tar -C /to/$v -xpf - || exit 1; done'; then
+      return 0
+    fi
+    printf 'copy attempt %s/3 failed\n' "$attempt" >&2
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
 start() {
   # opencode.json reads the NVIDIA key file: without it, OpenCode can't start (issue #211).
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
@@ -63,17 +82,12 @@ doctor() {
     return 1
   fi
 }
-cleanup
+doctor_pid=
 doctor_dir=$(mktemp -d) || { echo "fail cannot create doctor scratch directory"; exit 1; }
-trap 'cleanup; rm -f -- "$doctor_dir/live" "$doctor_dir/new"; rmdir -- "$doctor_dir"' EXIT
+trap 'if [ -n "${doctor_pid:-}" ]; then wait "$doctor_pid" 2>/dev/null || :; fi; cleanup; rm -f -- "$doctor_dir/live" "$doctor_dir/new"; rmdir -- "$doctor_dir"' EXIT
 doctor marble live &
 doctor_pid=$!
-# Refuse a copy when tar detects files changing or becoming unreadable.
-podman volume create $c-home >/dev/null && podman volume create $c-work >/dev/null &&
-podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
-  -v openclaw_marble_work:/from/work:ro -v $c-home:/to/home -v $c-work:/to/work "$new" \
-  -c 'set -o pipefail; for v in home work; do tar -C /from/$v -cf - . | tar -C /to/$v -xpf - || exit 1; done' \
-  && echo "ok copied the factory's volumes" || { echo "fail cannot copy the factory's volumes"; exit 0; }
+copy_volumes && echo "ok copied the factory's volumes" || { echo "fail cannot copy the factory's volumes"; exit 0; }
 start "$new" && echo "ok /health answers on $new" || { echo "fail /health does not answer on $new"; exit 0; }
 in_city timeout 90 bd migrate schema >/dev/null 2>&1 && echo "ok bd migrate schema" || echo "fail bd migrate schema"
 in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 && echo "ok the bead store reads" \
@@ -84,6 +98,7 @@ for f in __FLAGS__; do
 done
 doctor "$c" new || exit 0
 wait "$doctor_pid" || exit 0
+doctor_pid=
 new_errors=$(comm -13 "$doctor_dir/live" "$doctor_dir/new" | paste -sd, -) \
   || { echo "fail cannot compare gc doctor results"; exit 0; }
 [ -z "$new_errors" ] && echo "ok gc doctor fails no check that passes live" || echo "fail gc doctor: $new_errors"
