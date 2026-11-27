@@ -50,6 +50,25 @@ def status(bead):
     return show(bead).get("status")
 
 
+def settled_teardown(step_bead, root_bead):
+    """True when a cleanup teardown step may run after its workflow root closed.
+
+    Native scope teardown runs after root settlement, so a still-open teardown
+    step is allowed through the closed-root check. It runs only when its root
+    closed with a pass or fail outcome and was not interrupted."""
+    step_meta = step_bead.get("metadata") or {}
+    root_meta = root_bead.get("metadata") or {}
+    return (
+        step_bead.get("status") != "closed"
+        and step_meta.get("gc.kind") == "cleanup"
+        and step_meta.get("gc.scope_role") == "teardown"
+        and root_bead.get("status") == "closed"
+        and root_meta.get("gc.kind") == "workflow"
+        and root_meta.get("gc.outcome") in ("pass", "fail")
+        and root_meta.get("marble.outcome") != "interrupted"
+    )
+
+
 def set_metadata(bead, metadata, notes=None):
     args = ["update", bead]
     if notes is not None:
@@ -94,23 +113,34 @@ def main():
     root = os.environ.get("GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID", "")
     if not SAFE_ID.fullmatch(root):
         root = bead
-    # A runner that restarts with the factory can reach a step of a pass that
-    # close-interrupted has closed: never run it, never reopen its result.
     # A pass whose model pick failed (marble.failure) skips its other steps,
     # except the request count; its model steps are closed here too.
+    step_bead = show(bead)
     pass_bead = show(root) if root != bead else {}
+    closed = pass_bead.get("status") == "closed"
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")
-    if pass_bead.get("status") == "closed" or (failure and step != "count"):
-        why = f"pass {root} was closed" if pass_bead.get("status") == "closed" else failure
+    if failure and step != "count":
+        why = f"pass {root} was closed" if closed else failure
         print(f"run-step: {step} on {bead} does not run: {why}")
-        if failure and pass_bead.get("status") != "closed":
+        if not closed:
             try:
                 skip_model_steps(root, why)
             except (subprocess.SubprocessError, ValueError) as e:
                 print(f"run-step: cannot close the model steps of {root}: {e}", file=sys.stderr)
         if status(bead) != "closed":
             set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
-            bd("close", bead, "--reason", f"Not run: {why}")
+            bd("close", bead, "--reason", f"Not run: {why}.")
+        return 0
+    # A runner that restarts with the factory can reach a step of a pass that
+    # close-interrupted has closed: never run it, never reopen its result. A
+    # settled teardown step is the exception: native scope teardown runs after
+    # its root closes, so let it run when settled_teardown allows it.
+    if closed and not settled_teardown(step_bead, pass_bead):
+        why = f"pass {root} was closed"
+        print(f"run-step: {step} on {bead} does not run: {why}")
+        if status(bead) != "closed":
+            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
+            bd("close", bead, "--reason", f"Not run: {why}.")
         return 0
     pass_dir = PASSES / root
     pass_dir.mkdir(parents=True, exist_ok=True)
