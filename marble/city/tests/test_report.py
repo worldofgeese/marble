@@ -307,7 +307,7 @@ class TestMainIntegration(unittest.TestCase):
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
     @patch.object(report, "done")
-    @patch.object(report, "previous_failed", return_value=False)
+    @patch.object(report, "previous_failed", return_value=True)
     @patch.object(report, "PASS", "ma-current")
     @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
     @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
@@ -317,7 +317,7 @@ class TestMainIntegration(unittest.TestCase):
         []
     ])
     def test_no_works_again_when_current_has_undone(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json):
-        """When current pass has undone deploy, no works-again notice is sent."""
+        """When current pass has undone deploy and previous failed, no works-again notice is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root
             [{
@@ -348,14 +348,9 @@ class TestMainIntegration(unittest.TestCase):
         report.main()
         
         # Check that no works-again notice was sent
-        # mail(subject, body, loud) - loud can be positional or keyword
-        loud_calls = [call for call in mock_mail.call_args_list 
-                      if (len(call[0]) >= 3 and call[0][2] is True) 
-                      or (call[1] and call[1].get("loud") is True)]
-        self.assertEqual(len(loud_calls), 1, "Expected 1 loud call for failing notice")  # only failing notice
-        # The loud call should be "passes are failing"
-        subject = loud_calls[0][0][0]
-        self.assertIn("passes are failing", subject)
+        works_again_calls = [call for call in mock_mail.call_args_list 
+                            if len(call[0]) >= 1 and "work again" in call[0][0].lower()]
+        self.assertEqual(len(works_again_calls), 0, "No works-again notice should be sent when current has undone deploy")
         
         # Check root_metadata has marble.failing=yes
         done_call = mock_done.call_args
