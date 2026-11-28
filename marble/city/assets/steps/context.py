@@ -9,7 +9,9 @@
 - Failed units (`systemctl --user list-units --failed`) and unhealthy
   containers.
 - The open log-pattern issues.
-- Whether the backup-first and rehearsal guards can run.
+- Whether the backup-first and rehearsal guards can run. Zerobyte backups are
+  asynchronous and outlive a step's deadline, so an offline task receipt is not
+  a guard: the flag stays false until a verified backup and rehearsal exist.
 
 Writes context.json in the pass directory.
 """
@@ -91,7 +93,7 @@ def main():
         f"Failed units: {', '.join(got['failed']) or 'none'}. Unhealthy containers: "
         f"{', '.join(got['unhealthy']) or 'none'}.",
         f"{len(issues)} open log-pattern issues. Backup-first and rehearsal guards: "
-        "unavailable (not implemented).",
+        "unavailable; an asynchronous Zerobyte receipt is not run proof.",
     ]
     done("pass", "\n".join(summary), {"marble.claimed_files": len(claimed_files),
                                        "marble.drifted_units": len(drifted)})

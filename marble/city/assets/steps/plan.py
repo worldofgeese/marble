@@ -47,6 +47,17 @@ ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 FACTORY_IMAGE = {"marble/Containerfile"}
 
 
+def backup_proof(context):
+    """Return verified backup-and-rehearsal proof, or None.
+
+    assets/zerobyte.py can verify an offline task receipt, but it does not
+    restore a database or rehearse a migration on a copy. No step records a
+    rehearsal, so this stays None and NEEDS_BACKUP changes stay blocked. Do
+    not replace this with a bare backup_guard flag or a receipt alone.
+    """
+    return None
+
+
 def clean_path(p):
     p = str(p).strip().lstrip("./")
     if not p or p.startswith("/") or ".." in Path(p).parts:
@@ -121,9 +132,9 @@ def main():
                 raise ValueError("no check")
             if FACTORY_IMAGE & set(files):
                 raise ValueError("the factory steps build, rehearse and ship the factory's image")
-            if cls in NEEDS_BACKUP:
-                raise ValueError("a migration or deletion needs the backup-first and rehearsal guards, "
-                                 "which no step runs yet")
+            if cls in NEEDS_BACKUP and backup_proof(context) is None:
+                raise ValueError("a migration or deletion needs a verified backup and a rehearsal "
+                                 "on a copy; no step supplies either")
             title = " ".join(str(change.get("title") or "").split())[:120]
             if not title:
                 raise ValueError("no title")
