@@ -196,22 +196,31 @@ def ensure(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, branch=
         if (not exists_error or not Path(path).exists()
                 or receipt_path(bead_id, pass_dir=pass_dir).exists()):
             raise
+        # An older pass may own this exact slot from a different base. The
+        # native ensure error names that durable base; verify and clean the
+        # orphan with it, not with the current base of this attempt.
+        actual = re.search(r'base SHA is "([0-9a-f]{40})"', message)
+        if not actual:
+            raise ReceiptError(f"cleanup: pending for {path}: orphan base is unknown")
+        orphan_base = actual.group(1)
         # verify is read-only: it checks the durable provenance against every
         # ownership flag and supplies the attempt id cleanup requires.
         try:
-            verified = native_call("verify", "--json", *flags, "--base-sha", base_sha)
+            verified = native_call("verify", "--json", *flags, "--base-sha", orphan_base)
         except ReceiptError as verify_error:
             raise ReceiptError(f"cleanup: pending for {path}: orphan cannot be verified: "
                                f"{verify_error}") from verify_error
         orphan = verified.get("provenance") or {}
         for key in PROVENANCE_KEYS:
+            if key == "base_sha":
+                continue
             if orphan.get(key) != identity[key]:
                 raise ReceiptError(f"cleanup: pending for {path}: orphan provenance {key} mismatch")
         attempt_id = orphan.get("attempt_id")
         if not attempt_id:
             raise ReceiptError(f"cleanup: pending for {path}: orphan has no attempt id")
         try:
-            cleaned = native_call("cleanup", "--json", *flags, "--base-sha", base_sha,
+            cleaned = native_call("cleanup", "--json", *flags, "--base-sha", orphan_base,
                                   "--attempt-id", attempt_id)
         except ReceiptError as cleanup_error:
             raise ReceiptError(f"cleanup: pending for {path}: {cleanup_error}") from cleanup_error

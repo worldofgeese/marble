@@ -124,14 +124,19 @@ class NativeWorktreeTest(unittest.TestCase):
 
     def test_receipt_less_orphan_is_cleaned_then_ensured_once(self):
         verbs = []
+        calls = []
+        orphan_base = "b" * 40
 
         def native_once(verb, *args):
             verbs.append(verb)
+            calls.append((verb, args))
             if verb == "ensure" and verbs.count("ensure") == 1:
-                raise wt.ReceiptError(f'gc worktree ensure failed: verifying worktree "{self.worktree}": '
-                                      "ownership state is not creatable")
+                raise wt.ReceiptError(
+                    f'gc worktree ensure failed: verifying worktree "{self.worktree}" '
+                    f'provenance: base SHA is "{orphan_base}", want "{self.base}"')
             if verb == "verify" and verbs.count("verify") == 1:
                 result = self.native(verb, *args)
+                result["provenance"]["base_sha"] = orphan_base
                 result["provenance"]["attempt_id"] = "orphan-attempt"
                 return result
             if verb == "cleanup":
@@ -144,14 +149,19 @@ class NativeWorktreeTest(unittest.TestCase):
                                 path=self.worktree)
         self.assertEqual(verbs[:4], ["ensure", "verify", "cleanup", "ensure"])
         self.assertEqual(receipt["attempt_id"], "attempt-1")
-        ensure_calls = [c[2] for c in self.calls if c[1] == "ensure"]
-        cleanup_calls = [c[2] for c in self.calls if c[1] == "cleanup"]
-        self.assertEqual(verbs.count("ensure"), 2)
-        self.assertEqual(len(ensure_calls), 1)
+        ensure_calls = [args for verb, args in calls if verb == "ensure"]
+        verify_calls = [args for verb, args in calls if verb == "verify"]
+        cleanup_calls = [args for verb, args in calls if verb == "cleanup"]
+        self.assertEqual(len(ensure_calls), 2)
         self.assertEqual(len(cleanup_calls), 1)
-        self.assertEqual(cleanup_calls[0][:len(ensure_calls[0])], ensure_calls[0])
-        self.assertEqual(list(cleanup_calls[0][len(ensure_calls[0]):]),
-                         ["--attempt-id", "orphan-attempt"])
+        self.assertEqual(len(verify_calls), 2)
+        base_of = lambda args: args[args.index("--base-sha") + 1]
+        self.assertEqual(base_of(verify_calls[0]), orphan_base)
+        self.assertEqual(base_of(cleanup_calls[0]), orphan_base)
+        self.assertEqual(cleanup_calls[0][cleanup_calls[0].index("--attempt-id") + 1],
+                         "orphan-attempt")
+        self.assertEqual(base_of(ensure_calls[0]), self.base)
+        self.assertEqual(base_of(ensure_calls[1]), self.base)
         self.assertFalse([c for c in self.calls if c[0] == "git" and any(
             "reset" in str(a) or "clean" in str(a) or "force" in str(a) for a in c[1])])
 
@@ -177,7 +187,9 @@ class NativeWorktreeTest(unittest.TestCase):
         def native_once(verb, *args):
             verbs.append(verb)
             if verb == "ensure" and verbs.count("ensure") == 1:
-                raise wt.ReceiptError(f'verifying worktree "{self.worktree}": ownership state is not creatable')
+                raise wt.ReceiptError(
+                    f'verifying worktree "{self.worktree}" provenance: base SHA is '+
+                    f'"{"b" * 40}", want "{self.base}"')
             if verb == "verify":
                 raise wt.ReceiptError("ownership_mismatch")
             return self.native(verb, *args)
