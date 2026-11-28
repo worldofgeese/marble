@@ -4,6 +4,7 @@
 Every bd and service call is mocked. The tests make no real writes.
 """
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -49,8 +50,9 @@ def attempt(status="open", root=ROOT, control=CONTROL, step_id=STEP_ID,
 
 
 def cleanup_control(status="open", kind="retry", original_kind="cleanup",
-                    scope_role="teardown", step_id=STEP_ID, root=ROOT):
-    return bead(CONTROL, status, {
+                    scope_role="teardown", step_id=STEP_ID, root=ROOT,
+                    bead_id=CONTROL):
+    return bead(bead_id, status, {
         "gc.kind": kind,
         "gc.original_kind": original_kind,
         "gc.scope_role": scope_role,
@@ -71,9 +73,8 @@ def blocks(*control_ids):
     return [{"id": bead_id, "dependency_type": "blocks"} for bead_id in control_ids]
 
 
-def lookup_map(*beads):
-    by_id = {item["id"]: item for item in beads}
-    return lambda bead_id: by_id[bead_id]
+def list_lookup(*beads):
+    return lambda root_id: list(beads)
 
 
 class SettledTeardownTest(unittest.TestCase):
@@ -84,18 +85,53 @@ class SettledTeardownTest(unittest.TestCase):
         step = attempt() if step is None else step
         root = workflow_root() if root is None else root
         control = cleanup_control() if control is None else control
-        deps = blocks(CONTROL) if deps is None else deps
-        lookup = lookup_map(control) if lookup is None else lookup
+        deps = blocks(control["id"]) if deps is None else deps
+        lookup = list_lookup(control) if lookup is None else lookup
         if blocker_lookup is None:
             blocker_lookup = lambda bead_id: deps
         return runner.settled_teardown(
             step, root, STEP, ROOT, lookup=lookup, blocker_lookup=blocker_lookup)
 
-    def refuse_lookup(self, bead_id):
-        raise AssertionError(f"ordinary step queried {bead_id}")
+    def refuse_lookup(self, root_id):
+        raise AssertionError(f"ordinary step queried {root_id}")
 
     def test_allowed_settled_teardown(self):
         self.assertTrue(self.proof())
+
+    def test_step_name_control(self):
+        step = attempt(control="factory-upgrade",
+                       step_id="post-update-pass.factory-upgrade.attempt.1")
+        control = cleanup_control(
+            step_id="post-update-pass.factory-upgrade")
+        self.assertTrue(self.proof(
+            step=step, control=control,
+            deps=blocks(control["id"]),
+            lookup=list_lookup(bead(STEP, "closed", {}), control),
+        ))
+        self.assertTrue(self.proof(
+            step=attempt(control="plan", step_id="post-update-pass.plan.attempt.1"),
+            control=cleanup_control(step_id="post-update-pass.plan"),
+        ))
+
+    def test_step_name_control_exact_component_boundary(self):
+        step = attempt(control="factory-upgrade",
+                       step_id="post-update-pass.factory-upgrade.attempt.1")
+        near = cleanup_control(step_id="post-update-pass.pre-factory-upgrade")
+        with self.assertRaises(runner.TeardownProofError):
+            self.proof(step=step, control=near)
+
+    def test_ambiguous_controls_by_list_lookup(self):
+        first = cleanup_control(bead_id="ma-control1")
+        second = cleanup_control(bead_id="ma-control2")
+        step = attempt(control="cleanup-worktree")
+        with self.assertRaises(runner.TeardownProofError) as caught:
+            self.proof(step=step, lookup=list_lookup(first, second))
+        self.assertIn("ambiguous controls", str(caught.exception))
+
+    def test_missing_control_bead(self):
+        with self.assertRaises(runner.TeardownProofError) as caught:
+            self.proof(lookup=list_lookup())
+        self.assertIn("was not returned", str(caught.exception))
 
     def test_fail_outcome_allowed(self):
         self.assertTrue(self.proof(root=workflow_root(outcome="fail")))
@@ -161,17 +197,17 @@ class SettledTeardownTest(unittest.TestCase):
         self.assertIn("not blocked by exactly", str(caught.exception))
 
     def test_control_lookup_error(self):
-        def fail(bead_id):
-            raise subprocess.CalledProcessError(1, "bd show")
+        def fail(root_id):
+            raise subprocess.CalledProcessError(1, "bd list")
 
         with self.assertRaises(runner.TeardownProofError) as caught:
             self.proof(lookup=fail)
         self.assertIn("cannot read control", str(caught.exception))
 
     def test_control_lookup_returns_wrong_bead(self):
-        wrong = bead("ma-other1", metadata={"gc.kind": "retry"})
+        wrong = cleanup_control(bead_id="ma-other1", step_id="other-step")
         with self.assertRaises(runner.TeardownProofError) as caught:
-            self.proof(lookup=lambda bead_id: wrong)
+            self.proof(lookup=list_lookup(wrong))
         self.assertIn("was not returned", str(caught.exception))
 
     def test_dependency_lookup_error(self):
@@ -223,13 +259,12 @@ class MainTest(unittest.TestCase):
                 return step_bead
             if bead_id == ROOT:
                 return root_bead
-            if bead_id == CONTROL:
-                if control_error is not None:
-                    raise control_error
-                if control is None:
-                    raise ValueError("control not found")
-                return control
             raise ValueError(f"unexpected bead {bead_id}")
+
+        def fake_list(*args):
+            if control_error is not None:
+                raise control_error
+            return json.dumps([control] if control is not None else [])
 
         def fake_status(bead_id):
             return step_bead.get("status")
@@ -239,13 +274,16 @@ class MainTest(unittest.TestCase):
 
         def fake_bd(*args):
             calls["bd"].append(args)
+            if args[:3] == ("list", "--all", "--json"):
+                return fake_list(*args)
             return ""
 
         def fake_blockers(bead_id):
             if deps_error is not None:
                 raise deps_error
             self.assertEqual(bead_id, STEP)
-            return blocks(CONTROL) if deps is None else deps
+            return blocks(control["id"] if control is not None else CONTROL) \
+                if deps is None else deps
 
         def fake_run(step_name, env, pass_dir):
             calls["run"].append(step_name)
@@ -274,14 +312,12 @@ class MainTest(unittest.TestCase):
 
     def assert_skipped(self, calls):
         self.assertEqual(calls["run"], [])
-        self.assertEqual(len(calls["bd"]), 1)
-        self.assertEqual(calls["bd"][0][0], "close")
+        self.assertEqual([call[0] for call in calls["bd"]][-1], "close")
         self.assertEqual(calls["set_metadata"][0][1], {"gc.outcome": "skipped"})
 
     def assert_failed_proof(self, calls, fragment):
         self.assertEqual(calls["run"], [])
-        self.assertEqual(len(calls["bd"]), 1)
-        self.assertEqual(calls["bd"][0][0], "close")
+        self.assertEqual([call[0] for call in calls["bd"]][-1], "close")
         self.assertEqual(calls["set_metadata"][0][1], {"gc.outcome": "fail"})
         self.assertIn(fragment, calls["set_metadata"][0][2])
 
@@ -289,7 +325,24 @@ class MainTest(unittest.TestCase):
         rc, calls = self.run_main(attempt(), workflow_root(), control=cleanup_control())
         self.assertEqual(rc, 0)
         self.assertEqual(calls["run"], ["cleanup"])
-        self.assertEqual(calls["bd"], [("close", STEP, "--reason", "ok")])
+        self.assertEqual(calls["bd"], [
+            ("list", "--all", "--json", "--limit", "0",
+             "--metadata-field", f"gc.root_bead_id={ROOT}",
+             "--metadata-field", "gc.kind=retry",
+             "--metadata-field", "gc.original_kind=cleanup",
+             "--metadata-field", "gc.scope_role=teardown"),
+            ("close", STEP, "--reason", "ok"),
+        ])
+        self.assertEqual(calls["set_metadata"][-1][1], {"gc.outcome": "pass"})
+
+    def test_step_name_control_runs(self):
+        control = cleanup_control(step_id="post-update-pass.factory-upgrade")
+        step = attempt(control="factory-upgrade",
+                       step_id="post-update-pass.factory-upgrade.attempt.1")
+        rc, calls = self.run_main(step, workflow_root(), control=control)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls["run"], ["cleanup"])
+        self.assertEqual(calls["bd"][-1], ("close", STEP, "--reason", "ok"))
         self.assertEqual(calls["set_metadata"][-1][1], {"gc.outcome": "pass"})
 
     def test_ordinary_step_after_close_skips(self):
@@ -303,13 +356,19 @@ class MainTest(unittest.TestCase):
             attempt(), workflow_root(marble_outcome="interrupted"),
             control=cleanup_control())
         self.assertEqual(rc, 0)
-        self.assert_skipped(calls)
+        self.assertEqual(calls["run"], [])
+        self.assertEqual(calls["bd"][0][0], "list")
+        self.assertEqual(calls["bd"][-1][0], "close")
+        self.assertEqual(calls["set_metadata"][0][1], {"gc.outcome": "skipped"})
 
     def test_skipped_root_outcome_skips(self):
         rc, calls = self.run_main(
             attempt(), workflow_root(outcome="skipped"), control=cleanup_control())
         self.assertEqual(rc, 0)
-        self.assert_skipped(calls)
+        self.assertEqual(calls["run"], [])
+        self.assertEqual(calls["bd"][0][0], "list")
+        self.assertEqual(calls["bd"][-1][0], "close")
+        self.assertEqual(calls["set_metadata"][0][1], {"gc.outcome": "skipped"})
 
     def test_missing_cleanup_metadata_skips(self):
         rc, calls = self.run_main(bead(STEP, "open", {}), workflow_root())

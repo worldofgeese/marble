@@ -32,6 +32,7 @@ PASSES = Path("/srv/marble/passes")
 # that, so that it can still be closed as failed.
 STEP_TIMEOUT = 270
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import skip_model_steps  # noqa: E402
 
@@ -65,18 +66,56 @@ def blockers(bead):
     return data
 
 
+def controls(root_id):
+    """List root_id's candidate teardown control beads."""
+    fields = ("gc.root_bead_id=" + root_id,
+              "gc.kind=retry",
+              "gc.original_kind=cleanup",
+              "gc.scope_role=teardown")
+    out = bd("list", "--all", "--json", "--limit", "0", *(
+        arg for field in fields for arg in ("--metadata-field", field))).strip()
+    data = json.loads(out) if out else []
+    if not isinstance(data, list):
+        raise ValueError("bead list is not an array")
+    return data
+
+
+def base_step_ref(step_id):
+    """Drop the .attempt.N suffix Gas City adds to a step ref."""
+    return ATTEMPT_REF.sub("", step_id)
+
+
+def same_step_ref(left, right):
+    """True when two step refs name the same step at a component boundary."""
+    if not isinstance(left, str) or not isinstance(right, str) or not left or not right:
+        return False
+    left, right = base_step_ref(left), base_step_ref(right)
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def named_step_ref(step_id, name):
+    """True when name is a whole dot component of step_id, never a substring."""
+    if not isinstance(step_id, str) or not isinstance(name, str) or not name:
+        return False
+    ref = base_step_ref(step_id)
+    return ref == name or ref.endswith("." + name)
+
+
 def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocker_lookup=None):
     """True only for the proven attempt of a settled cleanup teardown.
 
     A compiled cleanup teardown is a retry control whose attempt carries
-    gc.control_for and gc.step_id. The control keeps gc.kind=retry,
-    gc.original_kind=cleanup and gc.scope_role=teardown, and blocks that exact
-    attempt. Both control and attempt must belong to root_id, which must have
-    closed with pass or fail and not been interrupted. An ordinary step is
-    simply not a teardown; any incomplete or ambiguous cleanup proof raises
-    TeardownProofError so the caller fails closed and surfaces the reason.
+    gc.control_for (a step name, or an older control bead id) and gc.step_id.
+    The control is found by listing root_id's beads and matching that hint,
+    the step ref and the root. Exactly one control must match, with
+    gc.kind=retry, gc.original_kind=cleanup and gc.scope_role=teardown, and it
+    must block that exact attempt. Both control and attempt must belong to
+    root_id, which must have closed with pass or fail and not been
+    interrupted. An ordinary step is simply not a teardown; any incomplete or
+    ambiguous cleanup proof raises TeardownProofError so the caller fails
+    closed and surfaces the reason.
     """
-    lookup = show if lookup is None else lookup
+    lookup = controls if lookup is None else lookup
     blocker_lookup = blockers if blocker_lookup is None else blocker_lookup
     if not isinstance(step_bead, dict):
         raise TeardownProofError("step bead is not an object")
@@ -101,33 +140,71 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
         raise TeardownProofError("root metadata is not an object")
     if root_bead.get("id") != root_id:
         raise TeardownProofError(f"root bead is not {root_id}")
-    control_id = step_meta.get("gc.control_for")
-    if not isinstance(control_id, str) or not SAFE_ID.fullmatch(control_id):
+    control_for = step_meta.get("gc.control_for")
+    if not isinstance(control_for, str) or not SAFE_ID.fullmatch(control_for):
         raise TeardownProofError("attempt has no valid gc.control_for")
     step_id = step_meta.get("gc.step_id")
     if not isinstance(step_id, str) or not step_id:
         raise TeardownProofError("attempt has no gc.step_id")
     if step_meta.get("gc.root_bead_id") != root_id:
         raise TeardownProofError("attempt belongs to another root")
+    step_name_hint = named_step_ref(step_id, control_for)
     try:
-        control = lookup(control_id)
+        beads = lookup(root_id)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
-        raise TeardownProofError(f"cannot read control {control_id}: {e}") from e
-    if not isinstance(control, dict) or control.get("id") != control_id:
-        raise TeardownProofError(f"control {control_id} was not returned")
-    control_meta = control.get("metadata")
-    if not isinstance(control_meta, dict):
-        raise TeardownProofError(f"control {control_id} has no metadata")
+        raise TeardownProofError(f"cannot read control {control_for}: {e}") from e
+    if not isinstance(beads, list):
+        raise TeardownProofError(
+            f"cannot read control {control_for}: bead list is not an array")
     expected = {
         "gc.kind": "retry",
         "gc.original_kind": "cleanup",
         "gc.scope_role": "teardown",
-        "gc.step_id": step_id,
-        "gc.root_bead_id": root_id,
     }
-    for key, value in expected.items():
-        if control_meta.get(key) != value:
-            raise TeardownProofError(f"control {control_id} has wrong {key}")
+    controls_found, mismatches = [], []
+    for item in beads:
+        if not isinstance(item, dict):
+            continue
+        control_meta = item.get("metadata")
+        if not isinstance(control_meta, dict):
+            continue
+        item_id = item.get("id")
+        item_id_ok = isinstance(item_id, str) and SAFE_ID.fullmatch(item_id)
+        item_step = control_meta.get("gc.step_id")
+        step_ok = same_step_ref(step_id, item_step)
+        root_ok = control_meta.get("gc.root_bead_id") == root_id
+        hint_ok = item_id_ok and item_id == control_for or (
+            step_name_hint and named_step_ref(item_step, control_for))
+        if step_ok and root_ok and hint_ok:
+            pass  # a bead id or a step-name hint matched exactly
+        elif root_ok and step_ok:
+            mismatches.append(f"control {item_id} does not match gc.control_for {control_for}")
+            continue
+        elif root_ok and not step_ok:
+            if step_name_hint or (item_id_ok and item_id == control_for):
+                mismatches.append(f"control {item_id} has wrong gc.step_id")
+            continue
+        else:
+            mismatches.append(
+                f"control {item_id} has wrong gc.root_bead_id: belongs to another root")
+            continue
+        wrong = next((key for key, value in expected.items()
+                      if control_meta.get(key) != value), None)
+        if wrong:
+            mismatches.append(f"control {item_id} has wrong {wrong}")
+        else:
+            controls_found.append(item)
+    if not controls_found:
+        if mismatches:
+            raise TeardownProofError(mismatches[0])
+        raise TeardownProofError(f"control {control_for} was not returned")
+    if len(controls_found) > 1:
+        ids = [str(item.get("id")) for item in controls_found]
+        raise TeardownProofError(f"ambiguous controls for {control_for}: {ids}")
+    control = controls_found[0]
+    control_id = control.get("id")
+    if not isinstance(control_id, str) or not SAFE_ID.fullmatch(control_id):
+        raise TeardownProofError(f"control {control_for} has no valid bead id")
     try:
         deps = blocker_lookup(bead_id)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
