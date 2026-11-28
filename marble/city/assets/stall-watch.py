@@ -18,11 +18,11 @@ watch ends the pass's model work with nothing changed:
 1. It closes the maintainer's sessions, so the model writes nothing more.
 2. For classify, it moves classify.json to classify.stalled.json and writes
    {"changes": []}, so the plan step hands on no change. For apply, it verifies
-   the change's native worktree receipt and leaves any partial work there for
-   inspection: deploy finds no commit when the model made none, and no commit
-   ships unless it carries this pass's Marble-Change guard. A receipt that
-   fails verification gets marble.failure=model-stalled, and run-step.py skips
-   every later step but the count.
+   the change's native worktree receipt from the prepare pass and leaves any
+   partial work there for inspection: deploy finds no commit when the model
+   made none, and no commit ships unless it carries this pass's Marble-Change
+   guard. A receipt that fails verification is reported as a handoff problem;
+   the worktree is never deleted or called a generic model failure.
 3. It marks the root marble.stalled=<step> and closes the pass's open model
    steps as skipped.
 
@@ -45,6 +45,14 @@ QUIET = timedelta(minutes=MINUTES)
 NUDGES = 2
 OPENCODE_DB = Path.home() / ".local/share/opencode/opencode.db"
 PASSES = Path("/srv/marble/passes")
+
+
+def receipt_repo(pass_dir):
+    """Clone identity recorded by the prepare pass, or the default clone."""
+    identity = Path(pass_dir) / "worktrees" / "receipt-repo"
+    return identity.read_text().strip() if identity.exists() else "/srv/marble/openclaw-config"
+
+
 CLONE = Path("/srv/marble/openclaw-config")
 PROBE_TITLE = "marble-probe"  # the pick's probe sessions are not the maintainer's
 NUDGE = ("The model gave no answer for {minutes} minutes. Continue the step {bead} on your hook. "
@@ -102,20 +110,33 @@ def end_model_work(step, root, name, now, stalled=None):
         run("gc", "session", "close", sid)
     root_meta = [] if stalled else [f"marble.stalled={name}"]
     if step["metadata"].get("marble.change"):
-        receipt_path = step["metadata"].get("marble.worktree_receipt")
+        receipt_bead = step["metadata"].get("marble.worktree_receipt")
         try:
-            if not receipt_path:
+            if not receipt_bead:
                 raise RuntimeError("the apply step has no native worktree receipt")
             sys.path.insert(0, str(CITY / "assets" / "steps"))
             from native_worktree import read_receipt, verify, verify_identity  # noqa: E402
-            receipt = read_receipt(Path(receipt_path).stem)
-            verify_identity(receipt)
-            verify(receipt=receipt)
+            # The receipt was published during prepare, in that step's pass
+            # directory. stall-watch runs in the stall pass, so look there
+            # explicitly instead of in the current MARBLE_PASS_DIR.
+            pass_dir = step["metadata"].get("marble.worktree_pass")
+            if not pass_dir:
+                raise RuntimeError("the apply step has no native worktree pass")
+            # The prepare pass hands on either its full directory or its root
+            # bead id; both name the same receipt directory.
+            pass_dir = Path(pass_dir)
+            if not pass_dir.is_absolute():
+                pass_dir = PASSES / pass_dir
+            receipt = read_receipt(receipt_bead, pass_dir=pass_dir)
+            repo = receipt_repo(pass_dir)
+            verify_identity(receipt, bead_id=receipt_bead, repo=repo)
+            verify(receipt=receipt, repo=repo)
             undo = f"The worktree {receipt['path']} still matches its native receipt; no file was removed"
         except Exception as e:
-            root_meta.append("marble.failure=model-stalled")
-            undo = (f"The worktree receipt could not be verified ({str(e)[:200]}), "
-                    "so the pass skips its other steps")
+            # A missing or unreadable receipt is a handoff problem, not proof
+            # that the model stalled. Preserve the worktree and say so.
+            undo = (f"The worktree receipt could not be verified ({str(e)[:200]}); "
+                    "no file was removed and the pass still needs human review")
     else:
         pass_dir = PASSES / root
         classify = pass_dir / "classify.json"

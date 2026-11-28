@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, done, host  # noqa: E402
 import deploy  # noqa: E402
+import native_worktree as wt  # noqa: E402
 
 FILES = {"marble/Containerfile", "openclaw.quadlets"}
 TUI_FLAGS = ("--model", "--session", "--prompt")
@@ -185,15 +186,15 @@ def main():
     # factory-build records the exact worktree receipt it committed from.
     # Guard that worktree, not the shared clone, so another agent's edit to the
     # shared checkout cannot change which commit ships.
-    receipt_path = state.get("worktree_receipt")
-    if receipt_path:
-        import native_worktree as wt
-        try:
-            receipt = json.loads(Path(receipt_path).read_text())
-            deploy.WORKTREE = receipt["path"]
-        except (OSError, ValueError, KeyError) as e:
-            fail_attempt(state, f"cannot read factory-build's worktree receipt: {e}",
-                         "clone_commit_guard")
+    worktree_bead = state.get("worktree_bead") or f"{PASS}/upgrade"
+    try:
+        receipt = wt.read_receipt(worktree_bead, pass_dir=PASS_DIR)
+        wt.verify_identity(receipt, bead_id=worktree_bead, repo=deploy.CLONE)
+        wt.verify(bead_id=worktree_bead, receipt=receipt, repo=deploy.CLONE)
+        deploy.WORKTREE = receipt["path"]
+    except (wt.ReceiptError, OSError, ValueError, subprocess.SubprocessError) as e:
+        fail_attempt(state, f"cannot verify factory-build's worktree receipt: {e}",
+                     "clone_commit_guard")
     deploy.git("fetch", "-q", "origin")
     if deploy.git("rev-list", "origin/main..HEAD").split() != [commit]:
         fail_attempt(state, f"the worktree holds other commits than factory-build's {commit[:9]}",

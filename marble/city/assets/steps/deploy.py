@@ -57,17 +57,26 @@ UNITS_UP = r'''for u in "$@"; do
 done'''
 
 
-def worktree_dir():
-    """The change's isolated worktree, or the shared clone for old passes."""
-    bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
-            or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
-    try:
-        return wt.read_receipt(bead)["path"]
-    except (wt.ReceiptError, OSError, ValueError):
-        return CLONE
+def worktree_identity():
+    """The receipt identity that prepare published for this change's apply.
+
+    Deploy carries the same metadata as prepare, so it must not fall back to
+    its own bead id and find no receipt. Old passes without a receipt keep the
+    shared clone; new passes fail closed when the named receipt is missing.
+    """
+    bead = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
+    if not bead:
+        return None
+    receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+    wt.verify_identity(receipt, bead_id=bead, repo=CLONE)
+    return bead, receipt
 
 
-WORKTREE = worktree_dir()
+try:
+    RECEIPT = worktree_identity()
+except (wt.ReceiptError, OSError, ValueError):
+    RECEIPT = None
+WORKTREE = RECEIPT[1]["path"] if RECEIPT else CLONE
 
 
 def git(*args, check=True):
@@ -175,10 +184,13 @@ def result(outcome, res, change, summary, **extra):
     meta = {"marble.result": res, "marble.change": change["change_id"], "marble.class": change["class"],
             "marble.title": change["title"], "marble.issue": change.get("issue", "")}
     meta.update({f"marble.{k}": v for k, v in extra.items()})
-    bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
-            or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
     try:
-        receipt = wt.read_receipt(bead)
+        if not RECEIPT:
+            raise wt.ReceiptError("no worktree receipt was handed to deploy")
+        bead, saved = RECEIPT
+        receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+        if receipt["attempt_id"] != saved["attempt_id"]:
+            raise wt.ReceiptError("the worktree receipt changed during deploy")
         if receipt["cleanup"] != "done":
             receipt = wt.cleanup(bead)
         meta["marble.worktree_cleanup"] = receipt["cleanup"]
@@ -199,7 +211,20 @@ def main():
     files = [f for f in change["files"].split(",") if f]
     units = [u for u in change["units"].split(",") if u]
     git("fetch", "-q", "origin")
+    if RECEIPT:
+        # Fail closed before a push if the worktree no longer matches the
+        # exact receipt published by prepare.
+        bead, saved = RECEIPT
+        receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+        wt.verify_identity(receipt, bead_id=bead, repo=CLONE, expected_path=WORKTREE,
+                           expected_branch=saved["branch"])
+        wt.verify(bead_id=bead, receipt=receipt, repo=CLONE)
     commits = git("rev-list", "--reverse", "origin/main..HEAD").split()
+    # The guard below must be complete before anything is pushed. If the
+    # worktree receipt is gone, deploy cannot ship a commit as this change.
+    if not RECEIPT:
+        done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
+             {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     if not commits:
         result("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
     diff_range = "origin/main..HEAD"

@@ -162,7 +162,7 @@ def main():
         done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}")
     (PASS_DIR / "factory.json").write_text(json.dumps(
         {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes,
-         "worktree_receipt": str(wt.receipt_path(WORKTREE_BEAD))}, indent=1) + "\n")
+         "worktree_bead": WORKTREE_BEAD}, indent=1) + "\n")
     done("pass", f"Built {tag} ({what}) from commit {commit[:9]} in {root}, not pushed. The live factory "
          f"stays on {live_image}." + (f" {'; '.join(notes)}." if notes else ""),
          {"marble.image": tag, "marble.commit": commit})

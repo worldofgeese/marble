@@ -373,7 +373,15 @@ class CommitGuardTest(unittest.TestCase):
         self.pass_dir = Path(temp.name)
         (self.pass_dir / "factory.json").write_text(json.dumps(
             {"tag": "localhost/marble:1.5.1-20261128", "what": "1.5.1-20261128",
-             "previous": "localhost/marble:old", "commit": "buildcommit"}) + "\n")
+             "previous": "localhost/marble:old", "commit": "buildcommit",
+             "worktree_bead": "factory-guard/upgrade"}) + "\n")
+        receipts = self.pass_dir / "worktrees"
+        receipts.mkdir()
+        (receipts / "factory-guard-upgrade.json").write_text(json.dumps(
+            {key: "x" for key in factory_upgrade.wt.IDENTITY} |
+            {"bead_id": "factory-guard/upgrade", "attempt_id": "attempt-1",
+             "path": str(self.pass_dir / "worktree"), "repo": "/srv/marble/openclaw-config",
+             "cleanup": "not-needed"}) + "\n")
         self.host_calls = []
         self.ahead = ""
 
@@ -392,6 +400,10 @@ class CommitGuardTest(unittest.TestCase):
             mock.patch.object(factory_upgrade, "done", side_effect=record),
             mock.patch.object(factory_upgrade, "host", side_effect=host),
             mock.patch.object(factory_upgrade.deploy, "git", side_effect=git),
+            mock.patch.object(factory_upgrade.wt, "verify_identity"),
+            mock.patch.object(factory_upgrade.wt, "verify"),
+            mock.patch.object(sys.modules["native_worktree"], "verify_identity"),
+            mock.patch.object(sys.modules["native_worktree"], "verify"),
         ):
             patch.start()
             self.addCleanup(patch.stop)

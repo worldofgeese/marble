@@ -52,18 +52,21 @@ def component(bead_id):
     return name
 
 
-def receipt_path(bead_id):
-    return RECEIPTS / f"{component(bead_id)}.json"
+def receipt_path(bead_id, pass_dir=None):
+    """Receipt path for a bead, optionally outside this process's pass."""
+    base = Path(pass_dir) / "worktrees" if pass_dir is not None else RECEIPTS
+    return base / f"{component(bead_id)}.json"
 
 
-def read_receipt(bead_id):
-    path = receipt_path(bead_id)
+def read_receipt_file(path):
+    """Read and check a receipt at an explicit path."""
+    path = Path(path)
     try:
         receipt = json.loads(path.read_text())
     except (OSError, ValueError) as e:
         raise ReceiptError(f"cannot read the worktree receipt {path}: {e}") from e
-    if not isinstance(receipt, dict) or receipt.get("bead_id") != bead_id:
-        raise ReceiptError(f"worktree receipt {path} does not name {bead_id}")
+    if not isinstance(receipt, dict):
+        raise ReceiptError(f"worktree receipt {path} is not an object")
     # An older receipt may keep the native provenance under `identity`.
     if "identity" in receipt and "attempt_id" not in receipt:
         receipt = {**receipt, **receipt["identity"]}
@@ -74,8 +77,17 @@ def read_receipt(bead_id):
     return receipt
 
 
-def write_receipt(bead_id, receipt):
-    path = receipt_path(bead_id)
+def read_receipt(bead_id, pass_dir=None):
+    """Read the receipt whose bead id must match exactly."""
+    path = receipt_path(bead_id, pass_dir)
+    receipt = read_receipt_file(path)
+    if receipt.get("bead_id") != bead_id:
+        raise ReceiptError(f"worktree receipt {path} does not name {bead_id}")
+    return receipt
+
+
+def write_receipt(bead_id, receipt, pass_dir=None):
+    path = receipt_path(bead_id, pass_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     return path
@@ -184,7 +196,13 @@ def ensure(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, branch=
     identity["repo"] = str(repo)
     identity["cleanup"] = "not-needed"
     identity["failure_reason"] = ""
-    write_receipt(bead_id, identity)
+    pass_dir = os.environ.get("MARBLE_PASS_DIR")
+    write_receipt(bead_id, identity, pass_dir=pass_dir)
+    # The receipt is published in the prepare pass. Record the clone it was
+    # made from there too, so other passes can verify without reading the
+    # current MARBLE_PASS_DIR.
+    if pass_dir:
+        (receipt_path(bead_id, pass_dir=pass_dir).parent / "receipt-repo").write_text(str(repo) + "\n")
     verify(receipt=identity, repo=repo)
     return read_receipt(bead_id)
 
@@ -208,6 +226,8 @@ def verify_identity(receipt, bead_id=None, expected_path=None, expected_branch=N
     """Check that the receipt and the on-disk worktree are the same attempt."""
     if bead_id is not None and receipt.get("bead_id") != bead_id:
         raise ReceiptError(f"worktree receipt belongs to {receipt.get('bead_id')!r}, not {bead_id!r}")
+    if receipt.get("repo") and Path(receipt["repo"]).resolve() != Path(repo).resolve():
+        raise ReceiptError(f"worktree receipt belongs to {receipt['repo']}, not {repo}")
     for key in IDENTITY:
         if not receipt.get(key):
             raise ReceiptError(f"worktree receipt lacks {key}")
@@ -272,29 +292,17 @@ def worktree_for(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, b
 def cleanup(bead_id, receipt=None, repo=CLONE):
     """Remove the owned worktree with the native gates; never force.
 
-    Native cleanup refuses commits that are not merged into the base. Before
-    calling it, advance the read-only base ref only when the worktree branch is
-    already an ancestor of the published main. This never checks out, resets
-    or deletes files in the shared clone.
+    Native cleanup decides whether the work is merged. The local tracking ref
+    is refreshed from the remote but never written: moving it backwards would
+    make the next ensure start from a stale base.
     """
     receipt = receipt or read_receipt(bead_id)
-    verify_identity(receipt, bead_id=bead_id)
     repo = Path(repo)
+    verify_identity(receipt, bead_id=bead_id, repo=repo)
     # Refresh the remote-tracking base: the deploy step may just have pushed
     # this worktree's commits to main. Never guess that a local ref is current.
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"],
                    capture_output=True, text=True, timeout=TIMEOUT)
-    head = subprocess.run(["git", "-C", str(repo), "rev-parse", receipt["branch"]],
-                          capture_output=True, text=True, timeout=TIMEOUT)
-    base = subprocess.run(["git", "-C", str(repo), "rev-parse", receipt["base_ref"]],
-                          capture_output=True, text=True, timeout=TIMEOUT)
-    if head.returncode == 0 and base.returncode == 0 and head.stdout.strip() != base.stdout.strip():
-        merged = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
-                                 head.stdout.strip(), base.stdout.strip()],
-                                capture_output=True, timeout=TIMEOUT)
-        if merged.returncode == 0:
-            subprocess.run(["git", "-C", str(repo), "update-ref", receipt["base_ref"],
-                            head.stdout.strip()], capture_output=True, timeout=TIMEOUT)
     try:
         result = native_call("cleanup", "--json", *worktree_flags(receipt, repo),
                              "--base-sha", receipt["base_sha"], "--attempt-id", receipt["attempt_id"])

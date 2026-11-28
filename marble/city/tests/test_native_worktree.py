@@ -11,21 +11,41 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 CITY = Path(__file__).resolve().parents[1]
 STEPS = CITY / "assets" / "steps"
 sys.path.insert(0, str(STEPS))
+sys.path.insert(0, str(CITY / "assets"))
 sys.dont_write_bytecode = True
+import _common  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("native_worktree", STEPS / "native_worktree.py")
 wt = importlib.util.module_from_spec(spec)
+sys.modules["native_worktree"] = wt
 spec.loader.exec_module(wt)
 
 prep_spec = importlib.util.spec_from_file_location("prepare", STEPS / "prepare.py")
 prepare = importlib.util.module_from_spec(prep_spec)
 prep_spec.loader.exec_module(prepare)
+
+deploy_spec = importlib.util.spec_from_file_location("deploy", STEPS / "deploy.py")
+deploy = importlib.util.module_from_spec(deploy_spec)
+sys.modules["deploy"] = deploy
+deploy_spec.loader.exec_module(deploy)
+
+sw_spec = importlib.util.spec_from_file_location("stall_watch", CITY / "assets" / "stall-watch.py")
+stall_watch = importlib.util.module_from_spec(sw_spec)
+sys.modules["stall_watch"] = stall_watch
+sw_spec.loader.exec_module(stall_watch)
+
+fu_spec = importlib.util.spec_from_file_location("factory_upgrade", STEPS / "factory-upgrade.py")
+factory_upgrade = importlib.util.module_from_spec(fu_spec)
+sys.modules["factory_upgrade"] = factory_upgrade
+fu_spec.loader.exec_module(factory_upgrade)
 
 
 class Done(BaseException):
@@ -122,7 +142,7 @@ class NativeWorktreeTest(unittest.TestCase):
 
         with mock.patch.object(wt.subprocess, "run", side_effect=dirty):
             with self.assertRaisesRegex(wt.ReceiptError, wt.DIRTY):
-                wt.verify_identity(receipt)
+                wt.verify_identity(receipt, repo=self.repo)
         self.assertEqual(wt.read_receipt("m1.apply")["cleanup"], "not-needed")
 
     def test_wrong_identity_fails_closed(self):
@@ -132,7 +152,7 @@ class NativeWorktreeTest(unittest.TestCase):
         wt.write_receipt("m1.apply", receipt)
         with mock.patch.object(wt, "native_call", return_value=self.native("verify")):
             with self.assertRaisesRegex(wt.ReceiptError, "different attempt id"):
-                wt.worktree_for("m1.apply", repo=self.repo)
+                wt.verify(bead_id="m1.apply", repo=self.repo)
 
     def test_native_cleanup_refusal_is_pending_and_never_forced(self):
         receipt = wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent,
@@ -193,6 +213,19 @@ class PrepareTest(unittest.TestCase):
                                                          ["rev-parse", "--short", "origin/main"]])
         self.assertFalse(any("reset" in str(c) or "clean" in str(c) for c in self.calls))
 
+    def test_prepare_hands_exact_receipt_identity_to_apply_and_deploy(self):
+        formula = (CITY / "formulas" / "marble-change.toml").read_text()
+        for step in ("prepare", "apply", "deploy"):
+            block = formula.split('id = "{target}.' + step + '"', 1)[1].split("[[template]]", 1)[0]
+            self.assertIn('"marble.worktree_bead" = "{target}.apply"', block)
+            self.assertIn('"marble.worktree_receipt" = "{target}.apply"', block)
+            self.assertIn('"marble.worktree_pass" = "{pass}"', block)
+        with mock.patch.dict(os.environ, {"MARBLE_PASS_DIR": "/srv/marble/passes/p1"}, clear=False):
+            with self.assertRaises(Done) as caught:
+                prepare.main()
+        self.assertEqual(caught.exception.metadata["marble.worktree_pass"],
+                         "/srv/marble/passes/p1")
+
     def test_prepare_fails_closed_when_native_identity_is_wrong(self):
         with mock.patch.object(prepare.wt, "worktree_for",
                                side_effect=prepare.wt.ReceiptError("worktree_dirty")):
@@ -203,6 +236,164 @@ class PrepareTest(unittest.TestCase):
                          prepare.wt.FAIL_CLOSED)
         self.assertEqual(caught.exception.metadata["marble.worktree_cleanup"], "pending")
 
+
+class DeployReceiptGuardTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "plan.json").write_text(json.dumps({"changes": [{
+            "change_id": "c1", "class": "fix", "title": "a fix", "files": "f",
+            "units": "u", "check": "true", "issue": ""}]}))
+        self.receipt = {key: "x" for key in wt.IDENTITY}
+        self.receipt.update({
+            "bead_id": "m1.apply", "attempt_id": "attempt-1", "branch": "marble/m1-apply",
+            "path": str(self.root / "worktrees" / "m1-apply"), "repo": str(self.root / "repo"),
+            "cleanup": "not-needed",
+        })
+        for patch in (
+            mock.patch.object(_common, "PASS_DIR", self.root),
+            mock.patch.dict(os.environ, {
+                "GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD": "m1.apply",
+                "GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": "c1",
+                "MARBLE_PASS_DIR": str(self.root),
+                "MARBLE_CLONE": str(self.root / "repo")}, clear=False),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write_receipt(self, **overrides):
+        receipt = {**self.receipt, **overrides}
+        path = deploy.wt.receipt_path("m1.apply", pass_dir=self.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(receipt))
+        return receipt
+
+    def reload_deploy(self):
+        deploy_spec.loader.exec_module(deploy)
+
+    def test_deploy_uses_prepare_bead_and_verifies_before_push(self):
+        self.write_receipt()
+        identity_calls = []
+        calls = []
+        with mock.patch.object(sys.modules["native_worktree"], "verify_identity",
+                               side_effect=lambda *a, **k: identity_calls.append((a, k))), \
+             mock.patch.object(sys.modules["native_worktree"], "verify", return_value={}):
+            self.reload_deploy()
+        self.assertEqual(deploy.WORKTREE, self.receipt["path"])
+        self.assertEqual(deploy.RECEIPT[0], "m1.apply")
+        self.assertEqual(str(identity_calls[0][1]["repo"]), "/srv/marble/openclaw-config")
+        def verify_identity(receipt, **kwargs):
+            calls.append(("identity", receipt, kwargs))
+            return receipt
+
+        def verify(**kwargs):
+            calls.append(("verify", kwargs))
+            return {}
+
+        identity = sys.modules["native_worktree"].verify_identity
+        native_verify = sys.modules["native_worktree"].verify
+        sys.modules["native_worktree"].verify_identity = verify_identity
+        sys.modules["native_worktree"].verify = verify
+        try:
+            with mock.patch.object(deploy, "git", side_effect=["abc123", "abc123", "", "", "abc123", "abc123"]), \
+                 mock.patch.object(deploy, "live_claims", return_value=(set(), set())), \
+                 mock.patch.object(deploy, "done", side_effect=lambda outcome, summary, metadata=None, root_metadata=None: (_ for _ in ()).throw(Done(outcome, metadata or {}))), \
+                 mock.patch.object(deploy.subprocess, "run", side_effect=lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr="")), \
+                 mock.patch.object(deploy, "notice"), mock.patch.object(deploy, "check", return_value=(True, "")):
+                with self.assertRaises(Done):
+                    deploy.main()
+        finally:
+            sys.modules["native_worktree"].verify_identity = identity
+            sys.modules["native_worktree"].verify = native_verify
+        self.assertEqual(len(calls), 2, f"verification calls: {calls}")
+        self.assertEqual([c[0] for c in calls], ["identity", "verify"])
+        self.assertEqual(calls[0][1]["attempt_id"], "attempt-1")
+        self.assertEqual(calls[1][1]["repo"], "/srv/marble/openclaw-config")
+
+    def test_deploy_without_receipt_pushes_nothing(self):
+        self.reload_deploy()
+        self.assertIsNone(deploy.RECEIPT)
+        with mock.patch.object(deploy, "git", return_value="abc123"), \
+             mock.patch.object(deploy, "done", side_effect=lambda outcome, summary, metadata=None, root_metadata=None: (_ for _ in ()).throw(Done(outcome, metadata or {}))), \
+             mock.patch.object(deploy.subprocess, "run", side_effect=AssertionError("unexpected push")):
+            with self.assertRaises(Done) as caught:
+                deploy.main()
+        self.assertEqual(caught.exception.outcome, "fail")
+
+
+class StallHandoffTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.pass_dir = self.root / "passes" / "p1"
+        receipts = self.pass_dir / "worktrees"
+        receipts.mkdir(parents=True)
+        receipt = {key: "x" for key in wt.IDENTITY}
+        receipt.update({"bead_id": "m1.apply", "repo": str(self.root / "repo"),
+                        "path": str(self.root / "worktree"), "branch": "marble/m1-apply",
+                        "attempt_id": "attempt-1"})
+        (receipts / "m1.apply.json").write_text(json.dumps(receipt))
+        (receipts / "receipt-repo").write_text(str(self.root / "repo") + "\n")
+        self.step = {"id": "m1.apply", "metadata": {
+            "marble.change": "c1", "marble.worktree_receipt": "m1.apply",
+            "marble.worktree_pass": str(self.pass_dir)}}
+        for patch in (
+            mock.patch.object(stall_watch, "run", return_value=""),
+            mock.patch.object(stall_watch, "sessions", return_value=[]),
+            mock.patch.object(stall_watch, "skip_model_steps"),
+            mock.patch.object(stall_watch, "PASSES", self.root / "passes"),
+            mock.patch.object(stall_watch.sys, "path", list(sys.path)),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def end(self):
+        notes = []
+        with mock.patch.object(stall_watch, "run", side_effect=lambda *a, **k: notes.append((a, k)) or ""):
+            stall_watch.end_model_work(self.step, "p1", "m1.apply",
+                                       datetime(2026, 1, 1, tzinfo=timezone.utc))
+        return notes
+
+    def test_stall_watch_reads_prepare_pass_receipt(self):
+        calls = []
+        fake = SimpleNamespace(read_receipt=wt.read_receipt,
+                               verify_identity=lambda *a, **k: calls.append("identity"),
+                               verify=lambda *a, **k: calls.append("verify"))
+        with mock.patch.dict(sys.modules, {"native_worktree": fake}):
+            notes = self.end()
+        self.assertEqual(calls, ["identity", "verify"])
+        note = next(c[0][4] for c in notes if "--append-notes" in c[0])
+        self.assertIn("still matches its native receipt", note)
+        self.assertNotIn("model-stalled", note)
+
+    def test_missing_receipt_is_not_a_model_failure(self):
+        (self.pass_dir / "worktrees" / "m1.apply.json").unlink()
+        notes = self.end()
+        note = next(c[0][4] for c in notes if "--append-notes" in c[0])
+        self.assertIn("could not be verified", note)
+        self.assertNotIn("model-stalled", note)
+        self.assertNotIn("model-stalled", str([c[1] for c in notes if c[0][:2] == ("bd", "update")]))
+
+
+class FactoryUpgradeReceiptTest(unittest.TestCase):
+    def test_raw_receipt_path_is_not_trusted(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        pass_dir = Path(temp.name)
+        state = {"tag": "t", "previous": "o", "what": "tools", "commit": "abc",
+                 "worktree_receipt": "/tmp/attacker-controlled.json",
+                 "worktree_bead": "p/upgrade"}
+        (pass_dir / "factory.json").write_text(json.dumps(state))
+        calls = []
+        with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(factory_upgrade, "done", side_effect=lambda outcome, summary, metadata=None, root_metadata=None: calls.append(((outcome, summary), metadata or {})) or (_ for _ in ()).throw(Done(outcome, metadata or {}))), \
+             mock.patch.object(factory_upgrade.deploy, "git", side_effect=AssertionError("must not guard the shared clone")):
+            with self.assertRaises(Done):
+                factory_upgrade.main()
+        self.assertEqual(calls[0][1]["gc.failure_reason"], "clone_commit_guard")
+        self.assertIn("worktree receipt", calls[0][0][1])
 
 if __name__ == "__main__":
     unittest.main()

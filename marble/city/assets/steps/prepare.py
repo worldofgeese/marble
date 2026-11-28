@@ -43,6 +43,7 @@ def main():
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     metadata = {
         "marble.worktree_receipt": str(wt.receipt_path(bead)),
+        "marble.worktree_pass": os.environ.get("MARBLE_PASS_DIR", ""),
         "marble.worktree_path": receipt["path"],
         "marble.worktree_branch": receipt["branch"],
         "marble.worktree_base_sha": receipt["base_sha"],

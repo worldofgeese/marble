@@ -28,13 +28,13 @@ check = ""
 id = "{target}.prepare"
 title = "Prepare {change_id}: an isolated worktree at origin/main"
 description = "assets/steps/prepare.py: native gc worktree ensure with an exact-identity receipt"
-metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 [[template]]
 id = "{target}.apply"
 title = "Apply {change_id}: {title}"
 needs = ["{target}.prepare"]
-metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}" }
+metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
 description = """
 Make change {change_id} ({class}): {title}
 
@@ -71,4 +71,4 @@ id = "{target}.deploy"
 title = "Deploy and check {change_id}: {title}"
 description = "assets/steps/deploy.py: push, deploy, check; undo when the check fails."
 needs = ["{target}.apply"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }

@@ -451,7 +451,14 @@ class MainRehearsalClassificationTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         pass_dir = Path(temp.name)
-        (pass_dir / "factory.json").write_text(json.dumps(self.state))
+        (pass_dir / "factory.json").write_text(json.dumps({**self.state, "worktree_bead": "factory/upgrade"}))
+        worktree_dir = pass_dir / "worktrees"
+        worktree_dir.mkdir()
+        receipt_path = worktree_dir / "factory-upgrade.json"
+        receipt = {key: "x" for key in factory_upgrade.wt.IDENTITY}
+        receipt.update({"bead_id": "factory/upgrade", "repo": str(factory_upgrade.deploy.CLONE),
+                        "path": str(pass_dir / "worktree"), "branch": "marble/upgrade"})
+        receipt_path.write_text(json.dumps(receipt))
         calls = []
 
         def fake_done(outcome, summary, metadata):
@@ -460,6 +467,8 @@ class MainRehearsalClassificationTest(unittest.TestCase):
 
         proc = SimpleNamespace(stdout=stdout.encode(), stderr=b"", returncode=returncode)
         with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(factory_upgrade.wt, "verify_identity"), \
+             mock.patch.object(factory_upgrade.wt, "verify"), \
              mock.patch.object(factory_upgrade.deploy, "git", return_value=self.state["commit"]) as git, \
              mock.patch.object(factory_upgrade, "host", return_value=proc) as host, \
              mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
@@ -506,7 +515,13 @@ class PostPushFailureTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         pass_dir = Path(temp.name)
-        (pass_dir / "factory.json").write_text(json.dumps(state))
+        (pass_dir / "factory.json").write_text(json.dumps({**state, "worktree_bead": "factory/upgrade"}))
+        worktree_dir = pass_dir / "worktrees"
+        worktree_dir.mkdir()
+        receipt = {key: "x" for key in factory_upgrade.wt.IDENTITY}
+        receipt.update({"bead_id": "factory/upgrade", "repo": str(factory_upgrade.deploy.CLONE),
+                        "path": str(pass_dir / "worktree"), "branch": "marble/upgrade"})
+        (worktree_dir / "factory-upgrade.json").write_text(json.dumps(receipt))
         calls = []
 
         def fake_done(outcome, summary, metadata):
@@ -534,6 +549,8 @@ class PostPushFailureTest(unittest.TestCase):
             return results.pop(0)
 
         with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(factory_upgrade.wt, "verify_identity"), \
+             mock.patch.object(factory_upgrade.wt, "verify"), \
              mock.patch.object(factory_upgrade.deploy, "git", return_value=state["commit"]) as git, \
              mock.patch.object(factory_upgrade.deploy, "live_claims", return_value=(set(), set())), \
              mock.patch.object(factory_upgrade.deploy, "notice"), \
