@@ -250,6 +250,7 @@ class RehearsalExclusionTest(StubRehearsal):
         "./worktrees/ma-yvq1x/.beads/dolt/server.log",
         "./worktrees/ma-yvq1x/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
+        "./city/.gc/runtime/core.control-dispatcher-trace.log",
         "./city/.gc/*.sock",
         "./city/.dolt-backup",
         "./openclaw-config/.dolt-backup",

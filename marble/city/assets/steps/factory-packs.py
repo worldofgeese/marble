@@ -38,10 +38,12 @@ SOURCES = {
     "gascity-packs": "https://github.com/gastownhall/gascity-packs.git",
 }
 PRE_UPDATE = {"pre-update", "pre_update", "preupdate"}
-# One-based line numbers in the tracked files.
+# Packs in the order their sha pins appear in each tracked file. Line numbers
+# were hardcoded here before, and an unrelated config-key move broke the
+# refresh; the order of the pins is the stable part of the contract.
 PINS = {
-    "marble/city/pack.toml": ((11, "gascity"), (14, "gascity"), (17, "gascity-packs")),
-    "marble/city/city.toml": ((30, "gascity-packs"), (38, "gascity-packs")),
+    "marble/city/pack.toml": ("gascity", "gascity", "gascity-packs"),
+    "marble/city/city.toml": ("gascity-packs", "gascity-packs"),
 }
 COMMIT_FILES = (*PINS, "marble/city/packs.lock")
 NET_TIMEOUT = 60
@@ -63,12 +65,19 @@ def upstream_head(repo):
     raise RuntimeError(f"{repo} has no refs/heads/main")
 
 
+def version_lines(lines, path):
+    """One-based line numbers of the sha pins, in file order."""
+    found = [i for i, line in enumerate(lines, 1)
+             if re.match(r'\s*version\s*=', line)]
+    if len(found) != len(PINS[path]):
+        raise ValueError(f"{path}: expected {len(PINS[path])} version lines, found {len(found)}")
+    return found
+
+
 def rewrite(text, path, pins, heads):
-    """Replace only the expected version lines; fail if one moved or changed shape."""
+    """Replace only sha pins; fail if their count or shape changed."""
     lines = text.splitlines(keepends=True)
-    for lineno, name in pins:
-        if lineno > len(lines):
-            raise ValueError(f"{path}:{lineno} is missing")
+    for lineno, name in zip(version_lines(lines, path), pins):
         line = lines[lineno - 1]
         body = line.rstrip("\r\n")
         if not re.fullmatch(r'version = "sha:[0-9a-f]{40}"', body):

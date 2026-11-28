@@ -57,7 +57,7 @@ def make_clone(root, gc_sha=OLD_GC, packs_sha=OLD_PACKS):
     clone = root / "clone"
     for rel, pins in factory_packs.PINS.items():
         lines = (REPO / rel).read_text().splitlines(keepends=True)
-        for lineno, name in pins:
+        for lineno, name in zip(factory_packs.version_lines(lines, rel), pins):
             body = lines[lineno - 1].rstrip("\r\n")
             assert re.fullmatch(r'version = "sha:[0-9a-f]{40}"', body), (rel, lineno)
             sha = gc_sha if name == "gascity" else packs_sha
@@ -173,13 +173,14 @@ class RewriteTest(StepCase):
         for rel, pins in factory_packs.PINS.items():
             after = (self.clone / rel).read_text().splitlines(keepends=True)
             self.assertEqual(len(after), len(before[rel]))
+            pin_lines = dict(zip(factory_packs.version_lines(before[rel], rel), pins))
             for lineno, (old, new) in enumerate(zip(before[rel], after), 1):
                 if old == new:
-                    self.assertNotIn(lineno, [n for n, _ in pins], (rel, lineno))
+                    self.assertNotIn(lineno, pin_lines, (rel, lineno))
                     continue
                 changed.append((rel, lineno))
-                self.assertIn(lineno, [n for n, _ in pins])
-                name = dict(pins)[lineno]
+                self.assertIn(lineno, pin_lines)
+                name = pin_lines[lineno]
                 sha = NEW_GC if name == "gascity" else NEW_PACKS
                 self.assertEqual(new, f'version = "sha:{sha}"' + old[len(old.rstrip("\r\n")):])
         self.assertEqual(len(changed), 5)
