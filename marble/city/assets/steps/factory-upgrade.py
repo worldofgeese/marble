@@ -17,7 +17,9 @@ post-update pass, after factory-build.
    restarts the factory on the new image, and goes back to the previous one
    when the new factory fails its health check (marble/marble-upgrade.py).
 
-A failed rehearsal drops the commit and the new image and fails the step.
+A failed pre-publication rehearsal no longer drops the commit or the new image:
+transient failures are left for the formula's native retry, and the next pass
+handles any residue.
 """
 import json
 import shlex
@@ -44,20 +46,15 @@ cleanup() {
 }
 copy_volumes() {
   # Refuse a copy when tar detects files changing or becoming unreadable.
-  local attempt=1
-  while [ "$attempt" -le 3 ]; do
-    cleanup
-    if podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null &&
-       podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
-         -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
-         -c 'set -o pipefail;
-             tar -C /from/home -cf - --exclude=./.beads/eventsData . | tar -C /to/home -xpf - || exit 1;
-             tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
-      return 0
-    fi
-    printf 'copy attempt %s/3 failed\n' "$attempt" >&2
-    attempt=$((attempt + 1))
-  done
+  cleanup
+  if podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null &&
+     podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
+       -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
+       -c 'set -o pipefail;
+           tar -C /from/home -cf - --exclude=./.beads/eventsData . | tar -C /to/home -xpf - || exit 1;
+           tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
+    return 0
+  fi
   return 1
 }
 start() {
@@ -126,48 +123,93 @@ def rehearsal_failures(lines, tag, previous):
     return failed
 
 
-def drop(state, why, outcome="fail", result="failed"):
-    deploy.git("reset", "-q", "--hard", "origin/main", check=False)
-    host(f"podman rmi {shlex.quote(state['tag'])} </dev/null", timeout=60)
-    done(outcome, f"Factory image {state['tag']} ({state['what']}): not shipped: {why}.",
-         {"marble.result": result, "marble.change": "upgrade", "marble.class": "factory",
-          "marble.title": f"factory image {state['tag']}", "marble.image": state["tag"]})
+def classify_rehearsal(failed, tag, previous):
+    """Choose a stable failure reason and whether native retry can help."""
+    transient = (
+        ("the rehearsal took over 250 s", "rehearsal_timeout"),
+        ("fail cannot copy the factory's volumes", "volume_copy_failed"),
+        (f"fail /health does not answer on {tag}", "health_not_ready"),
+        ("fail gc doctor could not read ", "doctor_read_failed"),
+        ("fail gc doctor could not process ", "doctor_process_failed"),
+        ("fail cannot compare gc doctor results", "doctor_compare_failed"),
+    )
+    hard = (
+        ("fail gc doctor: ", "doctor_regression"),
+        ("fail cannot create doctor scratch directory", "scratch_dir_failed"),
+        ("fail bd migrate schema", "schema_migration_failed"),
+        ("fail the bead store does not read after the migration", "store_read_failed"),
+        ("fail opencode's TUI has no ", "opencode_flag_failed"),
+        (f"fail the previous image {previous} does not run on the migrated copy: no rollback",
+         "rollback_failed"),
+        ("the clone holds other commits", "clone_commit_guard"),
+        ("cannot read the live checkout", "claim_check_failed"),
+        ("the push failed", "push_failed"),
+        ("did not fast-forward", "fast_forward_failed"),
+        ("did not start", "upgrade_unit_start_failed"),
+    )
+    for pattern, reason in hard:
+        if any(pattern in line for line in failed):
+            return reason, False
+    for pattern, reason in transient:
+        if any(pattern in line for line in failed):
+            return reason, True
+    return "rehearsal_failed", False
+
+
+def factory_meta(state, result):
+    return {"marble.result": result, "marble.change": "upgrade", "marble.class": "factory",
+            "marble.title": f"factory image {state['tag']}", "marble.image": state["tag"]}
+
+
+def fail_attempt(state, why, reason, transient=False):
+    # The commit and image survive: a retry needs both, and the next pass handles residue.
+    done("fail", f"Factory image {state['tag']} ({state['what']}): not shipped: {why}.",
+         {**factory_meta(state, "failed"),
+          "gc.failure_class": "transient" if transient else "hard",
+          "gc.failure_reason": reason})
 
 
 def main():
     try:
         state = json.loads((PASS_DIR / "factory.json").read_text())
     except (OSError, ValueError):
-        done("skipped", "No new factory image to rehearse (factory-build built none).")
+        done("pass", "No new factory image to rehearse (factory-build built none).",
+             {"marble.result": "skipped"})
     tag, previous, commit = state["tag"], state["previous"], state["commit"]
     # Ship only factory-build's own commit: a model session that outlived its
     # pass can commit into the clone too.
     deploy.git("fetch", "-q", "origin")
     if deploy.git("rev-list", "origin/main..HEAD").split() != [commit]:
-        drop(state, f"the clone holds other commits than factory-build's {commit[:9]}")
+        fail_attempt(state, f"the clone holds other commits than factory-build's {commit[:9]}",
+                     "clone_commit_guard")
 
     script = f"bash -c {shlex.quote(REHEARSE)} rehearse {shlex.quote(tag)} {shlex.quote(previous)}"
     try:
         proc = host(script, timeout=250)
     except subprocess.TimeoutExpired:
-        drop(state, "the rehearsal took over 250 s")
+        fail_attempt(state, "the rehearsal took over 250 s", "rehearsal_timeout", transient=True)
     lines = proc.stdout.decode(errors="replace").splitlines()
     (PASS_DIR / "factory-rehearsal.txt").write_text("\n".join(lines) + "\n" + proc.stderr.decode(errors="replace"))
     failed = rehearsal_failures(lines, tag, previous)
     if proc.returncode != 0 or failed or not lines:
-        drop(state, "the rehearsal failed: " + ("; ".join(failed) or f"exit {proc.returncode}"))
+        reason, transient = classify_rehearsal(failed, tag, previous)
+        if proc.returncode != 0 and reason != "scratch_dir_failed":
+            reason, transient = "rehearsal_failed", False
+        fail_attempt(state, "the rehearsal failed: " + ("; ".join(failed) or f"exit {proc.returncode}"),
+                     reason, transient)
 
     try:
         claimed_files, claimed_units = deploy.live_claims()
     except RuntimeError as e:
-        drop(state, str(e))
+        fail_attempt(state, str(e), "claim_check_failed")
     hit = sorted(FILES & claimed_files) + sorted(claimed_units)
     if hit:
-        drop(state, f"another agent's claim on {', '.join(hit)}", "skipped", "skipped")
+        done("pass", f"Factory image {state['tag']} ({state['what']}): not shipped: "
+             f"another agent's claim on {', '.join(hit)}.", {"marble.result": "skipped"})
     push = subprocess.run(["git", "-C", deploy.CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
     if push.returncode != 0:
-        drop(state, f"the push failed: {push.stderr.strip()[-200:]}")
+        fail_attempt(state, f"the push failed: {push.stderr.strip()[-200:]}", "push_failed")
     link = f"{FORGEJO_WEB}/{REPO}/commit/{commit}"
     meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}
@@ -177,12 +219,16 @@ def main():
                       f"Pass {PASS} pushed the factory upgrade {link}, but `git pull --ff-only` in "
                       "~/openclaw-config failed, so the factory stays on its image.")
         done("fail", f"factory: image {tag} ({state['what']}): pushed as {link}, but the live checkout did not "
-             "fast-forward, so the factory stays on its image.", {**meta, "marble.result": "failed"})
+             "fast-forward, so the factory stays on its image.",
+             {**meta, "marble.result": "failed", "gc.failure_class": "hard",
+              "gc.failure_reason": "fast_forward_failed"})
     unit = f"marble-upgrade@{PASS}.service"
     start = host(f"systemctl --user start --no-block {shlex.quote(unit)}", timeout=60)
     if start.returncode != 0:
         done("fail", f"factory: image {tag}: pushed as {link}, but {unit} did not start: "
-             f"{start.stderr.decode(errors='replace').strip()[-200:]}", {**meta, "marble.result": "failed"})
+             f"{start.stderr.decode(errors='replace').strip()[-200:]}",
+             {**meta, "marble.result": "failed", "gc.failure_class": "hard",
+              "gc.failure_reason": "upgrade_unit_start_failed"})
     done("pass", f"factory: image {tag} ({state['what']}), rehearsed on a copy of the factory's data. Commit "
          f"{link}. {unit} restarts the factory on it after this pass and goes back to {previous} if its "
          "health check fails.", meta)

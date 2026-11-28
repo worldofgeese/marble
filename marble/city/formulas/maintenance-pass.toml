@@ -165,6 +165,10 @@ description = "assets/steps/factory-upgrade.py: on a copy of the factory's data;
 needs = ["factory-build"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "factory-upgrade" }
 
+[steps.retry]
+max_attempts = 3
+on_exhausted = "hard_fail"
+
 [[steps]]
 id = "report"
 title = "Report to Tao"

@@ -5,6 +5,7 @@ No podman, ssh, network, live volume or gc doctor is touched. A temporary PATH
 holds small shell stubs that only log calls and return canned results.
 """
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 STEPS = Path(__file__).resolve().parents[1] / "assets" / "steps"
 sys.path.insert(0, str(STEPS))
@@ -24,6 +27,17 @@ factory_upgrade = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(factory_upgrade)
 
 REHEARSE = factory_upgrade.REHEARSE
+FORMULA = Path(__file__).resolve().parents[1] / "formulas" / "maintenance-pass.toml"
+
+
+class StubbedDone(Exception):
+    """Stop main() when done() would exit, keeping the emitted call."""
+
+    def __init__(self, outcome, summary, metadata):
+        super().__init__(summary)
+        self.outcome = outcome
+        self.summary = summary
+        self.metadata = metadata
 
 PODMAN = r"""#!/usr/bin/env bash
 printf 'podman %s\n' "$*" >> "$STUB_LOG"
@@ -181,49 +195,49 @@ class RehearsalSyntaxTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class CopyRetryTest(StubRehearsal):
-    def test_third_attempt_succeeds_with_doctor_results_before_cleanup(self):
-        proc, lines = self.rehearsal(copy_fails=2)
+class CopyOnceTest(StubRehearsal):
+    def test_one_attempt_waits_for_doctor_before_cleanup(self):
+        started = time.monotonic()
+        proc, lines = self.rehearsal(doctor_sleep="0.4")
+        elapsed = time.monotonic() - started
         segments = self.copy_segments(lines)
-        self.assertEqual(len(segments), 3)
-        for segment in segments:
-            container_rm = self.indexes(segment, "podman rm -f -t 10 ")
-            volume_rm = self.indexes(segment, "podman volume rm -f ")
-            home_create = self.indexes(segment, "podman volume create marble-rehearsal-home")
-            work_create = self.indexes(segment, "podman volume create marble-rehearsal-work")
-            self.assertEqual(len(container_rm), 1, segment)
-            self.assertEqual(len(volume_rm), 1, segment)
-            self.assertEqual(len(home_create), 1, segment)
-            self.assertEqual(len(work_create), 1, segment)
-            self.assertLess(container_rm[0], home_create[0])
-            self.assertLess(volume_rm[0], home_create[0])
-            self.assertLess(home_create[0], work_create[0])
+        self.assertEqual(len(segments), 1, segments)
+        segment = segments[0]
+        container_rm = self.indexes(segment, "podman rm -f -t 10 ")
+        volume_rm = self.indexes(segment, "podman volume rm -f ")
+        home_create = self.indexes(segment, "podman volume create marble-rehearsal-home")
+        work_create = self.indexes(segment, "podman volume create marble-rehearsal-work")
+        self.assertEqual(len(container_rm), 1, segment)
+        self.assertEqual(len(volume_rm), 1, segment)
+        self.assertEqual(len(home_create), 1, segment)
+        self.assertEqual(len(work_create), 1, segment)
+        self.assertLess(container_rm[0], home_create[0])
+        self.assertLess(volume_rm[0], home_create[0])
+        self.assertLess(home_create[0], work_create[0])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ok copied the factory's volumes", proc.stdout)
         self.assertIn("ok gc doctor fails no check that passes live", proc.stdout)
         self.assertNotIn("fail ", proc.stdout)
-        self.assertIn("copy attempt 1/3 failed", proc.stderr)
-        self.assertIn("copy attempt 2/3 failed", proc.stderr)
+        self.assertNotIn("copy attempt", proc.stderr)
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
         self.assertIn("live=1", traps[0])
         self.assertIn("new=1", traps[0])
+        self.assertIn("doctor_done=1", traps[0])
+        self.assertGreaterEqual(elapsed, 0.35)
 
-
-class CopyExhaustionTest(StubRehearsal):
-    def test_three_failures_wait_for_doctor_before_cleanup(self):
+    def test_one_failure_is_reported_once_and_waits_for_doctor(self):
         started = time.monotonic()
-        proc, lines = self.rehearsal(copy_fails=3, doctor_sleep="0.4")
-        elapsed = time.monotonic() - started
-        self.assertEqual(len(self.copy_segments(lines)), 3)
+        proc, lines = self.rehearsal(copy_fails=1, doctor_sleep="0.4")
+        self.assertEqual(len(self.copy_segments(lines)), 1)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
-        self.assertIn("copy attempt 3/3 failed", proc.stderr)
+        self.assertNotIn("copy attempt", proc.stderr)
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
         self.assertIn("live=1", traps[0])
         self.assertIn("doctor_done=1", traps[0])
-        self.assertGreaterEqual(elapsed, 0.35)
+        self.assertGreaterEqual(time.monotonic() - started, 0.35)
 
 
 class RehearsalExclusionTest(StubRehearsal):
@@ -332,14 +346,176 @@ class RehearsalExclusionTest(StubRehearsal):
         root = self.tree()
         proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
         self.assertTrue((root / "from" / "work" / self.NOMS).is_file())
-        self.assertEqual(len(self.copy_segments(lines)), 3)
+        self.assertEqual(len(self.copy_segments(lines)), 1)
         self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
         self.assertNotIn("ok copied the factory's volumes", proc.stdout)
-        self.assertIn("copy attempt 3/3 failed", proc.stderr)
+        self.assertNotIn("copy attempt", proc.stderr)
         self.assertIn("file changed as we read it", proc.stderr)
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
         self.assertIn("doctor_done=1", traps[0])
+
+
+class FailAttemptTest(unittest.TestCase):
+    state = {"tag": "localhost/marble:test", "previous": "localhost/marble:old",
+             "what": "tools", "commit": "abc123"}
+
+    def fail_metadata(self, reason, transient):
+        calls = []
+
+        def fake_done(outcome, summary, metadata):
+            calls.append((outcome, summary, metadata))
+            raise StubbedDone(outcome, summary, metadata)
+
+        with mock.patch.object(factory_upgrade.deploy, "git") as git, \
+             mock.patch.object(factory_upgrade, "host") as host, \
+             mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
+            with self.assertRaises(StubbedDone):
+                factory_upgrade.fail_attempt(self.state, "the rehearsal failed", reason, transient)
+        git.assert_not_called()  # no clone reset: the retry needs the commit
+        host.assert_not_called()  # no podman rmi: the retry needs the image
+        outcome, summary, metadata = calls[0]
+        # run-step.py folds gc.outcome into the step's emitted metadata.
+        return {"gc.outcome": outcome, **metadata}, summary
+
+    def test_transient_attempt_emits_retry_metadata_and_keeps_image(self):
+        metadata, summary = self.fail_metadata("doctor_read_failed", True)
+        self.assertEqual({"gc.outcome", "gc.failure_class", "gc.failure_reason"},
+                         {key for key in metadata if key.startswith("gc.")})
+        self.assertEqual(metadata["gc.outcome"], "fail")
+        self.assertEqual(metadata["gc.failure_class"], "transient")
+        self.assertEqual(metadata["gc.failure_reason"], "doctor_read_failed")
+        self.assertEqual(metadata["marble.result"], "failed")
+        self.assertEqual(metadata["marble.image"], self.state["tag"])
+        self.assertIn(self.state["tag"], summary)
+
+    def test_hard_attempt_emits_hard_classification(self):
+        metadata, _ = self.fail_metadata("push_failed", False)
+        self.assertEqual(metadata["gc.outcome"], "fail")
+        self.assertEqual(metadata["gc.failure_class"], "hard")
+        self.assertEqual(metadata["gc.failure_reason"], "push_failed")
+        self.assertEqual(metadata["marble.change"], "upgrade")
+        self.assertEqual(metadata["marble.class"], "factory")
+        self.assertEqual(metadata["marble.title"], f"factory image {self.state['tag']}")
+        self.assertEqual(metadata["marble.image"], self.state["tag"])
+
+
+class ClassifierTest(unittest.TestCase):
+    def classify(self, *lines):
+        return factory_upgrade.classify_rehearsal(list(lines), "new-image", "old-image")
+
+    def test_transient_allowlist(self):
+        cases = (
+            ("the rehearsal took over 250 s", "rehearsal_timeout"),
+            ("fail cannot copy the factory's volumes", "volume_copy_failed"),
+            ("fail /health does not answer on new-image", "health_not_ready"),
+            ("fail gc doctor could not read new checks", "doctor_read_failed"),
+            ("fail gc doctor could not process new checks", "doctor_process_failed"),
+            ("fail cannot compare gc doctor results", "doctor_compare_failed"),
+        )
+        for line, reason in cases:
+            with self.subTest(line=line):
+                self.assertEqual(self.classify(line), (reason, True))
+
+    def test_hard_default(self):
+        cases = (
+            ("fail gc doctor: check-a,check-b", "doctor_regression"),
+            ("fail cannot create doctor scratch directory", "scratch_dir_failed"),
+            ("fail bd migrate schema", "schema_migration_failed"),
+            ("fail the bead store does not read after the migration", "store_read_failed"),
+            ("fail opencode's TUI has no --model", "opencode_flag_failed"),
+            ("fail the previous image old-image does not run on the migrated copy: no rollback",
+             "rollback_failed"),
+            ("the push failed: rejected", "push_failed"),
+            ("the live checkout did not fast-forward", "fast_forward_failed"),
+            ("marble-upgrade@1.service did not start: denied", "upgrade_unit_start_failed"),
+            ("exit 7", "rehearsal_failed"),
+            ("missing rehearsal proof: ok copied the factory's volumes", "rehearsal_failed"),
+        )
+        for line, reason in cases:
+            with self.subTest(line=line):
+                self.assertEqual(self.classify(line), (reason, False))
+
+    def test_real_doctor_regression_wins_over_a_transient_line(self):
+        self.assertEqual(self.classify("fail gc doctor: check-a",
+                                       "fail cannot copy the factory's volumes"),
+                         ("doctor_regression", False))
+
+
+class FormulaRetryTest(unittest.TestCase):
+    def test_factory_upgrade_has_native_retry(self):
+        text = FORMULA.read_text()
+        block = text.split('[[steps]]\nid = "factory-upgrade"', 1)[1].split("[[steps]]", 1)[0]
+        self.assertIn("[steps.retry]", block)
+        self.assertRegex(block, r"max_attempts\s*=\s*3\b")
+        self.assertRegex(block, r'on_exhausted\s*=\s*"hard_fail"')
+        self.assertNotIn("[steps.on_complete]", block)
+
+
+class PostPushFailureTest(unittest.TestCase):
+    def run_main(self, ff_status, start_status):
+        state = {"tag": "localhost/marble:test", "previous": "localhost/marble:old",
+                 "what": "tools", "commit": "abc123"}
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        pass_dir = Path(temp.name)
+        (pass_dir / "factory.json").write_text(json.dumps(state))
+        calls = []
+
+        def fake_done(outcome, summary, metadata):
+            calls.append((outcome, summary, metadata))
+            raise StubbedDone(outcome, summary, metadata)
+
+        proof = [
+            "ok copied the factory's volumes",
+            f"ok /health answers on {state['tag']}",
+            "ok bd migrate schema",
+            "ok the bead store reads",
+            *(f"ok opencode takes {flag}" for flag in factory_upgrade.TUI_FLAGS),
+            "ok gc doctor fails no check that passes live",
+            f"ok the previous image {state['previous']} runs on the migrated copy",
+        ]
+        results = [SimpleNamespace(stdout=("\n".join(proof) + "\n").encode(),
+                                   stderr=b"", returncode=0),
+                   SimpleNamespace(returncode=ff_status, stderr=b"ff failed")]
+        if ff_status == 0:
+            results.append(SimpleNamespace(returncode=start_status, stderr=b"unit denied"))
+        hosts = []
+
+        def fake_host(script, timeout=None):
+            hosts.append(script)
+            return results.pop(0)
+
+        with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(factory_upgrade.deploy, "git", return_value=state["commit"]) as git, \
+             mock.patch.object(factory_upgrade.deploy, "live_claims", return_value=(set(), set())), \
+             mock.patch.object(factory_upgrade.deploy, "notice"), \
+             mock.patch.object(factory_upgrade, "host", side_effect=fake_host), \
+             mock.patch.object(factory_upgrade.subprocess, "run",
+                               return_value=SimpleNamespace(returncode=0, stderr="")), \
+             mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
+            with self.assertRaises(StubbedDone):
+                factory_upgrade.main()
+        self.assertEqual(len(calls), 1, calls)
+        return calls[0], hosts, [call.args for call in git.call_args_list]
+
+    def test_fast_forward_failure_is_hard(self):
+        (outcome, _, metadata), hosts, git_calls = self.run_main(ff_status=1, start_status=0)
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "hard")
+        self.assertEqual(metadata["gc.failure_reason"], "fast_forward_failed")
+        self.assertNotIn("transient", str(metadata))
+        self.assertFalse(any("podman rmi" in script for script in hosts))
+        self.assertFalse(any(call and call[0] == "reset" for call in git_calls))
+
+    def test_upgrade_unit_start_failure_is_hard(self):
+        (outcome, _, metadata), hosts, git_calls = self.run_main(ff_status=0, start_status=1)
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "hard")
+        self.assertEqual(metadata["gc.failure_reason"], "upgrade_unit_start_failed")
+        self.assertNotIn("transient", str(metadata))
+        self.assertFalse(any("podman rmi" in script for script in hosts))
+        self.assertFalse(any(call and call[0] == "reset" for call in git_calls))
 
 
 if __name__ == "__main__":
