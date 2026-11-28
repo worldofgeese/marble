@@ -4,6 +4,7 @@
 # steps on the pass's model. The plan step fans out into marble-change, one
 # change at a time. The maintenance order (orders/maintenance-pass.toml) fires
 # it with no vars and no target, so every var has a default. After verify, the
+# pre-update pass refreshes the factory's pack pins (factory-packs); the
 # post-update pass builds, rehearses and ships the factory's next image
 # (factory-build, factory-upgrade; issue #34).
 formula = "maintenance-pass"
@@ -152,10 +153,17 @@ needs = ["plan"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "verify" }
 
 [[steps]]
+id = "factory-packs"
+title = "Factory: refresh the pack pins ({{kind}} pass)"
+description = "assets/steps/factory-packs.py: the pre-update pass pins Marble's packs to upstream main and rebuilds packs.lock."
+needs = ["verify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "factory-packs", "marble.kind" = "{{kind}}" }
+
+[[steps]]
 id = "factory-build"
 title = "Factory: build the next image ({{kind}} pass)"
 description = "assets/steps/factory-build.py: the post-update pass raises the factory's tools and builds a new tag."
-needs = ["verify"]
+needs = ["factory-packs"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "factory-build", "marble.kind" = "{{kind}}" }
 
 [[steps]]
