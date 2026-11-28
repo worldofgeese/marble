@@ -27,7 +27,7 @@ skip = ["mol-dog-stale-db"]
 [defaults.rig.imports]
 [defaults.rig.imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
-version = "sha:3b3b89f2011e06d84459aa7bea1552382f13930a"
+version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
 
 [[rigs]]
 name = "openclaw-config"
@@ -35,4 +35,4 @@ default_branch = "main"
 [rigs.imports]
 [rigs.imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
-version = "sha:3b3b89f2011e06d84459aa7bea1552382f13930a"
+version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
