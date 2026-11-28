@@ -81,7 +81,7 @@ class SettledTeardownTest(unittest.TestCase):
     """settled_teardown proves the exact attempt of a settled cleanup retry."""
 
     def proof(self, step=None, root=None, control=None, deps=None,
-              lookup=None, blocker_lookup=None):
+              lookup=None, blocker_lookup=None, root_id=ROOT):
         step = attempt() if step is None else step
         root = workflow_root() if root is None else root
         control = cleanup_control() if control is None else control
@@ -90,7 +90,8 @@ class SettledTeardownTest(unittest.TestCase):
         if blocker_lookup is None:
             blocker_lookup = lambda bead_id: deps
         return runner.settled_teardown(
-            step, root, STEP, ROOT, lookup=lookup, blocker_lookup=blocker_lookup)
+            step, root, STEP, root_id, lookup=lookup,
+            blocker_lookup=blocker_lookup)
 
     def refuse_lookup(self, root_id):
         raise AssertionError(f"ordinary step queried {root_id}")
@@ -112,6 +113,21 @@ class SettledTeardownTest(unittest.TestCase):
             step=attempt(control="plan", step_id="post-update-pass.plan.attempt.1"),
             control=cleanup_control(step_id="post-update-pass.plan"),
         ))
+
+    def test_ordinary_retry_control_is_not_a_teardown(self):
+        step = attempt(control="factory-upgrade", step_id="factory-upgrade")
+        retry = bead("ma-96z14", "closed", {
+            "gc.kind": "retry",
+            "gc.step_id": "factory-upgrade",
+            "gc.root_bead_id": "ma-jrivj",
+        })
+        step["metadata"]["gc.root_bead_id"] = "ma-jrivj"
+        root = workflow_root(root_id="ma-jrivj")
+        self.assertIs(self.proof(
+            step=step, root=root, control=retry,
+            lookup=list_lookup(retry),
+            blocker_lookup=lambda bead_id: [], root_id="ma-jrivj",
+        ), False)
 
     def test_step_name_control_exact_component_boundary(self):
         step = attempt(control="factory-upgrade",
@@ -328,9 +344,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(calls["bd"], [
             ("list", "--all", "--json", "--limit", "0",
              "--metadata-field", f"gc.root_bead_id={ROOT}",
-             "--metadata-field", "gc.kind=retry",
-             "--metadata-field", "gc.original_kind=cleanup",
-             "--metadata-field", "gc.scope_role=teardown"),
+             "--metadata-field", "gc.kind=retry"),
             ("close", STEP, "--reason", "ok"),
         ])
         self.assertEqual(calls["set_metadata"][-1][1], {"gc.outcome": "pass"})

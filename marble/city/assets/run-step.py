@@ -67,11 +67,9 @@ def blockers(bead):
 
 
 def controls(root_id):
-    """List root_id's candidate teardown control beads."""
+    """List root_id's candidate retry control beads."""
     fields = ("gc.root_bead_id=" + root_id,
-              "gc.kind=retry",
-              "gc.original_kind=cleanup",
-              "gc.scope_role=teardown")
+              "gc.kind=retry")
     out = bd("list", "--all", "--json", "--limit", "0", *(
         arg for field in fields for arg in ("--metadata-field", field))).strip()
     data = json.loads(out) if out else []
@@ -106,14 +104,15 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
 
     A compiled cleanup teardown is a retry control whose attempt carries
     gc.control_for (a step name, or an older control bead id) and gc.step_id.
-    The control is found by listing root_id's beads and matching that hint,
-    the step ref and the root. Exactly one control must match, with
-    gc.kind=retry, gc.original_kind=cleanup and gc.scope_role=teardown, and it
-    must block that exact attempt. Both control and attempt must belong to
-    root_id, which must have closed with pass or fail and not been
-    interrupted. An ordinary step is simply not a teardown; any incomplete or
-    ambiguous cleanup proof raises TeardownProofError so the caller fails
-    closed and surfaces the reason.
+    The control is found by listing root_id's retry beads and matching that
+    hint, the step ref and the root. Exactly one control must match. A retry
+    without gc.original_kind=cleanup and gc.scope_role=teardown is an ordinary
+    retry, not a teardown. A cleanup teardown must carry both markers and block
+    that exact attempt. Both control and attempt must belong to root_id, which
+    must have closed with pass or fail and not been interrupted. An ordinary
+    step is simply not a teardown; any incomplete or ambiguous cleanup proof
+    raises TeardownProofError so the caller fails closed and surfaces the
+    reason.
     """
     lookup = controls if lookup is None else lookup
     blocker_lookup = blockers if blocker_lookup is None else blocker_lookup
@@ -156,11 +155,6 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
     if not isinstance(beads, list):
         raise TeardownProofError(
             f"cannot read control {control_for}: bead list is not an array")
-    expected = {
-        "gc.kind": "retry",
-        "gc.original_kind": "cleanup",
-        "gc.scope_role": "teardown",
-    }
     controls_found, mismatches = [], []
     for item in beads:
         if not isinstance(item, dict):
@@ -188,12 +182,7 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
             mismatches.append(
                 f"control {item_id} has wrong gc.root_bead_id: belongs to another root")
             continue
-        wrong = next((key for key, value in expected.items()
-                      if control_meta.get(key) != value), None)
-        if wrong:
-            mismatches.append(f"control {item_id} has wrong {wrong}")
-        else:
-            controls_found.append(item)
+        controls_found.append(item)
     if not controls_found:
         if mismatches:
             raise TeardownProofError(mismatches[0])
@@ -205,6 +194,15 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
     control_id = control.get("id")
     if not isinstance(control_id, str) or not SAFE_ID.fullmatch(control_id):
         raise TeardownProofError(f"control {control_for} has no valid bead id")
+    control_meta = control["metadata"]
+    if control_meta.get("gc.kind") != "retry":
+        raise TeardownProofError(f"control {control_id} has wrong gc.kind")
+    markers = {"gc.original_kind": "cleanup", "gc.scope_role": "teardown"}
+    if any(control_meta.get(key) is None for key in markers):
+        return False
+    for key, value in markers.items():
+        if control_meta.get(key) != value:
+            raise TeardownProofError(f"control {control_id} has wrong {key}")
     try:
         deps = blocker_lookup(bead_id)
     except (subprocess.SubprocessError, OSError, ValueError) as e:
