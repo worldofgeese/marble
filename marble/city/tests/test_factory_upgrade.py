@@ -6,6 +6,7 @@ holds small shell stubs that only log calls and return canned results.
 """
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,21 @@ case "$1" in
       printf '%s\n' "$n" > "$STUB_COPY_COUNT"
       printf 'copy run %s\n' "$n" >> "$STUB_LOG"
       [ "$n" -le "${STUB_COPY_FAILS:-0}" ] && exit 1
+      if [ -n "${STUB_TAR_ROOT:-}" ]; then
+        cmd=
+        prev=
+        for arg in "$@"; do
+          [ "$prev" = "-c" ] && cmd=$arg
+          prev=$arg
+        done
+        cmd=$(printf '%s' "$cmd" | sed "s|/from/|$STUB_TAR_ROOT/from/|g; s|/to/|$STUB_TAR_ROOT/to/|g")
+        for v in home work; do
+          __REAL_RM__ -rf -- "$STUB_TAR_ROOT/to/$v"
+          mkdir -p -- "$STUB_TAR_ROOT/to/$v"
+        done
+        bash -c "$cmd"
+        exit $?
+      fi
     fi
     exit 0 ;;
   exec)
@@ -56,7 +72,30 @@ case "$1" in
     exit 0 ;;
 esac
 exit 0
-"""
+""".replace("__REAL_RM__", shutil.which("rm"))
+
+
+TAR = r"""#!/usr/bin/env bash
+printf 'tar %s\n' "$*" >> "$STUB_LOG"
+src=
+prev=
+for arg in "$@"; do
+  [ "$prev" = "-C" ] && src=$arg
+  prev=$arg
+done
+if [ -n "${STUB_CHANGING_NOMS:-}" ] && [ -e "$src/${STUB_CHANGING_NOMS#./}" ]; then
+  excluded=0
+  for arg in "$@"; do
+    [ "$arg" = "--exclude=$STUB_CHANGING_NOMS" ] && excluded=1
+  done
+  if [ "$excluded" -eq 0 ]; then
+    printf 'tar: %s: file changed as we read it\n' "$STUB_CHANGING_NOMS" >&2
+    exit 1
+  fi
+fi
+exec __REAL_TAR__ "$@"
+""".replace("__REAL_TAR__", shutil.which("tar"))
+
 
 JQ = """#!/usr/bin/env bash
 cat >/dev/null
@@ -92,12 +131,12 @@ class StubRehearsal(unittest.TestCase):
         self.log.touch()
         self.copy_count = root / "copy.count"
         self.doctor_done = root / "doctor.done"
-        for name, body in (("podman", PODMAN), ("jq", JQ), ("rm", RM)):
+        for name, body in (("podman", PODMAN), ("jq", JQ), ("rm", RM), ("tar", TAR)):
             stub = self.bin / name
             stub.write_text(body)
             stub.chmod(0o755)
 
-    def rehearsal(self, copy_fails=0, doctor_sleep=""):
+    def rehearsal(self, copy_fails=0, doctor_sleep="", tar_root=None, changing_noms=""):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env.get('PATH', '')}",
@@ -109,6 +148,9 @@ class StubRehearsal(unittest.TestCase):
         })
         if doctor_sleep:
             env["STUB_DOCTOR_SLEEP"] = doctor_sleep
+        env.pop("TAR_OPTIONS", None)
+        env["STUB_TAR_ROOT"] = str(tar_root) if tar_root is not None else ""
+        env["STUB_CHANGING_NOMS"] = changing_noms
         proc = subprocess.run(
             ["bash", "-c", REHEARSE, "rehearse", "new-image", "old-image"],
             capture_output=True, text=True, env=env, timeout=30,
@@ -182,6 +224,96 @@ class CopyExhaustionTest(StubRehearsal):
         self.assertIn("live=1", traps[0])
         self.assertIn("doctor_done=1", traps[0])
         self.assertGreaterEqual(elapsed, 0.35)
+
+
+class RehearsalExclusionTest(StubRehearsal):
+    HOME_EXCLUDED = ("./.beads/eventsData",)
+    WORK_EXCLUDED = (
+        "./city/.beads/dolt/server.log",
+        "./city/.beads/dolt/proxy.log",
+        "./city/.gc/runtime/session-reconciler-trace",
+        "./city/.gc/supervisor.sock",
+        "./city/.dolt-backup",
+    )
+    NOMS = "city/.beads/dolt/noms/abc.dat"
+    PROTECTED = (
+        ("home", ".beads/issues.jsonl"),
+        ("home", ".beads/dolt/config.yaml"),
+        ("work", NOMS),
+        ("work", "city/.beads/dolt/.dolt/working-set"),
+        ("work", "city/.beads/dolt/config.yaml"),
+        ("work", "city/.beads/dolt/proxy.secret"),
+        ("work", "city/.beads/dolt/branches/main"),
+        ("work", "city/.beads/issues.jsonl"),
+        ("work", "city/.dolt/HEAD"),
+    )
+
+    def tree(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for volume in ("home", "work"):
+            (root / "from" / volume).mkdir(parents=True)
+        (root / "to").mkdir()
+        files = [("home", ".beads/eventsData/evtq")]
+        for exclude in self.WORK_EXCLUDED:
+            rel = exclude[2:]
+            if rel == "city/.dolt-backup":
+                rel += "/payload"
+            files.append(("work", rel))
+        files.extend(self.PROTECTED)
+        for volume, rel in files:
+            path = root / "from" / volume / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rel)
+        return root
+
+    def test_emits_exactly_the_approved_exclusions(self):
+        excludes = re.findall(r"--exclude=(\S+)", REHEARSE)
+        expected = list(self.HOME_EXCLUDED + self.WORK_EXCLUDED)
+        self.assertEqual(len(excludes), len(expected), excludes)
+        self.assertEqual(set(excludes), set(expected), excludes)
+        for volume, wanted in (("home", self.HOME_EXCLUDED), ("work", self.WORK_EXCLUDED)):
+            line = next(l for l in REHEARSE.splitlines() if "-C /from/" + volume in l)
+            self.assertEqual(re.findall(r"--exclude=(\S+)", line), list(wanted), line)
+        for broad in ("--exclude-vcs", "--exclude-caches", "--exclude-from", "bd metrics off",
+                      "--exclude=./.dolt", "--exclude=./city/.dolt ", "--exclude=./city/.beads/dolt ",
+                      "--exclude=./city/.beads "):
+            self.assertNotIn(broad, REHEARSE)
+        for forbidden in ("config.yaml", "proxy.secret", "branches", "issues.jsonl"):
+            self.assertFalse(any(forbidden in e for e in excludes), excludes)
+        for gate in ("set -u -o pipefail", "set -o pipefail", "bd migrate schema", "bd list",
+                     "gc doctor", "previous image"):
+            self.assertIn(gate, REHEARSE)
+
+    def test_copy_excludes_only_derived_files(self):
+        root = self.tree()
+        proc, _ = self.rehearsal(tar_root=root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ok copied the factory's volumes", proc.stdout)
+        self.assertNotIn("fail ", proc.stdout)
+        excluded = [("home", ".beads/eventsData/evtq")]
+        for exclude in self.WORK_EXCLUDED:
+            rel = exclude[2:]
+            if rel == "city/.dolt-backup":
+                rel += "/payload"
+            excluded.append(("work", rel))
+        for volume, rel in excluded:
+            self.assertFalse((root / "to" / volume / rel).exists(), rel)
+        for volume, rel in self.PROTECTED:
+            self.assertTrue((root / "to" / volume / rel).is_file(), rel)
+
+    def test_real_noms_change_still_fails_the_copy(self):
+        root = self.tree()
+        proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
+        self.assertTrue((root / "from" / "work" / self.NOMS).is_file())
+        self.assertEqual(len(self.copy_segments(lines)), 3)
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
+        self.assertNotIn("ok copied the factory's volumes", proc.stdout)
+        self.assertIn("copy attempt 3/3 failed", proc.stderr)
+        self.assertIn("file changed as we read it", proc.stderr)
+        traps = self.trap_lines(lines)
+        self.assertEqual(len(traps), 1, traps)
+        self.assertIn("doctor_done=1", traps[0])
 
 
 if __name__ == "__main__":

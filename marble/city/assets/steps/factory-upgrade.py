@@ -50,7 +50,9 @@ copy_volumes() {
     if podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null &&
        podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
          -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
-         -c 'set -o pipefail; for v in home work; do tar -C /from/$v -cf - . | tar -C /to/$v -xpf - || exit 1; done'; then
+         -c 'set -o pipefail;
+             tar -C /from/home -cf - --exclude=./.beads/eventsData . | tar -C /to/home -xpf - || exit 1;
+             tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/supervisor.sock --exclude=./city/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
       return 0
     fi
     printf 'copy attempt %s/3 failed\n' "$attempt" >&2
