@@ -38,6 +38,10 @@ IDENTITY = (
     "schema_version", "bead_id", "store_ref", "repo_identity", "path", "branch",
     "base_ref", "base_sha", "creator", "owner", "generation", "lifecycle", "attempt_id",
 )
+PROVENANCE_KEYS = (
+    "path", "branch", "base_ref", "base_sha", "creator", "owner", "generation",
+    "lifecycle", "bead_id", "store_ref", "repo_identity",
+)
 
 
 class ReceiptError(RuntimeError):
@@ -177,10 +181,45 @@ def ensure(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, branch=
         # it cannot resolve the ref; its nonzero status is the real signal.
         raise ReceiptError(f"{base_ref} did not resolve to a commit SHA in {repo}")
     identity = identity_fields(bead_id, repo, root, path, branch, base_sha, base_ref)
-    result = native_call("ensure", "--json", *worktree_flags(identity, repo), "--base-sha", base_sha)
+    pass_dir = os.environ.get("MARBLE_PASS_DIR")
+    flags = worktree_flags(identity, repo)
+    try:
+        result = native_call("ensure", "--json", *flags, "--base-sha", base_sha)
+    except ReceiptError as ensure_error:
+        # A prepare that failed after native creation but before publishing the
+        # Marble receipt leaves a receipt-less orphan at this exact slot. Only
+        # an explicit "path exists" failure qualifies: transient or binary
+        # errors must fail closed without touching the worktree.
+        message = str(ensure_error)
+        exists_error = ("verifying worktree" in message and str(path) in message
+                        or "already exists" in message.lower())
+        if (not exists_error or not Path(path).exists()
+                or receipt_path(bead_id, pass_dir=pass_dir).exists()):
+            raise
+        # verify is read-only: it checks the durable provenance against every
+        # ownership flag and supplies the attempt id cleanup requires.
+        try:
+            verified = native_call("verify", "--json", *flags, "--base-sha", base_sha)
+        except ReceiptError as verify_error:
+            raise ReceiptError(f"cleanup: pending for {path}: orphan cannot be verified: "
+                               f"{verify_error}") from verify_error
+        orphan = verified.get("provenance") or {}
+        for key in PROVENANCE_KEYS:
+            if orphan.get(key) != identity[key]:
+                raise ReceiptError(f"cleanup: pending for {path}: orphan provenance {key} mismatch")
+        attempt_id = orphan.get("attempt_id")
+        if not attempt_id:
+            raise ReceiptError(f"cleanup: pending for {path}: orphan has no attempt id")
+        try:
+            cleaned = native_call("cleanup", "--json", *flags, "--base-sha", base_sha,
+                                  "--attempt-id", attempt_id)
+        except ReceiptError as cleanup_error:
+            raise ReceiptError(f"cleanup: pending for {path}: {cleanup_error}") from cleanup_error
+        if cleaned.get("cleanup_pending") or Path(path).exists():
+            raise ReceiptError(f"cleanup: pending for {path}")
+        result = native_call("ensure", "--json", *flags, "--base-sha", base_sha)
     provenance = result.get("provenance") or {}
-    for key in ("path", "branch", "base_ref", "base_sha", "creator", "owner", "generation",
-                "lifecycle", "bead_id", "store_ref", "repo_identity"):
+    for key in PROVENANCE_KEYS:
         want = identity[key]
         got = provenance.get(key)
         if got != want:
@@ -196,7 +235,6 @@ def ensure(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, branch=
     identity["repo"] = str(repo)
     identity["cleanup"] = "not-needed"
     identity["failure_reason"] = ""
-    pass_dir = os.environ.get("MARBLE_PASS_DIR")
     write_receipt(bead_id, identity, pass_dir=pass_dir)
     # The receipt is published in the prepare pass. Record the clone it was
     # made from there too, so other passes can verify without reading the

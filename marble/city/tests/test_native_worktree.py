@@ -122,6 +122,73 @@ class NativeWorktreeTest(unittest.TestCase):
         self.assertEqual(ensure_args[ensure_args.index("--base-sha") + 1], self.base)
         self.assertIn("--store-ref", ensure_args)
 
+    def test_receipt_less_orphan_is_cleaned_then_ensured_once(self):
+        verbs = []
+
+        def native_once(verb, *args):
+            verbs.append(verb)
+            if verb == "ensure" and verbs.count("ensure") == 1:
+                raise wt.ReceiptError(f'gc worktree ensure failed: verifying worktree "{self.worktree}": '
+                                      "ownership state is not creatable")
+            if verb == "verify" and verbs.count("verify") == 1:
+                result = self.native(verb, *args)
+                result["provenance"]["attempt_id"] = "orphan-attempt"
+                return result
+            if verb == "cleanup":
+                (self.worktree / ".git").unlink()
+                self.worktree.rmdir()
+            return self.native(verb, *args)
+
+        with mock.patch.object(wt, "native_call", side_effect=native_once):
+            receipt = wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent,
+                                path=self.worktree)
+        self.assertEqual(verbs[:4], ["ensure", "verify", "cleanup", "ensure"])
+        self.assertEqual(receipt["attempt_id"], "attempt-1")
+        ensure_calls = [c[2] for c in self.calls if c[1] == "ensure"]
+        cleanup_calls = [c[2] for c in self.calls if c[1] == "cleanup"]
+        self.assertEqual(verbs.count("ensure"), 2)
+        self.assertEqual(len(ensure_calls), 1)
+        self.assertEqual(len(cleanup_calls), 1)
+        self.assertEqual(cleanup_calls[0][:len(ensure_calls[0])], ensure_calls[0])
+        self.assertEqual(list(cleanup_calls[0][len(ensure_calls[0]):]),
+                         ["--attempt-id", "orphan-attempt"])
+        self.assertFalse([c for c in self.calls if c[0] == "git" and any(
+            "reset" in str(a) or "clean" in str(a) or "force" in str(a) for a in c[1])])
+
+    def test_transient_ensure_failure_does_not_clean_the_path(self):
+        verbs = []
+
+        def native_once(verb, *args):
+            verbs.append(verb)
+            if verb == "ensure":
+                raise wt.ReceiptError("gc worktree ensure gave no JSON (exit 127): command not found")
+            return self.native(verb, *args)
+
+        with mock.patch.object(wt, "native_call", side_effect=native_once):
+            with self.assertRaisesRegex(wt.ReceiptError, "command not found"):
+                wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent,
+                          path=self.worktree)
+        self.assertEqual(verbs, ["ensure"])
+        self.assertTrue(self.worktree.exists())
+
+    def test_foreign_provenance_fails_closed_without_cleanup(self):
+        verbs = []
+
+        def native_once(verb, *args):
+            verbs.append(verb)
+            if verb == "ensure" and verbs.count("ensure") == 1:
+                raise wt.ReceiptError(f'verifying worktree "{self.worktree}": ownership state is not creatable')
+            if verb == "verify":
+                raise wt.ReceiptError("ownership_mismatch")
+            return self.native(verb, *args)
+
+        with mock.patch.object(wt, "native_call", side_effect=native_once):
+            with self.assertRaisesRegex(wt.ReceiptError, "cleanup: pending"):
+                wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent,
+                          path=self.worktree)
+        self.assertEqual(verbs, ["ensure", "verify"])
+        self.assertTrue(self.worktree.exists())
+
     def test_verify_does_not_pass_the_unsupported_attempt_id_flag(self):
         wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent, path=self.worktree)
         self.calls.clear()
