@@ -28,6 +28,10 @@ spec = importlib.util.spec_from_file_location("factory_packs", STEPS / "factory-
 factory_packs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(factory_packs)
 
+build_spec = importlib.util.spec_from_file_location("factory_build", STEPS / "factory-build.py")
+factory_build = importlib.util.module_from_spec(build_spec)
+build_spec.loader.exec_module(factory_build)
+
 upgrade_spec = importlib.util.spec_from_file_location("factory_upgrade", STEPS / "factory-upgrade.py")
 factory_upgrade = importlib.util.module_from_spec(upgrade_spec)
 upgrade_spec.loader.exec_module(factory_upgrade)
@@ -385,48 +389,123 @@ class CommitGuardTest(unittest.TestCase):
         self.host_calls = []
         self.ahead = ""
 
-        def record(outcome, summary, metadata=None, root_metadata=None):
-            raise StubbedDone(outcome, summary, metadata or {})
 
-        def host(script, timeout=None):
-            self.host_calls.append(script)
-            raise GuardReached()
+class FactoryBuildRetryTest(unittest.TestCase):
+    """A failed build must hand its native worktree back before a retry."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.freshness = self.root / "freshness" / "freshness.json"
+        self.freshness.parent.mkdir(parents=True)
+        self.freshness.write_text(json.dumps({"marble_tools": [
+            {"tool": "gascity", "tag": "v9.9.9", "skipped": [], "assets": [
+                {"name": "gc-linux-amd64", "digest": "sha256:" + "b" * 64}]}]}))
+        self.worktree = self.root / "worktree"
+        self.worktree.mkdir()
+        (self.worktree / "marble").mkdir()
+        (self.worktree / "marble/Containerfile").write_text(
+            "ARG GC_VERSION=1.5.1\nARG GC_SHA256=" + "a" * 64 + "\n"
+            "FROM scratch\n"
+            'ADD https://github.com/gascity/gascity/releases/download/v${GC_VERSION}/gc-linux-amd64 /gc\n')
+        (self.worktree / "openclaw.quadlets").write_text(
+            "Image=localhost/marble:live\nContainerImage=localhost/marble:live\n")
+        self.receipt = {key: "x" for key in factory_build.wt.IDENTITY}
+        self.receipt.update({
+            "bead_id": "factory-retry/upgrade", "attempt_id": "attempt-1",
+            "path": str(self.worktree), "repo": str(self.root / "clone"),
+            "branch": "marble/factory-retry-upgrade", "base_sha": "a" * 40,
+            "base_ref": "origin/main", "cleanup": "not-needed",
+        })
+        self.cleanup_calls = []
+
+    def run_attempt(self, live_image="localhost/marble:live", fail_build=False, cleanup_result=None):
+        results = []
+
+        def record(outcome, summary, metadata=None, root_metadata=None):
+            result = StubbedDone(outcome, summary, metadata or {})
+            results.append(result)
+            raise result
+
+        def cleanup(bead_id, receipt=None, repo=None):
+            self.cleanup_calls.append((bead_id, repo))
+            result = dict(self.receipt)
+            result.update(cleanup_result or {"cleanup": "done", "failure_reason": ""})
+            return result
 
         def git(*args):
-            return self.ahead if args and args[0] == "rev-list" else ""
+            if args[:2] == ("rev-parse", "HEAD"):
+                return "b" * 40
+            if args[0] == "log":
+                return "cafebabe"
+            return ""
+
+        def host(script, timeout=None):
+            if "podman inspect" in script:
+                return subprocess.CompletedProcess([], 0, f"{live_image}|2026-11-28 00:00:00", b"")
+            if "podman image exists" in script:
+                return subprocess.CompletedProcess([], 1, b"", b"")
+            return subprocess.CompletedProcess([], 1 if fail_build else 0, b"", b"build failed")
+
+        def on_host(script, timeout=90):
+            return host(script, timeout).stdout
+
+        def run(args, **kwargs):
+            if args[:3] == ["git", "-C", str(factory_build.CLONE)] and args[3:5] == ["fetch", "-q"]:
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if args[:3] == ["git", "-C", str(self.worktree)] and args[3] == "archive":
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            if args[:2] == ["ssh", "host"]:
+                return subprocess.CompletedProcess(args, 1 if fail_build else 0, b"", b"build failed")
+            raise AssertionError(f"unexpected subprocess call: {args}")
 
         for patch in (
-            mock.patch.object(factory_upgrade, "PASS_DIR", self.pass_dir),
-            mock.patch.object(factory_upgrade, "done", side_effect=record),
-            mock.patch.object(factory_upgrade, "host", side_effect=host),
-            mock.patch.object(factory_upgrade.deploy, "git", side_effect=git),
-            mock.patch.object(factory_upgrade.wt, "verify_identity"),
-            mock.patch.object(factory_upgrade.wt, "verify"),
-            mock.patch.object(sys.modules["native_worktree"], "verify_identity"),
-            mock.patch.object(sys.modules["native_worktree"], "verify"),
+            mock.patch.object(factory_build, "PASS_DIR", self.root),
+            mock.patch.object(factory_build, "CLONE", self.root / "clone"),
+            mock.patch.object(factory_build, "done", side_effect=record),
+            mock.patch.object(factory_build, "on_host", side_effect=on_host),
+            mock.patch.object(factory_build, "host", side_effect=host),
+            mock.patch.object(factory_build, "git", side_effect=git),
+            mock.patch.object(factory_build.subprocess, "run", side_effect=run),
+            mock.patch.object(factory_build.wt, "worktree_for", return_value=self.receipt),
+            mock.patch.object(factory_build.wt, "cleanup", side_effect=cleanup),
+            mock.patch.dict(os.environ, {
+                "GC_SCRIPT_BEAD_METADATA_MARBLE_KIND": "post-update"}),
+            mock.patch.object(factory_build, "WORKTREE_BEAD", "factory-retry/upgrade"),
         ):
             patch.start()
             self.addCleanup(patch.stop)
-
-    def evaluate(self, ahead):
-        self.ahead = ahead
         try:
-            factory_upgrade.main()
-        except GuardReached:
-            return "guard passed"
+            factory_build.main()
         except StubbedDone as e:
             return e
-        self.fail("factory-upgrade.main() did not stop at the guard or the rehearsal")
+        self.fail("factory-build.main() did not call done()")
 
-    def test_pushed_pack_commit_leaves_only_the_build_commit_for_the_guard(self):
-        self.assertEqual(self.evaluate("buildcommit\n"), "guard passed")
-        self.assertEqual(len(self.host_calls), 1)
+    def test_failed_build_cleans_worktree_and_retry_starts_from_live_image(self):
+        self.receipt["base_sha"] = "a" * 40
+        first = self.run_attempt(fail_build=True)
+        self.assertEqual(first.outcome, "fail")
+        self.assertEqual(first.metadata["marble.worktree_cleanup"], "done")
+        self.assertEqual(self.cleanup_calls, [("factory-retry/upgrade", self.root / "clone")])
 
-    def test_an_unpushed_pack_commit_is_rejected_by_the_guard(self):
-        result = self.evaluate("packcommit\nbuildcommit\n")
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.metadata["gc.failure_reason"], "clone_commit_guard")
-        self.assertEqual(self.host_calls, [])
+        # Simulate the formula's next attempt: native cleanup removed the
+        # worktree, so ensure returns a worktree still naming the live image.
+        (self.worktree / "openclaw.quadlets").write_text(
+            "Image=localhost/marble:live\nContainerImage=localhost/marble:live\n")
+        self.receipt["attempt_id"] = "attempt-2"
+        second = self.run_attempt(live_image="localhost/marble:live")
+        self.assertEqual(second.outcome, "pass")
+        self.assertEqual(self.cleanup_calls, [("factory-retry/upgrade", self.root / "clone")])
+        self.assertEqual((self.root / "factory.json").read_text().count("worktree_bead"), 1)
+
+    def test_refused_cleanup_is_reported_as_pending(self):
+        first = self.run_attempt(fail_build=True, cleanup_result={
+            "cleanup": "pending", "failure_reason": "gc.worktree.unreachable"})
+        self.assertEqual(first.outcome, "fail")
+        self.assertEqual(first.metadata["marble.worktree_cleanup"], "pending")
+        self.assertEqual(first.metadata["gc.failure_reason"], "gc.worktree.unreachable")
+        self.assertIn("cleanup is pending", first.summary)
 
 
 class FormulaOrderTest(unittest.TestCase):

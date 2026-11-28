@@ -159,7 +159,16 @@ def main():
     except subprocess.TimeoutExpired:
         proc, err = None, f"it took over {BUILD_TIMEOUT} s"
     if archive.returncode != 0 or proc is None or proc.returncode != 0:
-        done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}")
+        # Nothing shipped: the tag bump is only in this owned worktree. Native
+        # cleanup removes it so the next retry gets a fresh worktree at the
+        # current origin/main and cannot read its own unshipped tag as live.
+        cleaned = wt.cleanup(WORKTREE_BEAD, receipt=receipt, repo=CLONE)
+        pending = cleaned.get("cleanup") != "done"
+        detail = f"worktree cleanup is pending ({cleaned.get('failure_reason') or cleaned.get('cleanup_error') or 'refused'})" if pending else "worktree cleaned"
+        done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}. "
+             + detail,
+             {"marble.worktree_cleanup": "pending" if pending else "done"}
+             | ({"gc.failure_reason": cleaned["failure_reason"]} if cleaned.get("failure_reason") else {}))
     (PASS_DIR / "factory.json").write_text(json.dumps(
         {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes,
          "worktree_bead": WORKTREE_BEAD}, indent=1) + "\n")
