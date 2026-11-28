@@ -8,4 +8,5 @@ nudge = "Check your hook for a maintenance step."
 idle_timeout = "30m"
 min_active_sessions = 0
 max_active_sessions = 1
+install_agent_hooks = ["opencode"]
 env = { BEADS_DIR = "/srv/marble/city/.beads" }

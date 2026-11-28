@@ -3,7 +3,6 @@
 # The only rig is the factory's clone of openclaw-config.
 [workspace]
 provider = "opencode"
-install_agent_hooks = ["opencode"]
 
 [providers]
 [providers.opencode]
