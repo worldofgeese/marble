@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Tests for pick-model.py quota state. Every bd, gc and OpenCode call is mocked."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+STEPS = Path(__file__).resolve().parents[1] / "assets" / "steps"
+sys.path.insert(0, str(STEPS))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+
+spec = importlib.util.spec_from_file_location("pick_model_quota", STEPS / "pick-model.py")
+pick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pick)
+
+DEEPSEEK = pick.PREFERRED
+ZEN_OTHER = "opencode/qwen3.6-plus-free"
+NVIDIA = pick.PROVIDERS[1][3][0]
+QUOTA_TEXT = "Free usage limit reached. Your free usage will reset in 5 hours."
+# Supplied from OpenCode's production log; replayed here, never read from it.
+OBSERVED_QUOTA_TEXT = "AI_APICallError: Free usage limit reached..."
+
+
+class DoneCalled(BaseException):
+    """Stop main() when done() would exit, keeping every argument it got."""
+
+    def __init__(self, outcome, summary, metadata, root_metadata):
+        super().__init__(summary)
+        self.outcome = outcome
+        self.summary = summary
+        self.metadata = metadata
+        self.root_metadata = root_metadata
+
+
+def completed(stdout="", returncode=0, stderr=""):
+    return subprocess.CompletedProcess(args=[], returncode=returncode,
+                                       stdout=stdout, stderr=stderr)
+
+
+def iso(when):
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def later(hours):
+    return iso(datetime.now(timezone.utc) + timedelta(hours=hours))
+
+
+def entry(until, session="ses_quota_1", error_class="AI_APICallError",
+          text=QUOTA_TEXT, pass_name="ma-old"):
+    return {"until": until, "error_class": error_class, "error_text": text,
+            "source_session": session, "pass": pass_name}
+
+
+def bead(entries, bead_id="ma-old", created_at="2026-11-28T10:00:00Z"):
+    meta = {}
+    if entries is not None:
+        meta[pick.QUOTA_META_KEY] = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    return {"id": bead_id, "created_at": created_at, "metadata": meta}
+
+
+def free(*ids):
+    return {mid: {"name": mid, "release_date": "2026-11-28T00:00:00Z",
+                  "cost": {"input": 0, "output": 0}} for mid in ids}
+
+
+def quota_event(session_id="ses_quota_1"):
+    event = {
+        "type": "error",
+        "error": {"name": "AI_APICallError",
+                  "data": {"statusCode": 429, "message": QUOTA_TEXT,
+                           "isRetryable": False}},
+    }
+    if session_id is not None:
+        event["sessionID"] = session_id
+    return json.dumps(event)
+
+
+class ProbeTest(unittest.TestCase):
+    """probe() reads the error and its session from the same JSONL event."""
+
+    def test_exact_free_usage_limit_is_quota_with_session(self):
+        def fake_run(*args, timeout=60, cwd=None):
+            self.assertEqual(args[0:2], ("opencode", "run"))
+            self.assertEqual(args[args.index("--title") + 1], pick.PROBE_TITLE)
+            return completed(stdout=quota_event() + "\n")
+
+        with mock.patch.object(pick, "run", side_effect=fake_run):
+            kind, detail, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+        self.assertIn("Free usage limit reached", detail)
+        self.assertEqual(session, "ses_quota_1")
+
+    def test_observed_production_text_is_quota(self):
+        event = {"type": "error", "sessionID": "ses_observed",
+                 "error": {"name": "AI_APICallError",
+                           "data": {"statusCode": 429, "message": OBSERVED_QUOTA_TEXT}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, detail, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+        self.assertIn(OBSERVED_QUOTA_TEXT, detail)
+        self.assertEqual(session, "ses_observed")
+
+    def test_session_id_may_be_on_properties(self):
+        event = {"type": "error", "properties": {"sessionId": "ses_from_properties"},
+                 "error": {"name": "AI_APICallError",
+                           "data": {"message": QUOTA_TEXT}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, _, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+        self.assertEqual(session, "ses_from_properties")
+
+    def test_generic_503_is_temporary_not_quota(self):
+        event = {"type": "error", "sessionID": "ses_503",
+                 "error": {"name": "APIError",
+                           "data": {"statusCode": 503, "message": "service unavailable"}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, _, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "temporary")
+        self.assertEqual(session, "ses_503")
+
+    def test_missing_session_id_is_none(self):
+        with mock.patch.object(pick, "run", return_value=completed(stdout=quota_event(None))):
+            kind, _, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+        self.assertIsNone(session)
+
+
+class QuotaStateTest(unittest.TestCase):
+    """The root-bead map loads from prior passes and prunes expired entries."""
+
+    def test_load_merges_unexpired_entries_newest_wins(self):
+        old = {DEEPSEEK: entry(later(2), session="ses_old", pass_name="ma-old")}
+        new = {DEEPSEEK: entry(later(8), session="ses_new", pass_name="ma-new"),
+               NVIDIA: entry(later(3), session="ses_nvidia", pass_name="ma-new")}
+        beads = [bead(old, "ma-old", "2026-11-28T10:00:00Z"),
+                 bead(new, "ma-new", "2026-11-28T11:00:00Z"),
+                 bead({DEEPSEEK: entry(later(-1))}, "ma-expired", "2026-11-28T12:00:00Z")]
+        with mock.patch.object(pick, "bd_json", return_value=beads):
+            state = pick.load_quotas()
+        self.assertEqual(set(state), {DEEPSEEK, NVIDIA})
+        self.assertEqual(state[DEEPSEEK], new[DEEPSEEK])
+        self.assertEqual(state[NVIDIA]["source_session"], "ses_nvidia")
+
+
+class MainCase(unittest.TestCase):
+    """run_step() drives main() with all external calls replaced."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.model_file = self.tmp / "model"
+        self.model_file.write_text(DEEPSEEK + "\n")
+
+    def record_done(self, outcome, summary, metadata=None, root_metadata=None):
+        self.result = DoneCalled(outcome, summary, metadata or {}, root_metadata or {})
+        raise self.result
+
+    def run_step(self, probes=None, models=None, beads=None, run_effect=None, env=None):
+        self.result = None
+        self.probed = []
+        self.runs = []
+        self.events = []
+        self.notices = []
+        self.used = None
+        probes = probes or {}
+        models = models or {}
+        beads = beads or []
+
+        def fake_bd_json(*args):
+            return list(beads)
+
+        def fake_free_models(provider):
+            return models.get(provider, {})
+
+        def fake_probe(model):
+            self.probed.append(model)
+            if model not in probes:
+                raise AssertionError(f"unexpected probe of {model}")
+            return probes[model]
+
+        def fake_use(model):
+            self.used = model
+
+        def fake_notice(subject, body):
+            self.notices.append((subject, body))
+
+        def fake_run(*args, timeout=60, cwd=None):
+            self.runs.append(args)
+            if args[:3] == ("gc", "event", "emit"):
+                self.events.append(args)
+            if run_effect:
+                return run_effect(args)
+            return completed()
+
+        environ = {"GC_SCRIPT_BEAD_METADATA_MARBLE_GONE": ""}
+        environ.update(env or {})
+        patches = [
+            mock.patch.object(pick, "MODEL_FILE", self.model_file),
+            mock.patch.object(pick.time, "monotonic", return_value=pick.START),
+            mock.patch.object(pick, "bd_json", side_effect=fake_bd_json),
+            mock.patch.object(pick, "free_models", side_effect=fake_free_models),
+            mock.patch.object(pick, "probe", side_effect=fake_probe),
+            mock.patch.object(pick, "use", side_effect=fake_use),
+            mock.patch.object(pick, "notice", side_effect=fake_notice),
+            mock.patch.object(pick, "run", side_effect=fake_run),
+            mock.patch.object(pick, "done", side_effect=self.record_done),
+            mock.patch.dict(os.environ, environ, clear=False),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        try:
+            pick.main()
+        except DoneCalled as result:
+            return result
+        self.fail("main() did not call done()")
+
+    def quota_map(self, result):
+        raw = result.root_metadata.get(pick.QUOTA_META_KEY)
+        self.assertIsInstance(raw, str)
+        return json.loads(raw)
+
+    def event_payload(self, args):
+        self.assertEqual(args[3], pick.QUOTA_EVENT_TYPE)
+        self.assertEqual(args[args.index("--subject") + 1], pick.PASS)
+        return json.loads(args[args.index("--payload") + 1])
+
+    def test_quota_is_persisted_and_emitted_then_nvidia_success_keeps_it(self):
+        detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
+        result = self.run_step(
+            probes={DEEPSEEK: ("quota", detail, "ses_quota_1"),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, NVIDIA)
+        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA])
+        state = self.quota_map(result)
+        self.assertEqual(set(state), {DEEPSEEK})
+        self.assertEqual(state[DEEPSEEK],
+                         entry(state[DEEPSEEK]["until"], "ses_quota_1", pass_name=pick.PASS))
+        self.assertLessEqual(
+            datetime.strptime(state[DEEPSEEK]["until"], "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc),
+            datetime.now(timezone.utc) + timedelta(seconds=pick.QUOTA_TTL_SECONDS, minutes=1))
+        self.assertEqual(len(self.events), 1)
+        payload = self.event_payload(self.events[0])
+        self.assertEqual(set(payload), {"provider", "model", "error_class", "error_text",
+                                        "until", "source_session", "pass"})
+        self.assertEqual(payload["provider"], "opencode")
+        self.assertEqual(payload["model"], DEEPSEEK)
+        self.assertEqual(payload["error_class"], "AI_APICallError")
+        self.assertEqual(payload["error_text"], clip_text(QUOTA_TEXT))
+        self.assertEqual(payload["source_session"], "ses_quota_1")
+        self.assertEqual(payload["pass"], pick.PASS)
+        self.assertEqual(payload["until"], state[DEEPSEEK]["until"])
+        self.assertEqual(self.notices, [])
+
+    def test_observed_text_reaches_the_quota_audit_payload(self):
+        detail = f"AI_APICallError 429: {OBSERVED_QUOTA_TEXT}"
+        self.run_step(
+            probes={DEEPSEEK: ("quota", detail, "ses_observed"),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)})
+        payload = self.event_payload(self.events[0])
+        self.assertEqual(payload["error_class"], "AI_APICallError")
+        self.assertEqual(payload["error_text"], OBSERVED_QUOTA_TEXT)
+        self.assertEqual(payload["source_session"], "ses_observed")
+
+    def test_prior_deepseek_block_skips_all_opencode_and_picks_nvidia(self):
+        prior = {DEEPSEEK: entry(later(6))}
+        result = self.run_step(
+            probes={NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)},
+            beads=[bead(prior, "ma-old")])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, NVIDIA)
+        self.assertEqual(self.probed, [NVIDIA])  # no paid or other Zen model probed
+        self.assertEqual(self.quota_map(result), prior)  # NVIDIA success keeps the block
+        self.assertEqual(self.events, [])
+
+    def test_expired_block_is_pruned_and_deepseek_picked(self):
+        stale = {DEEPSEEK: entry(later(-1))}
+        result = self.run_step(
+            probes={DEEPSEEK: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)},
+            beads=[bead(stale, "ma-old")])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, DEEPSEEK)
+        self.assertEqual(self.probed[0], DEEPSEEK)
+        self.assertEqual(result.root_metadata[pick.QUOTA_META_KEY], "{}")
+        self.assertEqual(self.events, [])
+
+    def test_generic_503_writes_no_quota_state_and_no_event(self):
+        result = self.run_step(
+            probes={DEEPSEEK: ("temporary", "APIError 503: service unavailable", None),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.root_metadata[pick.QUOTA_META_KEY], "{}")
+        self.assertEqual(self.events, [])
+
+    def test_shared_provider_skip_still_works_for_ordinary_temporary(self):
+        result = self.run_step(
+            probes={DEEPSEEK: ("temporary", "APIError 429: rate limit exceeded", None),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, NVIDIA)
+        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA])  # ZEN_OTHER was skipped
+        self.assertIn("One limit covers every free model", result.summary)
+        self.assertEqual(result.root_metadata[pick.QUOTA_META_KEY], "{}")
+        self.assertEqual(self.events, [])
+
+    def test_missing_session_id_is_stored_as_null(self):
+        detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
+        result = self.run_step(
+            probes={DEEPSEEK: ("quota", detail, None),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)})
+        self.assertEqual(result.outcome, "pass")
+        state = self.quota_map(result)
+        self.assertIsNone(state[DEEPSEEK]["source_session"])
+        self.assertIsNone(self.event_payload(self.events[0])["source_session"])
+
+    def test_failed_event_emission_does_not_fail_the_step(self):
+        def fail_event(args):
+            if args[:3] == ("gc", "event", "emit"):
+                raise RuntimeError("event bus unavailable")
+            return completed()
+
+        detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
+        result = self.run_step(
+            probes={DEEPSEEK: ("quota", detail, "ses_quota_1"),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)},
+            run_effect=fail_event)
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(set(self.quota_map(result)), {DEEPSEEK})
+
+
+def clip_text(text):
+    return pick.clip(text, 160)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +58,11 @@ PROBE_TIMEOUT = 60
 DEADLINE = 230
 PROBE_TITLE = "marble-probe"  # count.py: a titled session costs no title request
 QUOTA = re.compile(r"usage limit|usage exceeded|rate limit|quota", re.I)
+# OpenCode's long free-tier limit, not its ordinary short rate limit.
+QUOTA_LONG = re.compile(r"\bfree usage limit reached\b", re.I)
+QUOTA_META_KEY = "marble.model_quota"
+QUOTA_EVENT_TYPE = "marble.model.quota"
+QUOTA_TTL_SECONDS = 24 * 60 * 60
 START = time.monotonic()
 
 
@@ -68,6 +74,82 @@ def run(*args, timeout=60, cwd=CITY):
 def bd_json(*args):
     out = run("bd", *args, "--json").stdout.strip()
     return json.loads(out) if out else []
+
+
+def _utc_stamp(when):
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_stamp(value):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def quota_key(provider, model):
+    """One key per provider/model. OpenCode model ids already carry the provider."""
+    return model if model.startswith(provider + "/") else f"{provider}/{model}"
+
+
+def quota_parts(detail):
+    """Recover the error name and clipped text from probe's detail line."""
+    head, _, text = detail.partition(":")
+    match = re.search(r"[A-Za-z_][A-Za-z0-9_]*", head)
+    return (match.group(0) if match else "unknown", clip(text or detail, 160))
+
+
+def session_id(event):
+    """A non-empty session id from the error event itself, never a guess."""
+    for holder in (event, event.get("properties") or {}):
+        if not isinstance(holder, dict):
+            continue
+        for name in ("sessionID", "sessionId"):
+            value = holder.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def load_quotas():
+    """Merge unexpired blocks from every workflow bead; the newest one wins."""
+    now = datetime.now(timezone.utc)
+    best = {}
+    beads = bd_json("list", "--all", "--metadata-field", "gc.kind=workflow",
+                    "--limit", "0")
+    for bead in beads:
+        raw = (bead.get("metadata") or {}).get(QUOTA_META_KEY)
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            entries = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entries, dict):
+            continue
+        for key, item in entries.items():
+            if not isinstance(key, str) or not isinstance(item, dict):
+                continue
+            until = _parse_stamp(item.get("until"))
+            if until is None or until <= now:
+                continue
+            rank = (until, str(bead.get("created_at") or ""))
+            if key in best and rank <= best[key][0]:
+                continue
+            source = item.get("source_session")
+            best[key] = (rank, {
+                "until": _utc_stamp(until),
+                "error_class": str(item.get("error_class") or "unknown"),
+                "error_text": clip(item.get("error_text") or "", 160),
+                "source_session": source if isinstance(source, str) and source.strip() else None,
+                "pass": str(item.get("pass") or ""),
+            })
+    return {key: value for key, (_, value) in best.items()}
 
 
 def free_models(provider):
@@ -91,35 +173,42 @@ def free_models(provider):
 
 
 def probe(model):
-    """One request through OpenCode: 'ok', 'rejected' (a client error other
-    than 429) or 'temporary' (a quota or rate error, a 5xx, a timeout, an
-    unknown error), with a detail."""
+    """One request through OpenCode. Returns (kind, detail, session_id).
+
+    'quota' is the long free-tier limit. 'rejected' is a client error other
+    than 429. 'temporary' is a short rate limit, a 5xx, a timeout or an
+    unknown error. The session id comes from the same error event.
+    """
     with tempfile.TemporaryDirectory(prefix="marble-probe-") as tmp:
         try:
             proc = run("opencode", "run", "-m", model, "--format", "json", "--title", PROBE_TITLE,
                        "Reply with the single word OK.", timeout=PROBE_TIMEOUT, cwd=tmp)
         except subprocess.TimeoutExpired:
-            return "temporary", f"no answer within {PROBE_TIMEOUT}s"
+            return "temporary", f"no answer within {PROBE_TIMEOUT}s", None
     events = []
     for line in proc.stdout.splitlines():
         try:
             events.append(json.loads(line))
         except ValueError:
             continue
-    errors = [e.get("error") or {} for e in events if e.get("type") == "error"]
+    errors = [e for e in events if isinstance(e, dict) and e.get("type") == "error"]
     if errors:
-        err = errors[0]
+        event = errors[0]
+        err = event.get("error") or {}
         data = err.get("data") or {}
         code = data.get("statusCode")
         message = str(data.get("message", ""))
         detail = f"{err.get('name')} {code or ''}: {clip(message, 160)}".strip()
+        sid = session_id(event)
+        if QUOTA_LONG.search(message):
+            return "quota", detail, sid
         if (err.get("name") == "APIError" and isinstance(code, int) and 400 <= code < 500
                 and code != 429 and not data.get("isRetryable") and not QUOTA.search(message)):
-            return "rejected", detail
-        return "temporary", detail
+            return "rejected", detail, sid
+        return "temporary", detail, sid
     if proc.returncode != 0 or not any(e.get("type") == "step_finish" for e in events):
-        return "temporary", f"opencode run exited {proc.returncode}: {clip(proc.stderr, 160, tail=True)}"
-    return "ok", "answered the probe"
+        return "temporary", f"opencode run exited {proc.returncode}: {clip(proc.stderr, 160, tail=True)}", None
+    return "ok", "answered the probe", None
 
 
 def previous_model():
@@ -134,6 +223,27 @@ def previous_model():
 def notice(subject, body):
     run("gc", "mail", "send", "human", "-s", f"[silent] Marble: {subject}", "-m", body,
         "--dedup", f"marble-model-{PASS}", timeout=60).check_returncode()
+
+
+def record_quota(provider, model, detail, sid):
+    """Remember a long limit for a day and emit a best-effort audit event."""
+    error_class, error_text = quota_parts(detail)
+    until = _utc_stamp(datetime.now(timezone.utc) + timedelta(seconds=QUOTA_TTL_SECONDS))
+    entry = {
+        "until": until,
+        "error_class": error_class,
+        "error_text": error_text,
+        "source_session": sid if isinstance(sid, str) and sid.strip() else None,
+        "pass": PASS,
+    }
+    payload = {"provider": provider, "model": model, **entry}
+    try:
+        run("gc", "event", "emit", QUOTA_EVENT_TYPE,
+            "--payload", json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            "--subject", PASS, "--message", f"{model}: {error_text}", timeout=60)
+    except Exception:
+        pass  # The event is an audit only. It never fails the pick.
+    return entry
 
 
 def candidates(gone, tried):
@@ -175,6 +285,10 @@ def use(model):
 def main():
     gone = {g.strip() for g in os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_GONE", "").split(",")
             if g.strip()}
+    quotas = load_quotas()
+    gone |= set(quotas)
+    skip = {p for p, _, shared, _ in PROVIDERS
+            if shared and any(k.startswith(p + "/") for k in quotas)}
     # OpenCode can't read its config while the model file is missing.
     if not MODEL_FILE.exists():
         MODEL_FILE.write_text(PREFERRED + "\n")
@@ -183,17 +297,22 @@ def main():
     before = previous_model()
     labels = {p: label for p, label, _, _ in PROVIDERS}
 
+    def finish(outcome, summary, metadata=None, extra=None):
+        root = dict(extra or {})
+        root[QUOTA_META_KEY] = json.dumps(quotas, sort_keys=True, separators=(",", ":"))
+        done(outcome, summary, metadata, root_metadata=root)
+
     if not found:
         if before != "none":
             notice("no free model is left",
                    f"No provider lists a free model that the factory may use, so pass {PASS} "
                    "ended and changed nothing. When a free model appears, passes start again "
                    "by themselves. What the pick found: " + sentences(tried))
-        done("fail", "No free model is left. " + sentences(tried or ["Every list is empty"])
-                     + " The pass ends and changes nothing.",
-             root_metadata={"marble.model": "none", "marble.failure": "no-free-model"})
+        finish("fail", "No free model is left. " + sentences(tried or ["Every list is empty"])
+                       + " The pass ends and changes nothing.",
+               {"marble.model": "none", "marble.failure": "no-free-model"})
 
-    picked, temporary, skip = None, False, set()
+    picked, temporary = None, False
     for model, provider, meta in found:
         if provider in skip:
             continue
@@ -201,32 +320,35 @@ def main():
             tried.append(f"{model}: not probed, the step has no time left")
             temporary = True
             break
-        result, detail = probe(model)
+        result, detail, sid = probe(model)
         if result == "ok":
             picked = (model, provider, meta)
             break
         tried.append(f"{model}: {detail}")
-        temporary = temporary or result == "temporary"
-        if result == "temporary" and next(p[2] for p in PROVIDERS if p[0] == provider):
+        temporary = temporary or result in ("temporary", "quota")
+        if result == "quota":
+            quotas[quota_key(provider, model)] = record_quota(provider, model, detail, sid)
+        if result in ("temporary", "quota") and next(p[2] for p in PROVIDERS if p[0] == provider):
             skip.add(provider)
             tried.append(f"One limit covers every free model of {labels[provider]}, "
                          "so the pick skips the others")
     if picked is None:
         if temporary:
-            done("fail", "Every candidate failed. " + sentences(tried) + " The pass ends and "
-                         "changes nothing. The next pass tries again.",
-                 root_metadata={"marble.failure": "model-temporary"})
-        done("fail", "Every candidate rejected the probe. " + sentences(tried),
-             root_metadata={"marble.failure": "model-rejected"})
+            finish("fail", "Every candidate failed. " + sentences(tried) + " The pass ends and "
+                           "changes nothing. The next pass tries again.",
+                   {"marble.failure": "model-temporary"})
+        finish("fail", "Every candidate rejected the probe. " + sentences(tried),
+               {"marble.failure": "model-rejected"})
 
     model, provider, meta = picked
     name = meta.get("name") or model
     try:
         use(model)
     except (subprocess.SubprocessError, ValueError, OSError, KeyError) as e:
-        done("fail", f"Cannot put the model steps on {model}: {e}. The pass ends and changes "
-                     "nothing. The next pass tries again.",
-             root_metadata={"marble.failure": "model-temporary"})
+        finish("fail", f"Cannot put the model steps on {model}: {e}. The pass ends and changes "
+                       "nothing. The next pass tries again.",
+               {"marble.failure": "model-temporary"})
+    quotas.pop(quota_key(provider, model), None)
     summary = f"Picked {model} ({name}, on {labels[provider]})" + (
         ", the production model." if model == PREFERRED else ". " + sentences(tried))
     if before is not None and before != model:
@@ -240,8 +362,7 @@ def main():
                              "answers again, passes go back to it.")
         notice(subject, body)
         summary += f" Passes moved from {before}. Tao got a silent Notice."
-    done("pass", summary, {"marble.model": model},
-         root_metadata={"marble.model": model})
+    finish("pass", summary, {"marble.model": model}, {"marble.model": model})
 
 
 if __name__ == "__main__":
