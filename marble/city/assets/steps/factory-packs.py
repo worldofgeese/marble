@@ -5,25 +5,34 @@ Gas City resolves a versionless pack import to a registry release or a git tag,
 not to main. Explicit `sha:` pins are the way to keep Marble on the latest
 upstream commit. This step reads both upstream main heads with git ls-remote,
 writes them at the five known version lines in the tracked city files, runs
-the native gc import upgrade to rebuild packs.lock, and commits those three
-files in the factory clone without pushing.
+the native gc import upgrade to rebuild packs.lock, commits those three files
+in the factory clone, pushes HEAD:main, fast-forwards the live checkout and
+applies the city files through deploy.deploy (city-apply.sh and gc reload).
+
+A failure after writing restores those three files and the clone's index, so a
+later pass starts from the same state. It refuses a clone with uncommitted
+edits in those files instead of committing them with the pack refresh.
 
 The gating variable is the one the step runner sets from the step's
 `marble.kind` metadata, the same one factory-build.py reads for post-update.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, done  # noqa: E402
+import deploy  # noqa: E402
 
 # deploy.CLONE in assets/steps/deploy.py.
 CLONE = Path("/srv/marble/openclaw-config")
-# The verified native binary. Never use the PATH gc wrapper from a step.
-GC = Path("/tmp/marble-gascity-edge.VGWrda/gc")
+# marble/Containerfile installs the pinned gc release into /usr/local/bin, so
+# inside the step container PATH gc is the native binary. The host agent's PATH
+# wrapper is not there, and no /tmp gc artifact is provisioned for the step.
+GC = "gc"
 SOURCES = {
     "gascity": "https://github.com/gastownhall/gascity.git",
     "gascity-packs": "https://github.com/gastownhall/gascity-packs.git",
@@ -69,9 +78,9 @@ def rewrite(text, path, pins, heads):
 
 
 def import_upgrade(city):
-    if not GC.is_file():
+    if not shutil.which(GC):
         raise RuntimeError(f"the native gc binary {GC} is absent; no other gc may run this step")
-    proc = subprocess.run([str(GC), "--city", str(city), "import", "upgrade"], capture_output=True,
+    proc = subprocess.run([GC, "--city", str(city), "import", "upgrade"], capture_output=True,
                           text=True, timeout=GC_TIMEOUT)
     if proc.returncode != 0:
         raise RuntimeError(f"gc import upgrade failed: {proc.stderr.strip()[-300:]}")
@@ -86,6 +95,46 @@ def git(clone, *args):
     return proc.stdout.strip()
 
 
+def preflight():
+    """Keep the commit to the three pack files and to the published base."""
+    git(CLONE, "fetch", "-q", "origin")
+    dirty = git(CLONE, "status", "--porcelain=v1", "--untracked-files=all",
+                "--", *COMMIT_FILES).splitlines()
+    if dirty:
+        raise RuntimeError("the clone has uncommitted changes in "
+                           + ", ".join(dirty) + "; refusing to overwrite them")
+    ahead = git(CLONE, "rev-list", "--count", "origin/main..HEAD")
+    if ahead != "0":
+        raise RuntimeError(f"the clone has {ahead} commit(s) ahead of origin/main; refusing to push them")
+    if git(CLONE, "rev-list", "--count", "HEAD..origin/main") != "0":
+        git(CLONE, "merge", "-q", "--ff-only", "origin/main")
+    if git(CLONE, "rev-parse", "HEAD") != git(CLONE, "rev-parse", "origin/main"):
+        raise RuntimeError("the clone did not fast-forward to origin/main")
+    claimed, _ = deploy.live_claims()
+    hit = sorted(set(COMMIT_FILES) & claimed)
+    if hit:
+        raise RuntimeError("another agent's uncommitted live files: " + ", ".join(hit))
+
+
+def rollback(original, committed):
+    """Put the clone's three files and their index entries back before failing."""
+    problems = []
+    try:
+        if committed:
+            git(CLONE, "reset", "-q", "--soft", "HEAD~1")
+        git(CLONE, "reset", "-q", "--", *COMMIT_FILES)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        problems.append(f"the git reset failed: {e}")
+    for rel, data in original.items():
+        try:
+            (CLONE / rel).write_bytes(data)
+        except OSError as e:
+            problems.append(f"{rel} could not be restored: {e}")
+    if problems:
+        return "; recovery failed: " + "; ".join(problems)
+    return "; the clone is back at its pre-step files"
+
+
 def main():
     if os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_KIND", "post-update") not in PRE_UPDATE:
         done("pass", "Factory packs: skipped (not a pre-update pass).",
@@ -96,6 +145,7 @@ def main():
         heads = {name: upstream_head(url) for name, url in SOURCES.items()}
         meta["marble.gascity_sha"] = heads["gascity"]
         meta["marble.gascity_packs_sha"] = heads["gascity-packs"]
+        preflight()
         edits = []
         for rel, pins in PINS.items():
             path = CLONE / rel
@@ -104,21 +154,37 @@ def main():
             if new != text:
                 edits.append((path, new))
         if not edits:
-            done("pass", "Marble's pack pins already match upstream main. Nothing changed.",
+            err = deploy.deploy(list(COMMIT_FILES), [])
+            if err:
+                done("fail", f"Factory packs: {err}", {**meta, "marble.result": "failed"})
+            done("pass", "Marble's pack pins already match upstream main. Nothing changed; "
+                 "the live city matches the clone.",
                  {**meta, "marble.result": "unchanged"})
-        for path, new in edits:
-            path.write_text(new)
-        import_upgrade(CLONE / "marble" / "city")
-        git(CLONE, "add", "--", *COMMIT_FILES)
-        git(CLONE, "commit", "-q", "-m", "chore(marble): refresh pack pins to upstream main",
-            "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
-        commit = git(CLONE, "rev-parse", "HEAD")
-    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
+        original = {rel: (CLONE / rel).read_bytes() for rel in COMMIT_FILES}
+        committed = False
+        try:
+            for path, new in edits:
+                path.write_text(new)
+            import_upgrade(CLONE / "marble" / "city")
+            git(CLONE, "add", "--", *COMMIT_FILES)
+            git(CLONE, "commit", "-q", "-m", "chore(marble): refresh pack pins to upstream main",
+                "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
+            committed = True
+            commit = git(CLONE, "rev-parse", "HEAD")
+            git(CLONE, "push", "-q", "origin", "HEAD:main")
+            err = deploy.deploy(list(COMMIT_FILES), [])
+            if err:
+                raise RuntimeError(err)
+        except Exception as e:  # every post-write failure must roll back
+            recovery = rollback(original, committed)
+            done("fail", f"Factory packs: {e}{recovery}", {**meta, "marble.result": "failed"})
+    except Exception as e:
         done("fail", f"Factory packs: {e}", {**meta, "marble.result": "failed"})
 
     done("pass", "Refreshed Marble's pack pins to upstream main (gascity "
-         f"{heads['gascity'][:9]}, gascity-packs {heads['gascity-packs'][:9]}). Committed "
-         f"{len(COMMIT_FILES)} files in the clone, not pushed.",
+         f"{heads['gascity'][:9]}, gascity-packs {heads['gascity-packs'][:9]}). Pushed "
+         f"{commit[:9]}, fast-forwarded the live checkout and applied the three city files "
+         "(city-apply.sh reloaded gc).",
          {**meta, "marble.result": "applied", "marble.commit": commit})
 
 

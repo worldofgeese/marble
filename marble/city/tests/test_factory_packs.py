@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Stub-only tests for factory-packs.py.
+"""Stub-only tests for factory-packs.py and the factory-upgrade commit guard.
 
-No network, native gc, git or deploy call runs: upstream reads, import upgrade
-and git calls are replaced with stubs that record their arguments.
+No network, native gc, git, ssh or deploy call runs: upstream reads, import
+upgrade, git calls and the live deploy are replaced with stubs that record
+their arguments.
 """
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -26,20 +28,28 @@ spec = importlib.util.spec_from_file_location("factory_packs", STEPS / "factory-
 factory_packs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(factory_packs)
 
+upgrade_spec = importlib.util.spec_from_file_location("factory_upgrade", STEPS / "factory-upgrade.py")
+factory_upgrade = importlib.util.module_from_spec(upgrade_spec)
+upgrade_spec.loader.exec_module(factory_upgrade)
+
 OLD_GC = "1" * 40
 OLD_PACKS = "2" * 40
 NEW_GC = "a" * 40
 NEW_PACKS = "b" * 40
 
 
-class StubbedDone(Exception):
-    """Stop main() when done() would exit, keeping the emitted call."""
+class StubbedDone(BaseException):
+    """Stop main() when done() would exit (SystemExit), keeping the emitted call."""
 
     def __init__(self, outcome, summary, metadata):
         super().__init__(summary)
         self.outcome = outcome
         self.summary = summary
         self.metadata = metadata
+
+
+class GuardReached(BaseException):
+    """Stop factory-upgrade.main() once its commit guard passes."""
 
 
 def make_clone(root, gc_sha=OLD_GC, packs_sha=OLD_PACKS):
@@ -70,38 +80,73 @@ class StepCase(unittest.TestCase):
         self.results = []
         for patch in (
             mock.patch.object(factory_packs, "CLONE", self.clone),
-            mock.patch.object(factory_packs, "GC", self.root / "not-a-real-gc"),
             mock.patch.object(factory_packs, "done", side_effect=self.record_done),
         ):
             patch.start()
             self.addCleanup(patch.stop)
 
     def record_done(self, outcome, summary, metadata=None, root_metadata=None):
-        self.results.append((outcome, summary, metadata or {}))
-        raise StubbedDone(outcome, summary, metadata or {})
+        result = StubbedDone(outcome, summary, metadata or {})
+        self.results.append(result)
+        raise result
 
-    def run_step(self, kind="pre-update", gc_sha=NEW_GC, packs_sha=NEW_PACKS):
+    def run_step(self, kind="pre-update", gc_sha=NEW_GC, packs_sha=NEW_PACKS,
+                 fail_on="", dirty="", claims=()):
         self.import_calls = []
         self.git_calls = []
         self.head_calls = []
+        self.deploy_calls = []
+        self.reset_calls = []
+        self.push_calls = []
+        self.events = []
 
         def upstream(repo):
             self.head_calls.append(repo)
             return gc_sha if repo == factory_packs.SOURCES["gascity"] else packs_sha
 
         def upgrade(city):
+            self.events.append("gc")
             self.import_calls.append(city)
+            if fail_on == "import":
+                raise RuntimeError("stub gc import failed")
             (self.clone / "marble/city/packs.lock").write_text(
                 f"schema = 1\n# {gc_sha} {packs_sha}\n")
 
         def git(clone, *args):
             self.git_calls.append((clone, args))
-            return "cafebabe1234" if args and args[0] == "rev-parse" else ""
+            self.events.append("git " + args[0])
+            if args[0] == "push":
+                self.push_calls.append(args)
+            if fail_on == "add" and args[0] == "add":
+                raise RuntimeError("stub git add failed")
+            if fail_on == "commit" and args[0] == "commit":
+                raise RuntimeError("stub git commit failed")
+            if fail_on == "push" and args[0] == "push":
+                raise RuntimeError("stub git push failed")
+            if args[0] == "status" and dirty:
+                return dirty
+            if args[0] == "rev-parse":
+                return "cafebabe1234"
+            if args[0] == "rev-list":
+                return "0"
+            if args[0] == "reset":
+                self.reset_calls.append(args)
+            return ""
+
+        def deployer(paths, units):
+            self.events.append("deploy")
+            self.deploy_calls.append((paths, units))
+            return "stub deploy failed" if fail_on == "deploy" else None
+
+        def claimer():
+            return set(claims), set()
 
         with mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_KIND": kind}), \
                 mock.patch.object(factory_packs, "upstream_head", side_effect=upstream), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
-                mock.patch.object(factory_packs, "git", side_effect=git):
+                mock.patch.object(factory_packs, "git", side_effect=git), \
+                mock.patch.object(factory_packs.deploy, "deploy", side_effect=deployer), \
+                mock.patch.object(factory_packs.deploy, "live_claims", side_effect=claimer):
             try:
                 factory_packs.main()
             except StubbedDone as e:
@@ -110,6 +155,9 @@ class StepCase(unittest.TestCase):
 
     def snapshot(self):
         return {rel: (self.clone / rel).read_text() for rel in (*factory_packs.PINS, "marble/city/packs.lock")}
+
+    def commits_or_pushes(self):
+        return [args for _, args in self.git_calls if args[0] in ("add", "commit", "push")]
 
 
 class RewriteTest(StepCase):
@@ -148,7 +196,8 @@ class NoChangeTest(StepCase):
         self.assertEqual(result.metadata["marble.result"], "unchanged")
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.import_calls, [])
-        self.assertEqual(self.git_calls, [])
+        self.assertEqual(self.commits_or_pushes(), [])
+        self.assertEqual(len(self.deploy_calls), 1)
         self.assertEqual(len(self.head_calls), 2)
 
 
@@ -164,6 +213,7 @@ class SkipTest(StepCase):
         self.assertEqual(self.head_calls, [])
         self.assertEqual(self.import_calls, [])
         self.assertEqual(self.git_calls, [])
+        self.assertEqual(self.deploy_calls, [])
 
     def test_accepted_pre_update_spellings_run(self):
         for kind in ("pre_update", "preupdate"):
@@ -187,14 +237,36 @@ class MalformedTest(StepCase):
         self.assertIn("marble/city/pack.toml:14", result.summary)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.import_calls, [])
-        self.assertEqual(self.git_calls, [])
+        self.assertEqual(self.commits_or_pushes(), [])
+        self.assertEqual(self.deploy_calls, [])
+
+
+class DirtyCloneTest(StepCase):
+    def test_uncommitted_edits_in_the_three_files_fail_before_writing(self):
+        before = self.snapshot()
+        result = self.run_step(dirty=" M marble/city/pack.toml\n")
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("uncommitted changes", result.summary)
+        self.assertIn("marble/city/pack.toml", result.summary)
+        self.assertEqual(result.metadata["marble.result"], "failed")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.import_calls, [])
+        self.assertEqual(self.commits_or_pushes(), [])
+        self.assertEqual(self.deploy_calls, [])
+
+    def test_another_agents_live_edit_fails_before_writing(self):
+        before = self.snapshot()
+        result = self.run_step(claims=("marble/city/city.toml",))
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("another agent's uncommitted live files", result.summary)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.import_calls, [])
+        self.assertEqual(self.commits_or_pushes(), [])
+        self.assertEqual(self.deploy_calls, [])
 
 
 class NativeBinaryTest(StepCase):
-    def test_import_upgrade_invoked_with_explicit_binary_path(self):
-        binary = self.root / "verified-native-gc"
-        binary.write_text("#!/bin/sh\nexit 0\n")
-        binary.chmod(0o755)
+    def test_import_upgrade_uses_path_gc_without_a_tmp_artifact(self):
         city = self.clone / "marble/city"
         calls = []
 
@@ -202,24 +274,26 @@ class NativeBinaryTest(StepCase):
             calls.append((args, kwargs))
             return subprocess.CompletedProcess(args, 0, "", "")
 
-        with mock.patch.object(factory_packs, "GC", binary), \
+        with mock.patch.object(factory_packs.shutil, "which", return_value="/usr/local/bin/gc") as which, \
                 mock.patch.object(factory_packs.subprocess, "run", side_effect=fake_run):
             factory_packs.import_upgrade(city)
+        self.assertEqual(which.call_args.args, ("gc",))
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], [str(binary), "--city", str(city), "import", "upgrade"])
-        self.assertNotIn("gc", calls[0][0][:1])
+        self.assertEqual(calls[0][0], ["gc", "--city", str(city), "import", "upgrade"])
+        self.assertFalse(calls[0][0][0].startswith("/tmp/"))
+        self.assertNotIn("/tmp/marble-gascity-edge", (STEPS / "factory-packs.py").read_text())
 
     def test_missing_binary_fails_hard(self):
-        with mock.patch.object(factory_packs, "GC", self.root / "absent-gc"):
-            with self.assertRaisesRegex(RuntimeError, "native gc binary .* is absent"):
+        with mock.patch.object(factory_packs.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "native gc binary gc is absent"):
                 factory_packs.import_upgrade(self.clone / "marble/city")
 
 
 class CommitTest(StepCase):
-    def test_commit_includes_only_three_files_and_trailer(self):
-        self.run_step()
-        add = [args for clone, args in self.git_calls if args[0] == "add"]
-        commit = [args for clone, args in self.git_calls if args[0] == "commit"]
+    def test_commit_is_pushed_and_the_city_files_are_applied(self):
+        result = self.run_step()
+        add = [args for _, args in self.git_calls if args[0] == "add"]
+        commit = [args for _, args in self.git_calls if args[0] == "commit"]
         self.assertEqual(len(add), 1)
         self.assertEqual(len(commit), 1)
         self.assertEqual(list(add[0]), ["add", "--", *factory_packs.COMMIT_FILES])
@@ -227,9 +301,37 @@ class CommitTest(StepCase):
         self.assertEqual(args[:2], ("commit", "-q"))
         self.assertIn(f"Marble-Change: {factory_packs.PASS}/factory-packs", args)
         self.assertEqual([a for a in args if a in factory_packs.COMMIT_FILES], list(factory_packs.COMMIT_FILES))
-        self.assertFalse(any("push" in a for a in args))
-        self.assertFalse(any("push" in a for _, call in self.git_calls for a in call))
-        self.assertEqual(self.results[-1][2]["marble.commit"], "cafebabe1234")
+        self.assertEqual(self.push_calls, [("push", "-q", "origin", "HEAD:main")])
+        self.assertEqual(self.deploy_calls, [(list(factory_packs.COMMIT_FILES), [])])
+        self.assertLess(self.events.index("git push"), self.events.index("deploy"))
+        self.assertNotIn("not pushed", result.summary)
+        self.assertIn("city-apply.sh", result.summary)
+        self.assertEqual(result.metadata["marble.commit"], "cafebabe1234")
+
+
+class RecoveryTest(StepCase):
+    def test_failure_after_writing_restores_all_three_files_and_the_index(self):
+        cases = (("import", False), ("add", False), ("commit", False),
+                 ("push", True), ("deploy", True))
+        for fail_on, committed in cases:
+            with self.subTest(fail_on=fail_on):
+                before = self.snapshot()
+                result = self.run_step(fail_on=fail_on)
+                self.assertEqual(result.outcome, "fail")
+                self.assertEqual(result.metadata["marble.result"], "failed")
+                self.assertIn("stub ", result.summary)
+                self.assertIn("the clone is back at its pre-step files", result.summary)
+                self.assertEqual(self.snapshot(), before)
+                expected = []
+                if committed:
+                    expected.append(("reset", "-q", "--soft", "HEAD~1"))
+                expected.append(("reset", "-q", "--", *factory_packs.COMMIT_FILES))
+                self.assertEqual(self.reset_calls, expected)
+                if fail_on in ("import", "add", "commit", "push"):
+                    self.assertEqual(self.push_calls, [] if fail_on != "push" else [("push", "-q", "origin", "HEAD:main")])
+                    self.assertEqual(self.deploy_calls, [])
+                else:
+                    self.assertEqual(len(self.deploy_calls), 1)
 
 
 class UpstreamTest(StepCase):
@@ -259,6 +361,59 @@ class UpstreamTest(StepCase):
                 with mock.patch.object(factory_packs.subprocess, "run", side_effect=fake_run):
                     with self.assertRaisesRegex(RuntimeError, "40-hex|no refs/heads/main"):
                         factory_packs.upstream_head(factory_packs.SOURCES["gascity"])
+
+
+class CommitGuardTest(unittest.TestCase):
+    """The post-update guard must see only factory-build's own commit."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.pass_dir = Path(temp.name)
+        (self.pass_dir / "factory.json").write_text(json.dumps(
+            {"tag": "localhost/marble:1.5.1-20261128", "what": "1.5.1-20261128",
+             "previous": "localhost/marble:old", "commit": "buildcommit"}) + "\n")
+        self.host_calls = []
+        self.ahead = ""
+
+        def record(outcome, summary, metadata=None, root_metadata=None):
+            raise StubbedDone(outcome, summary, metadata or {})
+
+        def host(script, timeout=None):
+            self.host_calls.append(script)
+            raise GuardReached()
+
+        def git(*args):
+            return self.ahead if args and args[0] == "rev-list" else ""
+
+        for patch in (
+            mock.patch.object(factory_upgrade, "PASS_DIR", self.pass_dir),
+            mock.patch.object(factory_upgrade, "done", side_effect=record),
+            mock.patch.object(factory_upgrade, "host", side_effect=host),
+            mock.patch.object(factory_upgrade.deploy, "git", side_effect=git),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def evaluate(self, ahead):
+        self.ahead = ahead
+        try:
+            factory_upgrade.main()
+        except GuardReached:
+            return "guard passed"
+        except StubbedDone as e:
+            return e
+        self.fail("factory-upgrade.main() did not stop at the guard or the rehearsal")
+
+    def test_pushed_pack_commit_leaves_only_the_build_commit_for_the_guard(self):
+        self.assertEqual(self.evaluate("buildcommit\n"), "guard passed")
+        self.assertEqual(len(self.host_calls), 1)
+
+    def test_an_unpushed_pack_commit_is_rejected_by_the_guard(self):
+        result = self.evaluate("packcommit\nbuildcommit\n")
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.metadata["gc.failure_reason"], "clone_commit_guard")
+        self.assertEqual(self.host_calls, [])
 
 
 class FormulaOrderTest(unittest.TestCase):
