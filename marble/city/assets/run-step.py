@@ -36,6 +36,10 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import skip_model_steps  # noqa: E402
 
 
+class TeardownProofError(Exception):
+    """A cleanup teardown's control evidence is missing, malformed or ambiguous."""
+
+
 def bd(*args):
     return subprocess.run(["bd", *args], cwd=CITY, check=True, capture_output=True,
                           text=True, timeout=60).stdout
@@ -50,23 +54,104 @@ def status(bead):
     return show(bead).get("status")
 
 
-def settled_teardown(step_bead, root_bead):
-    """True when a cleanup teardown step may run after its workflow root closed.
+def blockers(bead):
+    """Beads that block bead through a blocks edge."""
+    out = bd("dep", "list", bead, "--direction=up", "--type=blocks", "--json").strip()
+    if not out:
+        return []
+    data = json.loads(out)
+    if not isinstance(data, list):
+        raise ValueError("dependency list is not an array")
+    return data
 
-    Native scope teardown runs after root settlement, so a still-open teardown
-    step is allowed through the closed-root check. It runs only when its root
-    closed with a pass or fail outcome and was not interrupted."""
-    step_meta = step_bead.get("metadata") or {}
-    root_meta = root_bead.get("metadata") or {}
-    return (
-        step_bead.get("status") != "closed"
-        and step_meta.get("gc.kind") == "cleanup"
-        and step_meta.get("gc.scope_role") == "teardown"
-        and root_bead.get("status") == "closed"
-        and root_meta.get("gc.kind") == "workflow"
-        and root_meta.get("gc.outcome") in ("pass", "fail")
-        and root_meta.get("marble.outcome") != "interrupted"
-    )
+
+def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocker_lookup=None):
+    """True only for the proven attempt of a settled cleanup teardown.
+
+    A compiled cleanup teardown is a retry control whose attempt carries
+    gc.control_for and gc.step_id. The control keeps gc.kind=retry,
+    gc.original_kind=cleanup and gc.scope_role=teardown, and blocks that exact
+    attempt. Both control and attempt must belong to root_id, which must have
+    closed with pass or fail and not been interrupted. An ordinary step is
+    simply not a teardown; any incomplete or ambiguous cleanup proof raises
+    TeardownProofError so the caller fails closed and surfaces the reason.
+    """
+    lookup = show if lookup is None else lookup
+    blocker_lookup = blockers if blocker_lookup is None else blocker_lookup
+    if not isinstance(step_bead, dict):
+        raise TeardownProofError("step bead is not an object")
+    step_meta = step_bead.get("metadata")
+    if not isinstance(step_meta, dict):
+        raise TeardownProofError("step metadata is not an object")
+    if step_bead.get("id") != bead_id:
+        raise TeardownProofError(f"step bead is not {bead_id}")
+    if step_bead.get("status") == "closed":
+        return False
+    if not (
+        step_meta.get("gc.control_for")
+        or step_meta.get("gc.kind") == "cleanup"
+        or step_meta.get("gc.original_kind") == "cleanup"
+        or step_meta.get("gc.scope_role") == "teardown"
+    ):
+        return False
+    if not isinstance(root_bead, dict):
+        raise TeardownProofError("root bead is not an object")
+    root_meta = root_bead.get("metadata")
+    if not isinstance(root_meta, dict):
+        raise TeardownProofError("root metadata is not an object")
+    if root_bead.get("id") != root_id:
+        raise TeardownProofError(f"root bead is not {root_id}")
+    control_id = step_meta.get("gc.control_for")
+    if not isinstance(control_id, str) or not SAFE_ID.fullmatch(control_id):
+        raise TeardownProofError("attempt has no valid gc.control_for")
+    step_id = step_meta.get("gc.step_id")
+    if not isinstance(step_id, str) or not step_id:
+        raise TeardownProofError("attempt has no gc.step_id")
+    if step_meta.get("gc.root_bead_id") != root_id:
+        raise TeardownProofError("attempt belongs to another root")
+    try:
+        control = lookup(control_id)
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        raise TeardownProofError(f"cannot read control {control_id}: {e}") from e
+    if not isinstance(control, dict) or control.get("id") != control_id:
+        raise TeardownProofError(f"control {control_id} was not returned")
+    control_meta = control.get("metadata")
+    if not isinstance(control_meta, dict):
+        raise TeardownProofError(f"control {control_id} has no metadata")
+    expected = {
+        "gc.kind": "retry",
+        "gc.original_kind": "cleanup",
+        "gc.scope_role": "teardown",
+        "gc.step_id": step_id,
+        "gc.root_bead_id": root_id,
+    }
+    for key, value in expected.items():
+        if control_meta.get(key) != value:
+            raise TeardownProofError(f"control {control_id} has wrong {key}")
+    try:
+        deps = blocker_lookup(bead_id)
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        raise TeardownProofError(f"cannot read blocks edges of {bead_id}: {e}") from e
+    if not isinstance(deps, list):
+        raise TeardownProofError(f"blocks edges of {bead_id} are not an array")
+    blocks = []
+    for dep in deps:
+        if not isinstance(dep, dict):
+            raise TeardownProofError(f"malformed blocks edge of {bead_id}")
+        if dep.get("dependency_type") == "blocks":
+            blocks.append(dep.get("id"))
+    if blocks != [control_id]:
+        raise TeardownProofError(
+            f"attempt {bead_id} is not blocked by exactly {control_id}: {blocks}")
+    if root_bead.get("status") != "closed":
+        return False
+    if root_meta.get("gc.kind") != "workflow":
+        return False
+    if root_meta.get("gc.outcome") not in ("pass", "fail"):
+        return False
+    if root_meta.get("marble.outcome") == "interrupted":
+        return False
+    return True
 
 
 def set_metadata(bead, metadata, notes=None):
@@ -119,12 +204,24 @@ def main():
     if step_bead.get("status") == "closed":
         print(f"run-step: {bead} is closed; {step} does not run")
         return 0
-    # A pass whose model pick failed (marble.failure) skips its other steps,
-    # except the request count; its model steps are closed here too.
     pass_bead = show(root) if root != bead else {}
+    # Prove the teardown exception before either skip gate. A failed proof is
+    # reported as a failed step, never as an ordinary skip.
+    try:
+        settled = settled_teardown(step_bead, pass_bead, bead, root)
+    except TeardownProofError as e:
+        why = f"cleanup teardown proof failed: {e}"
+        print(f"run-step: {step} on {bead} does not run: {why}", file=sys.stderr)
+        if status(bead) != "closed":
+            set_metadata(bead, {"gc.outcome": "fail"}, notes=f"Not run: {why}.")
+            bd("close", bead, "--reason", f"Not run: {why}."[:200])
+        return 0
+    # A pass whose model pick failed (marble.failure) skips its other steps,
+    # except the request count and an approved settled teardown; its model
+    # steps are closed here too.
     closed = pass_bead.get("status") == "closed"
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")
-    if failure and step != "count":
+    if failure and step != "count" and not settled:
         why = f"pass {root} was closed" if closed else failure
         print(f"run-step: {step} on {bead} does not run: {why}")
         if not closed:
@@ -140,7 +237,7 @@ def main():
     # close-interrupted has closed: never run it, never reopen its result. A
     # settled teardown step is the exception: native scope teardown runs after
     # its root closes, so let it run when settled_teardown allows it.
-    if closed and not settled_teardown(step_bead, pass_bead):
+    if closed and not settled:
         why = f"pass {root} was closed"
         print(f"run-step: {step} on {bead} does not run: {why}")
         if status(bead) != "closed":
