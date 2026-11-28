@@ -26,9 +26,9 @@ check = ""
 
 [[template]]
 id = "{target}.prepare"
-title = "Prepare {change_id}: the clone back at origin/main"
-description = "assets/steps/prepare.py"
-metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}" }
+title = "Prepare {change_id}: an isolated worktree at origin/main"
+description = "assets/steps/prepare.py: native gc worktree ensure with an exact-identity receipt"
+metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply" }
 
 [[template]]
 id = "{target}.apply"
@@ -50,10 +50,11 @@ its check on loving-kypris: `{check}`
 
 1. Read the `AGENTS.md` sections the change needs (`grep -n` in
    `/srv/marble/openclaw-config/AGENTS.md`).
-2. Make the change in `/srv/marble/openclaw-config`, on `main`, in the files above. Update
-   `AGENTS.md` when the change alters what it says.
-3. Commit it there as one commit: `git -C /srv/marble/openclaw-config add <files>` and
-   `git -C /srv/marble/openclaw-config commit -m '<type>(<scope>): <what changed>' -m 'Marble-Change: {pass}/{change_id}'`.
+2. Find the worktree path in the prepare step's `marble.worktree_path` metadata.
+   Make the change there, in the files above. Update `AGENTS.md` when the change
+   alters what it says. Never edit the shared clone for this change.
+3. Commit it there as one commit: `git -C <worktree path> add <files>` and
+   `git -C <worktree path> commit -m '<type>(<scope>): <what changed>' -m 'Marble-Change: {pass}/{change_id}'`.
    Git is set up as Marble. Write the commit message with the `simple-english` skill, in
    Plain mode: an imperative subject line, and plain sentences in any body, none over 20
    words. Keep the

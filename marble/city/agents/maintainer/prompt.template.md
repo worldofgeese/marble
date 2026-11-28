@@ -21,9 +21,11 @@ claimed bead. Read it with `bd show <bead id>`: the description is the task, and
 
 ## Rules that hold in every step
 
-- The factory's clone of openclaw-config is `/srv/marble/openclaw-config`. Edit only there,
-  by absolute path. Never edit `/srv/marble/city` by hand; it changes through
-  `marble/city/` in the clone.
+- The factory's clone of openclaw-config is `/srv/marble/openclaw-config`. Read it, but
+  never edit it: `prepare` gives each change an isolated native worktree. Find that
+  path in the prepare step's `marble.worktree_path` metadata and edit only there, by
+  absolute path. Never edit `/srv/marble/city` by hand; it changes through
+  `marble/city/` in the worktree.
 - `ssh host '<command>'` runs a command on loving-kypris as `worldofgeese`; the host
   journal records it. Give every `podman` command in a script `</dev/null`.
 - `AGENTS.md` in the clone is the stack's manual. Search it (`grep -n`) for the sections a

@@ -17,11 +17,12 @@ watch ends the pass's model work with nothing changed:
 
 1. It closes the maintainer's sessions, so the model writes nothing more.
 2. For classify, it moves classify.json to classify.stalled.json and writes
-   {"changes": []}, so the plan step hands on no change. For apply, it puts
-   the clone back at origin/main with assets/steps/prepare.py, so the deploy
-   step finds no commit and deploys nothing. If that reset fails, the root
-   gets marble.failure=model-stalled, and run-step.py skips every later step
-   but the count.
+   {"changes": []}, so the plan step hands on no change. For apply, it verifies
+   the change's native worktree receipt and leaves any partial work there for
+   inspection: deploy finds no commit when the model made none, and no commit
+   ships unless it carries this pass's Marble-Change guard. A receipt that
+   fails verification gets marble.failure=model-stalled, and run-step.py skips
+   every later step but the count.
 3. It marks the root marble.stalled=<step> and closes the pass's open model
    steps as skipped.
 
@@ -101,17 +102,20 @@ def end_model_work(step, root, name, now, stalled=None):
         run("gc", "session", "close", sid)
     root_meta = [] if stalled else [f"marble.stalled={name}"]
     if step["metadata"].get("marble.change"):
-        (CLONE / ".git" / "index.lock").unlink(missing_ok=True)  # a commit the close cut off
-        out = subprocess.run([sys.executable, str(CITY / "assets" / "steps" / "prepare.py")],
-                             cwd=CITY, capture_output=True, text=True, timeout=180)
+        receipt_path = step["metadata"].get("marble.worktree_receipt")
         try:
-            result = json.loads(out.stdout)
-        except ValueError:
-            result = {"outcome": "fail", "summary": (out.stderr.strip() or "no output")[-200:]}
-        undo = result.get("summary", "").strip().rstrip(".")
-        if result.get("outcome") != "pass":
+            if not receipt_path:
+                raise RuntimeError("the apply step has no native worktree receipt")
+            sys.path.insert(0, str(CITY / "assets" / "steps"))
+            from native_worktree import read_receipt, verify, verify_identity  # noqa: E402
+            receipt = read_receipt(Path(receipt_path).stem)
+            verify_identity(receipt)
+            verify(receipt=receipt)
+            undo = f"The worktree {receipt['path']} still matches its native receipt; no file was removed"
+        except Exception as e:
             root_meta.append("marble.failure=model-stalled")
-            undo = f"The clone could not go back to origin/main ({undo}), so the pass skips its other steps"
+            undo = (f"The worktree receipt could not be verified ({str(e)[:200]}), "
+                    "so the pass skips its other steps")
     else:
         pass_dir = PASSES / root
         classify = pass_dir / "classify.json"

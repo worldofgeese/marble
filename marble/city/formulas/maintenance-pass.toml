@@ -162,9 +162,9 @@ metadata = { "gc.run_target" = "runner", "marble.step" = "factory-packs", "marbl
 [[steps]]
 id = "factory-build"
 title = "Factory: build the next image ({{kind}} pass)"
-description = "assets/steps/factory-build.py: the post-update pass raises the factory's tools and builds a new tag."
+description = "assets/steps/factory-build.py: the post-update pass raises the factory's tools in an isolated worktree and builds a new tag."
 needs = ["factory-packs"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "factory-build", "marble.kind" = "{{kind}}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "factory-build", "marble.kind" = "{{kind}}", "marble.worktree" = "upgrade" }
 
 [[steps]]
 id = "factory-upgrade"

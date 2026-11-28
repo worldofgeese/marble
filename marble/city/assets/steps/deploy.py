@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, host, sentences  # noqa: E402
+import native_worktree as wt  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
@@ -56,8 +57,21 @@ UNITS_UP = r'''for u in "$@"; do
 done'''
 
 
+def worktree_dir():
+    """The change's isolated worktree, or the shared clone for old passes."""
+    bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
+            or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
+    try:
+        return wt.read_receipt(bead)["path"]
+    except (wt.ReceiptError, OSError, ValueError):
+        return CLONE
+
+
+WORKTREE = worktree_dir()
+
+
 def git(*args, check=True):
-    proc = subprocess.run(["git", "-C", CLONE, *args], capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(["git", "-C", WORKTREE, *args], capture_output=True, text=True, timeout=120)
     if check and proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
@@ -142,7 +156,7 @@ def deploy(paths, units):
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):
-        out = subprocess.run([f"{CLONE}/marble/city-apply.sh"], cwd=CLONE, capture_output=True,
+        out = subprocess.run([f"{CLONE}/marble/city-apply.sh"], cwd=WORKTREE, capture_output=True,
                              text=True, timeout=180)
         if out.returncode != 0:
             return f"city-apply.sh failed: {clip(out.stdout + out.stderr, 300, tail=True)}"
@@ -161,6 +175,17 @@ def result(outcome, res, change, summary, **extra):
     meta = {"marble.result": res, "marble.change": change["change_id"], "marble.class": change["class"],
             "marble.title": change["title"], "marble.issue": change.get("issue", "")}
     meta.update({f"marble.{k}": v for k, v in extra.items()})
+    bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
+            or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
+    try:
+        receipt = wt.read_receipt(bead)
+        if receipt["cleanup"] != "done":
+            receipt = wt.cleanup(bead)
+        meta["marble.worktree_cleanup"] = receipt["cleanup"]
+    except (wt.ReceiptError, OSError, ValueError) as e:
+        meta["marble.worktree_cleanup"] = "pending"
+        meta["gc.failure_reason"] = wt.FAIL_CLOSED
+        meta["marble.worktree_cleanup_error"] = str(e)[:200]
     done(outcome, summary, meta)
 
 
@@ -174,27 +199,19 @@ def main():
     files = [f for f in change["files"].split(",") if f]
     units = [u for u in change["units"].split(",") if u]
     git("fetch", "-q", "origin")
-    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
-        git("checkout", "-q", "main")
-    # Leftovers the apply step didn't commit are not part of the change.
-    git("checkout", "-q", "--", ".")
-    git("clean", "-q", "-fd")
     commits = git("rev-list", "--reverse", "origin/main..HEAD").split()
     if not commits:
-        git("reset", "-q", "--hard", "origin/main")
         result("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
     diff_range = "origin/main..HEAD"
     paths = git("diff", "--name-only", diff_range).split()
     try:
         claimed_files, claimed_units = live_claims()
     except RuntimeError as e:
-        git("reset", "-q", "--hard", "origin/main")
         result("fail", "failed", change, f"{change['title']}: {e}")
     hit = sorted(set(paths) & claimed_files)
     busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
     problems = guard_violations(diff_range, files)
     if hit or busy or problems:
-        git("reset", "-q", "--hard", "origin/main")
         why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
         result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}", claims=", ".join(hit + busy))
     # Only this change's own commits go out: authored as Marble and tagged by
@@ -205,14 +222,12 @@ def main():
                if git("log", "-1", "--format=%an", sha) != "Marble"
                or tag not in [l.strip() for l in git("log", "-1", "--format=%B", sha).splitlines()]]
     if foreign:
-        git("reset", "-q", "--hard", "origin/main")
         result("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
                f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
 
-    push = subprocess.run(["git", "-C", CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
+    push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
     if push.returncode != 0:
-        git("reset", "-q", "--hard", "origin/main")
         result("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
     head = git("rev-parse", "HEAD")
     link = f"{FORGEJO_WEB}/{REPO}/commit/{head}"

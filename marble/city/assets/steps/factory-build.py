@@ -31,8 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, HTTPError, URLError, done, github, host  # noqa: E402
+import native_worktree as wt  # noqa: E402
 
 CLONE = Path("/srv/marble/openclaw-config")
+WORKTREE_BEAD = f"{PASS}/upgrade"
 CONTAINERFILE = "marble/Containerfile"
 BUNDLE = "openclaw.quadlets"
 REPO_NAME = "localhost/marble"
@@ -42,8 +44,11 @@ IMAGE_FILES = [CONTAINERFILE, "marble/entrypoint.sh", "marble/supervisor.toml", 
 BUILD_TIMEOUT = 240
 
 
+WORKTREE = CLONE
+
+
 def git(*args):
-    proc = subprocess.run(["git", "-C", str(CLONE), *args], capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(["git", "-C", str(WORKTREE), *args], capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
@@ -103,11 +108,13 @@ def main():
     try:
         live = on_host("podman inspect marble --format '{{.ImageName}}|{{.Created}}' </dev/null")
         live_image, created = live.split("|", 1)
-        for args in (["fetch", "-q", "origin"], ["checkout", "-q", "main"],
-                     ["reset", "-q", "--hard", "origin/main"], ["clean", "-q", "-fd"]):
-            git(*args)
-        text = (CLONE / CONTAINERFILE).read_text()
-        bundle = (CLONE / BUNDLE).read_text()
+        subprocess.run(["git", "-C", str(CLONE), "fetch", "-q", "origin"],
+                       capture_output=True, text=True, timeout=120, check=True)
+        receipt = wt.worktree_for(WORKTREE_BEAD, repo=CLONE)
+        root = Path(receipt["path"])
+        globals()["WORKTREE"] = root
+        text = (root / CONTAINERFILE).read_text()
+        bundle = (root / BUNDLE).read_text()
         if bundle.count(f"={live_image}\n") != 2:
             done("fail", f"{BUNDLE} does not name the live image {live_image} in the factory's build and "
                          "container: the bundle and the running factory disagree.")
@@ -130,8 +137,8 @@ def main():
         while host(f"podman image exists {shlex.quote(tag)} </dev/null").returncode == 0:
             n += 1
             tag = f"{base}.{n}"
-        (CLONE / CONTAINERFILE).write_text(text)
-        (CLONE / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
+        (root / CONTAINERFILE).write_text(text)
+        (root / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
         what = ", ".join(f"{v.lower()} {old} to {new}" for v, old, new, _ in raised) or "its files changed"
         git("add", "--", CONTAINERFILE, BUNDLE)
         git("commit", "-q", "-m", f"build(marble): factory image {tag.split(':', 1)[1]}: {what}",
@@ -143,7 +150,7 @@ def main():
     # The build context is the commit itself, so the image is exactly what ships.
     script = ("set -eu; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -x -C \"$d\"; cd \"$d/marble\"; "
               f"podman build -q --pull=newer -t {shlex.quote(tag)} -f Containerfile . </dev/null")
-    archive = subprocess.run(["git", "-C", str(CLONE), "archive", "--format=tar", commit, "marble"],
+    archive = subprocess.run(["git", "-C", str(WORKTREE), "archive", "--format=tar", commit, "marble"],
                              capture_output=True, timeout=60)
     try:
         proc = subprocess.run(["ssh", "host", script], input=archive.stdout, capture_output=True,
@@ -152,11 +159,11 @@ def main():
     except subprocess.TimeoutExpired:
         proc, err = None, f"it took over {BUILD_TIMEOUT} s"
     if archive.returncode != 0 or proc is None or proc.returncode != 0:
-        git("reset", "-q", "--hard", "origin/main")
         done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}")
     (PASS_DIR / "factory.json").write_text(json.dumps(
-        {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes}, indent=1) + "\n")
-    done("pass", f"Built {tag} ({what}) from commit {commit[:9]} in the clone, not pushed. The live factory "
+        {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes,
+         "worktree_receipt": str(wt.receipt_path(WORKTREE_BEAD))}, indent=1) + "\n")
+    done("pass", f"Built {tag} ({what}) from commit {commit[:9]} in {root}, not pushed. The live factory "
          f"stays on {live_image}." + (f" {'; '.join(notes)}." if notes else ""),
          {"marble.image": tag, "marble.commit": commit})
 

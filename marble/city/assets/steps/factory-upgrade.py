@@ -182,9 +182,21 @@ def main():
     tag, previous, commit = state["tag"], state["previous"], state["commit"]
     # Ship only factory-build's own commit: a model session that outlived its
     # pass can commit into the clone too.
+    # factory-build records the exact worktree receipt it committed from.
+    # Guard that worktree, not the shared clone, so another agent's edit to the
+    # shared checkout cannot change which commit ships.
+    receipt_path = state.get("worktree_receipt")
+    if receipt_path:
+        import native_worktree as wt
+        try:
+            receipt = json.loads(Path(receipt_path).read_text())
+            deploy.WORKTREE = receipt["path"]
+        except (OSError, ValueError, KeyError) as e:
+            fail_attempt(state, f"cannot read factory-build's worktree receipt: {e}",
+                         "clone_commit_guard")
     deploy.git("fetch", "-q", "origin")
     if deploy.git("rev-list", "origin/main..HEAD").split() != [commit]:
-        fail_attempt(state, f"the clone holds other commits than factory-build's {commit[:9]}",
+        fail_attempt(state, f"the worktree holds other commits than factory-build's {commit[:9]}",
                      "clone_commit_guard")
 
     script = f"bash -c {shlex.quote(REHEARSE)} rehearse {shlex.quote(tag)} {shlex.quote(previous)}"
@@ -212,7 +224,7 @@ def main():
     if hit:
         done("pass", f"Factory image {state['tag']} ({state['what']}): not shipped: "
              f"another agent's claim on {', '.join(hit)}.", {"marble.result": "skipped"})
-    push = subprocess.run(["git", "-C", deploy.CLONE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
+    push = subprocess.run(["git", "-C", deploy.WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
     if push.returncode != 0:
         fail_attempt(state, f"the push failed: {push.stderr.strip()[-200:]}", "push_failed")
