@@ -442,6 +442,52 @@ class ClassifierTest(unittest.TestCase):
                          ("doctor_regression", False))
 
 
+class MainRehearsalClassificationTest(unittest.TestCase):
+    state = {"tag": "localhost/marble:test", "previous": "localhost/marble:old",
+             "what": "tools", "commit": "abc123"}
+
+    def run_rehearsal(self, stdout, returncode=0):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        pass_dir = Path(temp.name)
+        (pass_dir / "factory.json").write_text(json.dumps(self.state))
+        calls = []
+
+        def fake_done(outcome, summary, metadata):
+            calls.append((outcome, summary, metadata))
+            raise StubbedDone(outcome, summary, metadata)
+
+        proc = SimpleNamespace(stdout=stdout.encode(), stderr=b"", returncode=returncode)
+        with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(factory_upgrade.deploy, "git", return_value=self.state["commit"]) as git, \
+             mock.patch.object(factory_upgrade, "host", return_value=proc) as host, \
+             mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
+            with self.assertRaises(StubbedDone):
+                factory_upgrade.main()
+        self.assertEqual(len(calls), 1, calls)
+        return calls[0], git, host
+
+    def test_transient_rehearsal_line_reaches_done_as_transient(self):
+        (outcome, summary, metadata), git, host = self.run_rehearsal(
+            "fail cannot copy the factory's volumes\n")
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "transient")
+        self.assertEqual(metadata["gc.failure_reason"], "volume_copy_failed")
+        self.assertEqual(metadata["marble.result"], "failed")
+        self.assertEqual(metadata["marble.image"], self.state["tag"])
+        self.assertIn("cannot copy the factory's volumes", summary)
+        self.assertEqual([call.args[0] for call in git.call_args_list], ["fetch", "rev-list"])
+        self.assertEqual(host.call_count, 1)
+        self.assertNotIn("podman rmi", host.call_args.args[0])
+
+    def test_nonzero_exit_forces_hard_even_with_a_transient_line(self):
+        (outcome, _, metadata), _, _ = self.run_rehearsal(
+            "fail cannot copy the factory's volumes\n", returncode=1)
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "hard")
+        self.assertEqual(metadata["gc.failure_reason"], "rehearsal_failed")
+
+
 class FormulaRetryTest(unittest.TestCase):
     def test_factory_upgrade_has_native_retry(self):
         text = FORMULA.read_text()

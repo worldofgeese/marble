@@ -123,8 +123,12 @@ def rehearsal_failures(lines, tag, previous):
     return failed
 
 
-def classify_rehearsal(failed, tag, previous):
-    """Choose a stable failure reason and whether native retry can help."""
+def classify_rehearsal(lines, tag, previous):
+    """Choose a stable reason from raw rehearsal lines, not the stripped summary.
+
+    rehearsal_failures() removes `fail ` for the summary and adds missing-proof
+    lines; classifying its result would miss every real failure pattern.
+    """
     transient = (
         ("the rehearsal took over 250 s", "rehearsal_timeout"),
         ("fail cannot copy the factory's volumes", "volume_copy_failed"),
@@ -148,10 +152,10 @@ def classify_rehearsal(failed, tag, previous):
         ("did not start", "upgrade_unit_start_failed"),
     )
     for pattern, reason in hard:
-        if any(pattern in line for line in failed):
+        if any(pattern in line for line in lines):
             return reason, False
     for pattern, reason in transient:
-        if any(pattern in line for line in failed):
+        if any(pattern in line for line in lines):
             return reason, True
     return "rehearsal_failed", False
 
@@ -192,7 +196,9 @@ def main():
     (PASS_DIR / "factory-rehearsal.txt").write_text("\n".join(lines) + "\n" + proc.stderr.decode(errors="replace"))
     failed = rehearsal_failures(lines, tag, previous)
     if proc.returncode != 0 or failed or not lines:
-        reason, transient = classify_rehearsal(failed, tag, previous)
+        reason, transient = classify_rehearsal(lines, tag, previous)
+        # The rehearsal's own transient failures use `exit 0`. Any other
+        # nonzero shell exit is unclassified, except the scratch-dir guard.
         if proc.returncode != 0 and reason != "scratch_dir_failed":
             reason, transient = "rehearsal_failed", False
         fail_attempt(state, "the rehearsal failed: " + ("; ".join(failed) or f"exit {proc.returncode}"),
