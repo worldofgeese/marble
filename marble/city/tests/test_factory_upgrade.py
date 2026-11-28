@@ -231,9 +231,15 @@ class RehearsalExclusionTest(StubRehearsal):
     WORK_EXCLUDED = (
         "./city/.beads/dolt/server.log",
         "./city/.beads/dolt/proxy.log",
+        "./openclaw-config/.beads/dolt/server.log",
+        "./openclaw-config/.beads/dolt/proxy.log",
+        "./worktrees/ma-yvq1x/.beads/dolt/server.log",
+        "./worktrees/ma-yvq1x/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
-        "./city/.gc/supervisor.sock",
+        "./city/.gc/*.sock",
         "./city/.dolt-backup",
+        "./openclaw-config/.dolt-backup",
+        "./worktrees/ma-yvq1x/.dolt-backup",
     )
     NOMS = "city/.beads/dolt/noms/abc.dat"
     PROTECTED = (
@@ -242,7 +248,12 @@ class RehearsalExclusionTest(StubRehearsal):
         ("work", NOMS),
         ("work", "city/.beads/dolt/.dolt/working-set"),
         ("work", "city/.beads/dolt/config.yaml"),
+        ("work", "openclaw-config/.beads/dolt/config.yaml"),
+        ("work", "openclaw-config/.beads/dolt/proxy.secret"),
+        ("work", "worktrees/ma-yvq1x/.beads/dolt/config.yaml"),
         ("work", "city/.beads/dolt/proxy.secret"),
+        ("work", "openclaw-config/.beads/dolt/branches/main"),
+        ("work", "worktrees/ma-yvq1x/.beads/dolt/branches/main"),
         ("work", "city/.beads/dolt/branches/main"),
         ("work", "city/.beads/issues.jsonl"),
         ("work", "city/.dolt/HEAD"),
@@ -301,6 +312,21 @@ class RehearsalExclusionTest(StubRehearsal):
             self.assertFalse((root / "to" / volume / rel).exists(), rel)
         for volume, rel in self.PROTECTED:
             self.assertTrue((root / "to" / volume / rel).is_file(), rel)
+
+    def test_rig_log_change_is_excluded_while_real_noms_change_fails(self):
+        root = self.tree()
+        rel = "openclaw-config/.beads/dolt/server.log"
+        self.assertTrue((root / "from" / "work" / rel).is_file())
+        proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ok copied the factory's volumes", proc.stdout)
+        self.assertNotIn("file changed as we read it", proc.stderr)
+        self.assertIn("--exclude=./" + rel, "\n".join(lines))
+        self.assertFalse((root / "to" / "work" / rel).exists())
+
+        proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
+        self.assertIn(f"tar: ./{self.NOMS}: file changed as we read it", proc.stderr)
 
     def test_real_noms_change_still_fails_the_copy(self):
         root = self.tree()

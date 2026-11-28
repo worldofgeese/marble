@@ -52,7 +52,7 @@ copy_volumes() {
          -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
          -c 'set -o pipefail;
              tar -C /from/home -cf - --exclude=./.beads/eventsData . | tar -C /to/home -xpf - || exit 1;
-             tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/supervisor.sock --exclude=./city/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
+             tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
       return 0
     fi
     printf 'copy attempt %s/3 failed\n' "$attempt" >&2
