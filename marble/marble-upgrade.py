@@ -19,8 +19,10 @@ script:
 
 It ends by telling Tao through the factory's mail: silent when the factory is
 upgraded or the upgrade was undone, loud when the undo failed. It records
-marble.upgrade on the pass (upgraded, undone or undo-failed). After an
-upgrade, only the new and the previous factory images stay on the host.
+marble.upgrade on the pass (upgraded, undone or undo-failed). The pass's
+factory.json names the one commit, tag and previous image this script may
+ship; a missing or disagreeing value stops it before install or undo. No
+image is deleted from the host.
 """
 import json
 import re
@@ -50,6 +52,21 @@ def git(*args):
 
 def factory(*args, timeout=60):
     return run("podman", "exec", "-w", CITY, "marble", *args, timeout=timeout)
+
+
+def factory_state(pass_id):
+    """Read the pass's factory.json from the factory; fail closed on any gap."""
+    path = f"{Path(CITY).parent}/passes/{pass_id}/factory.json"
+    try:
+        state = json.loads(factory("cat", path))
+    except (RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"cannot read {path}: {e}") from e
+    if not isinstance(state, dict):
+        raise RuntimeError(f"{path} is not a JSON object")
+    for key in ("tag", "previous", "commit"):
+        if not isinstance(state.get(key), str) or not state[key].strip():
+            raise RuntimeError(f"{path} has no {key}")
+    return state
 
 
 def log(message):
@@ -156,6 +173,11 @@ def main(pass_id):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", pass_id):
         log(f"unsafe pass id {pass_id!r}")
         return 2
+    try:
+        state = factory_state(pass_id)
+    except RuntimeError as e:
+        log(str(e))
+        return 1
     deadline = time.monotonic() + PASS_WAIT
     while not pass_closed(pass_id):
         if time.monotonic() > deadline:
@@ -163,13 +185,26 @@ def main(pass_id):
         time.sleep(20)
     ended = pass_closed(pass_id)
     # factory-upgrade fast-forwarded the checkout already; this catches up if it moved on.
-    run("git", "-C", str(REPO), "pull", "-q", "--ff-only", check=False)
+    try:
+        git("pull", "-q", "--ff-only")
+    except (RuntimeError, subprocess.SubprocessError) as e:
+        log(f"the fast-forward failed: {e}")
+        return 1
     line = f"^Marble-Change: {pass_id.replace('.', '[.]')}/upgrade$"
     commit = git("log", "-1", "--format=%H", f"--grep={line}", "HEAD", "--", "openclaw.quadlets")
     if not commit or commit not in git("rev-list", "-n", "20", "HEAD").split():
         log(f"no recent upgrade commit of pass {pass_id}: nothing to do")
         return 1
+    if commit != state["commit"]:
+        log(f"the upgrade commit {commit[:9]} is not pass {pass_id}'s {state['commit'][:9]}")
+        return 1
     new, previous = bundle_image(), running_image()
+    if new != state["tag"]:
+        log(f"the bundle names {new}, not pass {pass_id}'s {state['tag']}")
+        return 1
+    if previous != state["previous"]:
+        log(f"the factory runs on {previous}, not pass {pass_id}'s {state['previous']}")
+        return 1
     log(f"pass {pass_id} {'ended' if ended else 'is still open'}; {previous} -> {new} ({commit[:9]})")
     if new == previous:
         log("the factory already runs on the new image")
@@ -186,9 +221,6 @@ def main(pass_id):
         return undo(pass_id, commit, new, previous, f"its health check (`podman healthcheck run marble`) did not "
                     f"pass within {HEALTHY_WITHIN // 60} minutes of the restart", True)
     log(f"the factory runs on {new} and is healthy")
-    for image in run("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "localhost/marble").split():
-        if image not in (new, previous):
-            run("podman", "rmi", image, check=False)
     mail(pass_id, f"factory upgraded (pass {pass_id})",
          f"Pass {pass_id}: the factory runs on {new} ({FORGEJO}/commit/{commit}) and passed its health check. "
          f"{previous} stays on the host for a rollback.", loud=False)
