@@ -133,9 +133,15 @@ def native_call(verb, *args):
                            f"{(proc.stderr or proc.stdout).strip()[-300:]}") from e
     if not isinstance(result, dict) or result.get("ok") is not True:
         error = result.get("error") if isinstance(result, dict) else None
-        detail = error.get("message") if isinstance(error, dict) else None
+        detail = (error.get("message") if isinstance(error, dict) else None) or ""
+        stderr = (proc.stderr or proc.stdout or "").strip()
+        # The native binary emits a generic JSON error for a failed ensure and
+        # writes the concrete provenance mismatch to stderr. Keep it so an
+        # orphan's actual base can be recovered without mutating the worktree.
+        if "see stderr" in detail:
+            detail = f"{detail} {stderr}".strip()
         raise ReceiptError(f"gc worktree {verb} failed (exit {proc.returncode}): "
-                           f"{(detail or proc.stderr or proc.stdout).strip()[-300:]}")
+                           f"{(detail or stderr).strip()[-300:]}")
     return result
 
 

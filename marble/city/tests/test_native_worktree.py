@@ -27,6 +27,7 @@ spec = importlib.util.spec_from_file_location("native_worktree", STEPS / "native
 wt = importlib.util.module_from_spec(spec)
 sys.modules["native_worktree"] = wt
 spec.loader.exec_module(wt)
+REAL_NATIVE_CALL = wt.native_call
 
 prep_spec = importlib.util.spec_from_file_location("prepare", STEPS / "prepare.py")
 prepare = importlib.util.module_from_spec(prep_spec)
@@ -200,6 +201,16 @@ class NativeWorktreeTest(unittest.TestCase):
                           path=self.worktree)
         self.assertEqual(verbs, ["ensure", "verify"])
         self.assertTrue(self.worktree.exists())
+
+    def test_native_error_keeps_stderr_provenance_detail(self):
+        stderr = (f'gc worktree ensure: verifying worktree "{self.worktree}" provenance: '
+                  f'base SHA is "{"b" * 40}", want "{self.base}"')
+        result = subprocess.CompletedProcess([], 1, json.dumps({
+            "schema_version": "1", "ok": False,
+            "error": {"message": "command failed; see stderr for diagnostics"}}), stderr)
+        with mock.patch.object(wt.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(wt.ReceiptError, 'base SHA is "' + "b" * 40 + '"'):
+                REAL_NATIVE_CALL("ensure", "--json")
 
     def test_verify_does_not_pass_the_unsupported_attempt_id_flag(self):
         wt.ensure("m1.apply", repo=self.repo, root=self.worktree.parent, path=self.worktree)
