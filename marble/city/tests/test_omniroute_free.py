@@ -113,7 +113,7 @@ class AllowlistDerivation(unittest.TestCase):
 
     def test_new_allowlist_provider_without_a_connection_is_rejected(self):
         live = list(omniroute_free.read_providers())
-        path = temp_allowlist(live + [("groq", ["groq/llama-3.3-70b"])])
+        path = temp_allowlist(live + [("cerebras", ["cerebras/llama-3.3-70b"])])
         entries = omniroute_free.read_providers(path)
         path.unlink()
         self.assertEqual(len(entries), len(live) + 1)
@@ -129,9 +129,23 @@ class AllowlistDerivation(unittest.TestCase):
 
     def test_connection_outside_the_allowlist_is_rejected(self):
         defs = load_defs()
-        defs["connections"].append({"provider": "groq", "url": "https://example.invalid/v1"})
+        defs["connections"].append({"provider": "cerebras", "url": "https://example.invalid/v1"})
         with self.assertRaises(omniroute_free.Drift):
             omniroute_free.combo_models(omniroute_free.read_providers(), defs)
+
+    def test_the_groq_models_join_the_combo_after_nvidia(self):
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        groq = [ref for ref in models if ref.startswith("groq/")]
+        self.assertEqual(groq, ["groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"])
+        nvidia = [ref for ref in models if ref.startswith("nvidia/")]
+        self.assertTrue(nvidia)
+        self.assertLess(models.index(nvidia[-1]), models.index(groq[0]))
+
+    def test_a_provider_without_a_held_connection_leaves_the_combo(self):
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        kept = omniroute_free.served_models(models, [{"provider": "groq", "error": "502"}])
+        self.assertEqual(kept, [ref for ref in models if not ref.startswith("groq/")])
+        self.assertTrue(kept)
 
     def test_model_reference_must_carry_its_provider_prefix(self):
         defs = load_defs()
@@ -192,10 +206,10 @@ class Planner(unittest.TestCase):
                          self.models)
 
     def test_a_stray_live_connection_is_reported(self):
-        state = {"connections": [{"id": "x", "provider": "groq", "name": "Groq"}],
+        state = {"connections": [{"id": "x", "provider": "openrouter", "name": "OpenRouter"}],
                  "combo": None}
         plan = omniroute_free.plan_changes(self.defs, self.models, state)
-        self.assertEqual(plan["extra"], ["groq"])
+        self.assertEqual(plan["extra"], ["openrouter"])
 
     def test_the_plan_carries_no_credential(self):
         plan = omniroute_free.plan_changes(self.defs, self.models,
@@ -213,6 +227,68 @@ class Planner(unittest.TestCase):
         bodies = json.dumps([body for _method, _path, body in gateway.writes])
         self.assertIn(PLACEHOLDER, bodies)
         self.assertNotIn(PLACEHOLDER, output.getvalue())
+
+    def test_each_connection_reads_the_secret_its_definitions_name(self):
+        gateway = FakeGateway()
+        names = []
+
+        def secret(name):
+            names.append(name)
+            return PLACEHOLDER
+
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(plan, self.defs, gateway.call, secret=secret)
+        self.assertEqual(sorted(names), ["groq_api_key", "nvidia_api_key"])
+
+    def test_the_groq_connection_names_only_a_secret(self):
+        conn = next(conn for conn in self.defs["connections"] if conn["provider"] == "groq")
+        self.assertEqual(conn["secret"], "groq_api_key")
+        self.assertEqual(conn["url"], "https://api.groq.com/openai/v1")
+        self.assertNotIn("apiKey", json.dumps(conn))
+
+
+class RefusedConnection(unittest.TestCase):
+    """A connection the gateway refuses costs its models, never the whole combo."""
+
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+
+    @staticmethod
+    def refuses_groq(gateway):
+        def call(method, path, body=None, timeout=None):
+            if (method == "POST" and path == "/api/providers"
+                    and (body or {}).get("provider") == "groq"):
+                raise omniroute_free.Rejected("POST /api/providers answered 502")
+            return gateway.call(method, path, body, timeout)
+        return call
+
+    def test_a_refused_groq_connection_leaves_the_combo_without_groq(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        report = omniroute_free.apply_changes(
+            plan, self.defs, self.refuses_groq(gateway), secret=lambda name: PLACEHOLDER)
+        self.assertEqual([item["provider"] for item in report["failed"]], ["groq"])
+        self.assertFalse([ref for ref in report["models"] if ref.startswith("groq/")])
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]),
+                         report["models"])
+        self.assertNotIn(PLACEHOLDER, json.dumps(report))
+
+    def test_a_refused_groq_connection_rewrites_a_combo_that_had_it(self):
+        nvidia = [ref for ref in self.models if ref.startswith("nvidia/")]
+        state = {"connections": [{"id": "nvidia", "provider": "nvidia",
+                                  "name": "NVIDIA API catalog",
+                                  "url": "https://integrate.api.nvidia.com/v1"}],
+                 "combo": {"id": "marble-free", "name": "marble-free",
+                           "strategy": "priority",
+                           "models": [{"model": ref} for ref in self.models]}}
+        plan = omniroute_free.plan_changes(self.defs, self.models, state)
+        self.assertEqual(plan["combo"]["action"], "unchanged")
+        gateway = FakeGateway(state)
+        report = omniroute_free.apply_changes(
+            plan, self.defs, self.refuses_groq(gateway), secret=lambda name: PLACEHOLDER)
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]), nvidia)
+        self.assertEqual(report["models"], nvidia)
 
 
 class Definitions(unittest.TestCase):
@@ -259,6 +335,17 @@ class OpencodeAllowlist(unittest.TestCase):
         self.assertEqual(whitelists["nvidia"], ["nvidia/nemotron-3-ultra-550b-a55b",
                                                  "minimaxai/minimax-m3.1-flash"])
         self.assertEqual(whitelists["omniroute"], ["marble-free"])
+        self.assertEqual(whitelists["groq"], ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+
+    def test_groq_is_a_direct_provider_not_only_a_combo_upstream(self):
+        # The combo reaches Groq through the gateway; pick-model reaches the same
+        # two ids directly, so opencode.json must whitelist them (832c.10.4).
+        block = self.config()["provider"]["groq"]
+        self.assertEqual(block["whitelist"], ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+        self.assertEqual(sorted(block["models"]),
+                         ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+        self.assertEqual(block["options"]["apiKey"], "{file:/run/secrets/groq_api_key}")
+        self.assertNotIn("factory_omniroute_api_key", json.dumps(block))
 
     def test_a_model_added_to_the_allowlist_only_is_drift(self):
         entries = []
@@ -316,9 +403,10 @@ class FreeOnly(unittest.TestCase):
         self.assertTrue(all("no cost metadata" in note for note in notes))
 
     def test_a_paid_model_is_rejected(self):
+        models = omniroute_free.combo_models(self.entries, self.defs)
         violations, _notes = omniroute_free.check_free_only(
             self.entries, self.defs, self.catalog({"input": 0, "output": 0.6}))
-        self.assertEqual(len(violations), 2)
+        self.assertEqual(len(violations), len(models))
         self.assertTrue(all("non-zero cost" in violation for violation in violations))
 
     def test_a_priced_prompt_token_is_rejected(self):
@@ -334,10 +422,10 @@ class FreeOnly(unittest.TestCase):
         self.assertTrue(any("openrouter" in violation for violation in violations))
 
     def test_a_connection_outside_the_allowlist_is_rejected(self):
-        self.defs["connections"].append({"provider": "groq", "url": "https://x/v1"})
+        self.defs["connections"].append({"provider": "cerebras", "url": "https://x/v1"})
         violations, _notes = omniroute_free.check_free_only(
             self.entries, self.defs, self.catalog({"input": 0}))
-        self.assertTrue(any("groq" in violation for violation in violations))
+        self.assertTrue(any("cerebras" in violation for violation in violations))
 
 
 class GuardProof(unittest.TestCase):

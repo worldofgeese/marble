@@ -9,6 +9,25 @@
       "options": { "apiKey": "{file:/run/secrets/nvidia_api_key}" },
       "whitelist": ["nvidia/nemotron-3-ultra-550b-a55b", "minimaxai/minimax-m3.1-flash"]
     },
+    "groq": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Groq",
+      "options": {
+        "baseURL": "https://api.groq.com/openai/v1",
+        "apiKey": "{file:/run/secrets/groq_api_key}"
+      },
+      "whitelist": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+      "models": {
+        "openai/gpt-oss-120b": {
+          "name": "GPT-OSS 120B (Groq free tier)",
+          "cost": { "input": 0, "output": 0 }
+        },
+        "qwen/qwen3.8-27b": {
+          "name": "Qwen3.8 27B (Groq free tier)",
+          "cost": { "input": 0, "output": 0 }
+        }
+      }
+    },
     "omniroute": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "OmniRoute",
@@ -19,7 +38,7 @@
       "whitelist": ["marble-free"],
       "models": {
         "marble-free": {
-          "name": "Marble free combo (NVIDIA catalog, free)",
+          "name": "Marble free combo (NVIDIA catalog and Groq free tier, free)",
           "cost": { "input": 0, "output": 0 }
         }
       }

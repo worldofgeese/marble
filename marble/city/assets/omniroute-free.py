@@ -26,6 +26,13 @@ fails this helper until the provider is either connected or declared
 direct-only.  That is the drift guard, and it is why the test suite can assert
 the combo follows the allowlist without pinning a copy of it.
 
+Every connection, NVIDIA and Groq alike, is created from the Podman secret the
+definitions name: the applier reads the value from /run/secrets, hands it to the
+gateway once, and prints only the connection's public fields and test status.
+A connection the gateway refuses is reported under `failed` and left out of the
+combo, so the combo keeps serving the providers the gateway does hold instead
+of routing to a connection that is not there (bead home-manager-832c.10.4).
+
 The one exception is the entry that reaches the gateway itself, named by
 `gateway_provider` in the definitions: its ids are the gateway's own routes
 (`omniroute/marble-free`), not upstream models, so they cannot join the combo
@@ -44,8 +51,9 @@ the only reachable route (`allowedModels` empty, `allowedCombos` this combo),
 `OMNIROUTE_EMERGENCY_FALLBACK` stays false, and `--check-free-only` is the
 check that refuses a paid model.
 
-Exit codes: 0 planned/applied/verified/clean, 1 rejected (drift, cost, guard),
-2 usage, 3 no credential or gateway unreachable, 4 pending.
+Exit codes: 0 planned/applied/verified/clean, 1 rejected (drift, cost, guard, a
+connection the gateway refused), 2 usage, 3 no credential or gateway
+unreachable, 4 pending.
 """
 import ast
 import json
@@ -189,6 +197,16 @@ def combo_models(entries, defs):
     return models
 
 
+def served_models(models, failed):
+    """The combo models whose provider connection the gateway holds.
+
+    A connection the gateway refused is not in the combo: the combo routes to
+    the providers that answered, never to a route that does not exist.
+    """
+    missing = {item["provider"] for item in failed or []}
+    return [ref for ref in models if ref.partition("/")[0] not in missing]
+
+
 def opencode_whitelists(entries):
     """provider -> the ids OpenCode should list, derived from the allowlist.
 
@@ -305,29 +323,48 @@ def read_secret(name, root=SECRETS):
 
 
 def apply_changes(plan, defs, call, secret=read_secret):
-    """Create the missing connections and upsert the combo; return what changed."""
+    """Create the missing connections and upsert the combo; return what happened.
+
+    Returns `changes` (the writes that landed), `failed` (the connection the
+    gateway refused, with no secret in it) and `models` (the combo models that
+    are actually in place). A refused connection never aborts the run: the
+    combo is written over the providers the gateway holds.
+    """
     secrets = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
-    changes = []
+    changes, failed = [], []
     for want in plan["create"]:
         body = dict(want)
         name = secrets.get(want["provider"])
         if name:
             body["apiKey"] = secret(name)
-        call("POST", "/api/providers", body)
+        try:
+            call("POST", "/api/providers", body)
+        except Rejected as e:
+            failed.append({"provider": want["provider"], "error": str(e)[:200]})
+            continue
         changes.append({"action": "created", "provider": want["provider"]})
     for want in plan["update"]:
-        call("PATCH", f"/api/providers/{want['id']}",
-             {"name": want["name"], "url": want["url"]})
+        try:
+            call("PATCH", f"/api/providers/{want['id']}",
+                 {"name": want["name"], "url": want["url"]})
+        except Rejected as e:
+            failed.append({"provider": want["provider"], "error": str(e)[:200]})
+            continue
         changes.append({"action": "updated", "provider": want["provider"]})
     combo = plan["combo"]
-    body = {"models": combo["models"], "strategy": combo["strategy"]}
+    models = served_models(combo["models"], failed)
+    if not models:
+        changes.append({"action": "skipped", "combo": combo["name"],
+                        "reason": "no connection the gateway holds"})
+        return {"changes": changes, "failed": failed, "models": models}
+    body = {"models": models, "strategy": combo["strategy"]}
     if combo["action"] == "create":
         call("POST", "/api/combos", dict(body, name=combo["name"]))
         changes.append({"action": "created", "combo": combo["name"]})
-    elif combo["action"] == "update":
+    elif combo["action"] == "update" or models != list(combo["models"]):
         call("PUT", f"/api/combos/{combo['id']}", body)
         changes.append({"action": "updated", "combo": combo["name"]})
-    return changes
+    return {"changes": changes, "failed": failed, "models": models}
 
 
 def request(url, method="GET", body=None, headers=None, timeout=READ_TIMEOUT,
@@ -557,7 +594,10 @@ def main():
             print(json.dumps(result, sort_keys=True))
             return 0 if not violations else 1
         if apply:
-            result["changes"] = apply_changes(plan, defs, api.call)
+            report = apply_changes(plan, defs, api.call)
+            result["changes"] = report["changes"]
+            result["failed"] = report["failed"]
+            result["comboModels"] = report["models"]
             result["applied"] = True
             remaining = plan_changes(defs, models, read_state(api, defs))
             result["remaining"] = {"create": remaining["create"],
@@ -587,7 +627,12 @@ def main():
         print(json.dumps(result, sort_keys=True))
         if verify:
             return 0 if result.get("guard", {}).get("ok") and \
+                not result.get("failed") and \
                 all(item["ok"] for item in result["connectionsTested"].values()) else 1
+        if result.get("failed"):
+            print(f"omniroute-free: {len(result['failed'])} connection(s) failed; the combo "
+                  "holds only the connections the gateway has", file=sys.stderr)
+            return 1
         return 0
     except Unreachable as e:
         print(f"omniroute-free: {e}", file=sys.stderr)

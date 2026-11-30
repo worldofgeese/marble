@@ -13,6 +13,12 @@
       "name": "NVIDIA API catalog",
       "url": "https://integrate.api.nvidia.com/v1",
       "secret": "nvidia_api_key"
+    },
+    {
+      "provider": "groq",
+      "name": "Groq free tier",
+      "url": "https://api.groq.com/openai/v1",
+      "secret": "groq_api_key"
     }
   ],
   "direct_only": {

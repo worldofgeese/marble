@@ -12,9 +12,12 @@ Passes run only on free models, through OpenCode. The candidates, in order:
 3. The NVIDIA API catalog (key nvidia_api_key): the models in FALLBACKS, in
    order. Each one did a whole classify in a probe before it went on the list.
    The catalog's trial endpoints have rate limits and send no bill.
+4. The Groq free tier (key groq_api_key): gpt-oss-120b first, then Qwen3.8 27B.
+   Groq caps each model per day and each minute, so one cap never covers the
+   other id (bead home-manager-832c.10.4).
 
-The order is Zen, then the gateway, then NVIDIA direct (spec: "Free inference
-through OmniRoute"). A gateway with nothing free left answers with its own
+The order is Zen, then the gateway, then NVIDIA direct, then Groq direct
+(spec: "Free inference through OmniRoute"). A gateway with nothing free left answers with its own
 error shape; that is a short outage of the combo, not a long limit, so the pick
 falls through to the next provider and the next pass retries the gateway. When
 the gateway serves the pass, the pick asks it which upstream answered and
@@ -69,6 +72,14 @@ PROVIDERS = [
     ("omniroute", "the OmniRoute gateway", False, ["omniroute/marble-free"]),
     ("nvidia", "the NVIDIA API catalog", False,
      ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/minimaxai/minimax-m3.1-flash"]),
+    # Groq's free tier caps each model per day, and each of those models per
+    # minute, so one block never covers the other id: a shared limit is false.
+    # The 120B model is the strongest tool caller the tier offers; the 27B Qwen
+    # is the long-context writer that answers from the same account and its own
+    # daily bucket. Both also serve the gateway's marble-free combo through the
+    # groq connection in omniroute-free.json.
+    ("groq", "the Groq free tier", False,
+     ["groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"]),
 ]
 MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
