@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""The classify check: refuse a plan that breaks policy, and say why.
+
+The classify step is the only step a model writes, so the only place a bad plan can
+be stopped before the pass spends it. assets/checks/classify.py runs as the step's
+native `[steps.check]` (gascity formula spec v2, section 3.1): exit 1 is a "not
+yet" verdict that runs the step again, and the reasons go into
+`classify-feedback.md`, because a check's output does not reach the next iteration.
+
+Each test here is one refuse-rule from ticket home-manager-832c.6.2, the message
+the model reads, and the good plan that must still pass.
+"""
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import tomllib
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+CITY = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+
+spec = importlib.util.spec_from_file_location("classify_check", CITY / "assets" / "checks" / "classify.py")
+classify = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(classify)
+
+UNITS = {
+    "calendar.service": {"image": "localhost/calendar:latest", "files": ["calendar.env"]},
+    "radicale.service": {"image": "docker.io/tomsquest/radicale:latest", "files": []},
+    "db.service": {"image": "docker.io/library/postgres:16", "files": []},
+}
+FILES = ("AGENTS.md", "openclaw.quadlets", "calendar.env", "marble/Containerfile")
+ABSENT = object()
+
+GOOD = {
+    "class": "config", "title": "Float the calendar image",
+    "plan": "replace the exact tag in the Image= line with latest and add AutoUpdate=registry",
+    "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+    "check": "podman healthcheck run calendar",
+}
+
+
+def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None):
+    """Run the check over this plan; return (exit code, verdict, feedback, stdout)."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        pass_dir = root / "passes" / "p1"
+        pass_dir.mkdir(parents=True)
+        working = root / "openclaw-config"
+        (working / "marble").mkdir(parents=True)
+        for name in files:
+            (working / name).write_text("")
+        if units is not None:
+            (pass_dir / "units.json").write_text(json.dumps(units))
+        if plan is not ABSENT:
+            (pass_dir / "classify.json").write_text(
+                plan if isinstance(plan, str) else json.dumps(plan))
+        env = {"MARBLE_PASS_DIR": str(pass_dir)}
+        env.update(extra_env or {})
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env), \
+                patch.object(classify, "REPO", working if repo else root / "missing"), \
+                patch.object(classify, "CITY", root / "city"), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = classify.main()
+        verdict = None
+        if (pass_dir / "classify-check.json").exists():
+            verdict = json.loads((pass_dir / "classify-check.json").read_text())
+        feedback = None
+        if (pass_dir / "classify-feedback.md").exists():
+            feedback = (pass_dir / "classify-feedback.md").read_text()
+        return code, verdict, feedback, out.getvalue()
+
+
+def refused(problem):
+    """A plan with one bad change: the check must exit 1 and name this problem."""
+    code, verdict, feedback, _ = run_check({"changes": [problem]})
+    assert code == classify.EX_REFUSED, f"expected a refusal, got {code}"
+    assert verdict["ok"] is False
+    assert feedback is not None, "a refusal must leave the model a feedback file"
+    return verdict, feedback
+
+
+class GoodPlanTest(unittest.TestCase):
+    def test_a_good_plan_passes_and_leaves_no_feedback(self):
+        code, verdict, feedback, out = run_check({"changes": [GOOD]})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertTrue(verdict["ok"])
+        self.assertEqual(verdict["problems"], [])
+        self.assertIsNone(feedback)
+        self.assertIn("the plan passes", out)
+
+    def test_nothing_to_change_passes(self):
+        code, verdict, _, _ = run_check({"changes": []})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertTrue(verdict["ok"])
+
+    def test_a_move_to_a_float_passes(self):
+        plan = dict(GOOD, plan="replace radicale:3.1.8 with radicale:latest in the Image= line",
+                    units=["radicale.service"])
+        code, verdict, _, _ = run_check({"changes": [plan]})
+        self.assertEqual((code, verdict["ok"]), (classify.EX_OK, True))
+
+    def test_a_hold_with_its_comment_reason_lift_and_issue_passes(self):
+        hold = {"class": "hold", "title": "Hold the calendar image below 4",
+                "plan": "add a `# marble-hold: 4.0 drops the CalDAV sync` comment above the "
+                        "Image= line. reason: the 4.0 release notes drop CalDAV. lift: when "
+                        "upstream 4.1 restores it. issue: https://forgejo.example/issues/31",
+                "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+                "check": "podman logs --since 10m calendar | grep -c 'caldav'"}
+        code, verdict, _, _ = run_check({"changes": [hold]})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertTrue(verdict["ok"])
+
+    def test_only_the_factory_changes_the_factory_image(self):
+        factory = dict(GOOD, **{"class": "factory", "title": "Pin the factory's base image",
+                                "files": ["marble/Containerfile"]})
+        code, verdict, _, _ = run_check({"changes": [factory]})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertTrue(verdict["ok"])
+
+
+class NamesAndClassesTest(unittest.TestCase):
+    def test_an_unknown_unit_is_named_with_the_real_ones(self):
+        verdict, feedback = refused(dict(GOOD, units=["calender.service"]))
+        self.assertIn("`calender.service` is not in units.json", feedback)
+        self.assertIn("`calendar.service`", feedback)
+        self.assertIn("item 1", feedback)
+
+    def test_a_retired_class_is_refused_by_name(self):
+        _, feedback = refused(dict(GOOD, **{"class": "version-bump", "title": "Bump the image"}))
+        self.assertIn("`version-bump` is a retired class", feedback)
+        self.assertIn("floats, or the unit carries a hold", feedback)
+
+    def test_an_unknown_class_lists_the_enum(self):
+        _, feedback = refused(dict(GOOD, **{"class": "refactor"}))
+        self.assertIn("`refactor` is not a class", feedback)
+        for name in ("log-noise", "hold", "factory"):
+            self.assertIn(name, feedback)
+
+    def test_a_missing_file_is_refused_by_path(self):
+        _, feedback = refused(dict(GOOD, files=["systemd/user/calender.service"]))
+        self.assertIn("`systemd/user/calender.service` is not a file in openclaw-config", feedback)
+
+    def test_more_than_three_changes_are_refused(self):
+        code, _, feedback, _ = run_check({"changes": [GOOD, GOOD, GOOD, GOOD]})
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("at most", feedback)
+
+    def test_an_item_without_a_plan_is_refused(self):
+        _, feedback = refused({"class": "config", "title": "Something", "files": [],
+                               "units": [], "check": "true"})
+        self.assertIn("item 1 has no plan", feedback)
+
+
+class ImageRulesTest(unittest.TestCase):
+    def test_an_exact_tag_is_refused_with_the_two_ways_out(self):
+        _, feedback = refused(dict(GOOD, plan="set Image=radicale:3.1.8 for the sync",
+                                   units=["radicale.service"]))
+        self.assertIn("`radicale:3.1.8` sets an exact tag on `radicale.service`", feedback)
+        self.assertIn("float", feedback.lower())
+        self.assertIn("`# marble-hold:`", feedback)
+
+    def test_a_database_image_change_needs_the_migration_workflow(self):
+        _, feedback = refused(dict(GOOD, plan="move the database to postgres:17",
+                                   units=["db.service"]))
+        self.assertIn("`db.service` is a database", feedback)
+        self.assertIn("postgres:17", feedback)
+
+    def test_a_restart_that_removes_autoupdate_is_refused_outside_a_hold(self):
+        _, feedback = refused(dict(GOOD, **{"class": "restart"},
+                                   plan="remove AutoUpdate= from the calendar unit"))
+        self.assertIn("removes `AutoUpdate=` outside a hold", feedback)
+
+    def test_a_migration_is_refused_with_the_phase(self):
+        _, feedback = refused(dict(GOOD, **{"class": "migration"}))
+        self.assertIn("the marble-migration workflow (Phase 4)", feedback)
+
+    def test_a_deletion_is_refused_with_the_phase(self):
+        _, feedback = refused(dict(GOOD, **{"class": "deletion"}))
+        self.assertIn("the marble-migration workflow (Phase 4)", feedback)
+
+    def test_the_factory_image_is_refused_outside_the_factory_class(self):
+        _, feedback = refused(dict(GOOD, files=["marble/Containerfile"]))
+        self.assertIn("only class factory may change it", feedback)
+
+
+class CheckRuleTest(unittest.TestCase):
+    def test_a_check_that_only_tests_is_active_is_refused(self):
+        _, feedback = refused(dict(GOOD, check="systemctl --user is-active calendar.service"))
+        self.assertIn("tests only whether a unit is running", feedback)
+        self.assertIn("podman healthcheck run", feedback)
+
+
+class SecretRuleTest(unittest.TestCase):
+    def test_a_plaintext_secret_is_refused_and_never_echoed(self):
+        marker = "s3cr3t-must-not-print"
+        _, feedback = refused(dict(GOOD, plan=f"set Password={marker} in calendar.env"))
+        self.assertIn("carries a value in plaintext", feedback)
+        self.assertNotIn(marker, feedback)
+
+    def test_a_secret_in_a_url_is_refused(self):
+        _, feedback = refused(dict(GOOD, plan="push with https://tao:hunter2@example/push"))
+        self.assertIn("a URL carries a user and a password", feedback)
+        self.assertNotIn("hunter2", feedback)
+
+    def test_a_private_key_is_refused_without_its_body(self):
+        body = "MIIEpAIBAAKCAQEA-and-so-on"
+        _, feedback = refused(dict(GOOD, plan=f"write -----BEGIN RSA PRIVATE KEY-----\n{body}"))
+        self.assertIn("a private key is written out", feedback)
+        self.assertNotIn(body, feedback)
+
+    def test_a_reference_to_a_secret_file_passes(self):
+        code, verdict, _, _ = run_check(
+            {"changes": [dict(GOOD, plan="point the unit's EnvironmentFile= at "
+                                          "/run/secrets/calendar_token and restart it")]})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertTrue(verdict["ok"])
+
+
+class CannotRunTest(unittest.TestCase):
+    """78 and 75 spend no attempt: the step waits for an operator or the city."""
+
+    def test_a_missing_units_map_cannot_run(self):
+        code, verdict, feedback, _ = run_check({"changes": [GOOD]}, units=None)
+        self.assertEqual(code, classify.EX_CONFIG)
+        self.assertIsNone(verdict)
+        self.assertIsNone(feedback)
+
+    def test_an_empty_units_map_cannot_run(self):
+        code, _, _, _ = run_check({"changes": [GOOD]}, units={})
+        self.assertEqual(code, classify.EX_CONFIG)
+
+    def test_a_missing_repository_cannot_run(self):
+        code, _, _, _ = run_check({"changes": [GOOD]}, repo=False)
+        self.assertEqual(code, classify.EX_CONFIG)
+
+    def test_a_missing_plan_is_a_refusal_not_a_crash(self):
+        code, verdict, feedback, _ = run_check(ABSENT)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("classify.json is missing", feedback)
+
+    def test_a_plan_that_is_not_json_is_a_refusal(self):
+        code, _, feedback, _ = run_check("{not json")
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("classify.json is missing or not JSON", feedback)
+
+    def test_a_plan_that_is_not_an_object_is_a_refusal(self):
+        code, _, feedback, _ = run_check(["a change"])
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("not an object with a `changes` list", feedback)
+
+
+class PassDirectoryTest(unittest.TestCase):
+    """The check gets no step identity: it finds the pass through bd, like plan.py."""
+
+    def setUp(self):
+        self.env = patch.dict(os.environ, {}, clear=False)
+        self.env.start()
+        os.environ.pop("MARBLE_PASS_DIR", None)
+        self.addCleanup(self.env.stop)
+
+    def test_the_root_bead_names_the_pass_directory(self):
+        root = json.dumps({"id": "ma-step1", "metadata": {"gc.root_bead_id": "ma-root1"}})
+        with patch.object(classify, "PASSES", Path("/srv/marble/passes")), \
+                patch.object(classify.subprocess, "run",
+                             return_value=SimpleNamespace(returncode=0, stdout=root, stderr="")):
+            os.environ["GC_BEAD_ID"] = "ma-step1"
+            self.assertEqual(classify.resolve_pass_dir(), Path("/srv/marble/passes/ma-root1"))
+
+    def test_bd_not_on_the_path_cannot_run(self):
+        os.environ["GC_BEAD_ID"] = "ma-step1"
+        with patch.object(classify.subprocess, "run", side_effect=FileNotFoundError("bd")):
+            with self.assertRaises(classify.Missing):
+                classify.resolve_pass_dir()
+
+    def test_bd_failing_is_temporary(self):
+        os.environ["GC_BEAD_ID"] = "ma-step1"
+        with patch.object(classify.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=1, stdout="", stderr="no store")):
+            with self.assertRaises(classify.Unreachable):
+                classify.resolve_pass_dir()
+
+    def test_no_bead_no_pass_cannot_run(self):
+        with self.assertRaises(classify.Missing):
+            classify.resolve_pass_dir()
+
+
+class FormulaTest(unittest.TestCase):
+    """The refusal is the step's native check, not a Python veto on the plan step."""
+
+    @classmethod
+    def setUpClass(cls):
+        with (CITY / "formulas" / "maintenance-pass.toml").open("rb") as handle:
+            cls.steps = {step["id"]: step for step in tomllib.load(handle)["steps"]}
+
+    def test_the_classify_step_carries_the_check(self):
+        check = self.steps["classify"]["check"]
+        self.assertEqual(check["max_attempts"], 3)
+        self.assertEqual(check["check"], {"mode": "exec", "path": "assets/checks/classify.py",
+                                          "timeout": "60s"})
+
+    def test_the_plan_step_cannot_host_a_check(self):
+        # gascity formula spec v2, section 3.1: a check cannot combine with on_complete.
+        self.assertIn("on_complete", self.steps["plan"])
+        self.assertNotIn("check", self.steps["plan"])
+
+    def test_the_prompt_sends_the_model_to_the_feedback_file(self):
+        prompt = " ".join(self.steps["classify"]["description"].split())
+        self.assertIn("classify-feedback.md", prompt)
+        self.assertIn("tests behaviour, not whether a unit is running", prompt)
+        self.assertIn("A secret never appears in the plan", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

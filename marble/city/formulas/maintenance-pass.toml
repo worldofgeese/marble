@@ -77,6 +77,11 @@ its files are in `/srv/marble/passes/<pass>/`. Read:
   unit exactly as the map does, with its suffix (`.service` or `.timer`). An instance
   template (`name@.service`) is not in the map: it has no unit to act on.
 
+If `classify-feedback.md` is in the pass's files, the classify check refused your last plan:
+read it first and fix every item it names. The check reads `classify.json` against the rules
+below before the plan step runs, and Gas City gives this step three attempts before the pass
+fails.
+
 Focus for this pass: {{focus}}
 
 If `request.json` is in the pass's files, this pass is a request (a `marble` issue Tao opened
@@ -98,12 +103,12 @@ If the focus isn't empty, plan exactly that change and nothing else. Otherwise p
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
 for an open log-pattern issue, a restart of a failed unit, a hold where the release notes
 show a break, a config or docs fix, or a move from an exact image tag to a floating one.
-Plan no version bump of an image tag. Every image that is not a database floats: a registry
-image with `AutoUpdate=registry`, an image built here with `AutoUpdate=local` and the weekly
-rebuild. Plan no migration and no deletion: the backup-first and rehearsal guards they need
-aren't built yet, and the plan step drops them. Plan no change to the factory's
-image (`marble/Containerfile` and its tag): the post-update pass's factory steps build, rehearse
-and ship it, and the plan step drops such a change. Registry digests and floating tags need
+Plan no version bump of an image tag: `version-bump` is a retired class. Every image that is not
+a database floats: a registry image with `AutoUpdate=registry`, an image built here with
+`AutoUpdate=local` and the weekly rebuild. Plan no migration and no deletion: the backup-first
+and rehearsal guards they need aren't built yet, and the check refuses them. Plan no change to
+the factory's image (`marble/Containerfile` and its tag): the post-update pass's factory steps
+build, rehearse and ship it, and the check refuses such a change from any other class. Registry digests and floating tags need
 no change: the nightly `podman auto-update` applies them. Plan no change to a database image
 (PostgreSQL, Redis, TimescaleDB): it carries no `AutoUpdate=`, and a new major moves only
 through the migration workflow, which is not built yet. Before the nightly updates
@@ -112,9 +117,10 @@ deletion after 23:15 UTC.
 
 For each change, find the files in `/srv/marble/openclaw-config` that hold it (grep
 `AGENTS.md` and `openclaw.quadlets`), and write its check: one shell command that runs on
-loving-kypris and exits 0 only when the change works, such as
-`systemctl --user is-active foo.service` or
-`test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0`.
+loving-kypris and exits 0 only when the change works, and that tests behaviour, not whether a
+unit is running (the deploy step tests that). For example
+`test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0` or
+`podman healthcheck run foo`.
 Every unit you name must be in `units.json`, and every file you name must be in its
 `files` or `environment_files` list.
 The deploy step restarts the units that read the files the change edits (a unit's
@@ -146,14 +152,29 @@ Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 migration, deletion or factory; `issue` is the log-pattern issue, if any.
 A hold needs its reason, its lift condition and an issue URL in the plan, and the file that
 carries the `# marble-hold:` line.
+A secret never appears in the plan, the title or the check: name its file or its Podman secret,
+never its value.
 Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`). Then close this bead with
 `gc.outcome=pass`.
 """
 
+# Native refuse: the check validates classify.json against units.json, the class
+# enum and the refuse-rules, and writes classify-feedback.md for the next
+# attempt (assets/checks/classify.py). Exit 1 is a "not yet" verdict, so the
+# orchestrator runs this step again while max_attempts lasts; 75 and 78 spend
+# no attempt (Gas City formula spec v2, section 3.1).
+[steps.check]
+max_attempts = 3
+
+[steps.check.check]
+mode = "exec"
+path = "assets/checks/classify.py"
+timeout = "60s"
+
 [[steps]]
 id = "plan"
 title = "Plan: check the changes and hand them on, one at a time"
-description = "assets/steps/plan.py: drops a change that touches a claim or breaks a guard."
+description = "assets/steps/plan.py: drops a change that touches a claim or breaks a guard, and plans nothing when the classify check refused the plan."
 needs = ["classify"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "plan" }
 

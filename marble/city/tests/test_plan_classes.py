@@ -23,23 +23,29 @@ plan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plan)
 
 
-def run_plan(proposed):
+def run_plan(proposed, verdict=None):
     """Run plan.main() over these changes; return (kept, dropped, outputs)."""
     with tempfile.TemporaryDirectory() as directory:
         pass_dir = Path(directory)
         context = {"claims": {"files": [], "units": []}}
         (pass_dir / "context.json").write_text(json.dumps(context))
         (pass_dir / "classify.json").write_text(json.dumps({"changes": proposed}))
+        if verdict is not None:
+            (pass_dir / "classify-check.json").write_text(json.dumps(verdict))
         outputs = []
 
         def capture(outcome, summary, metadata=None, root_metadata=None):
             outputs.append((outcome, summary, metadata))
+            raise SystemExit(0)  # the real done() exits, so one call ends the step
 
         with patch.object(plan, "PASS_DIR", pass_dir), \
                 patch.object(plan, "verify_after_fanout"), \
                 patch.object(plan, "write_source"), \
                 patch.object(plan, "done", side_effect=capture):
-            plan.main()
+            try:
+                plan.main()
+            except SystemExit:
+                pass
         result = json.loads((pass_dir / "plan.json").read_text())
         return result["changes"], result["dropped"], outputs
 
@@ -75,6 +81,35 @@ class VersionBumpRetiredTest(unittest.TestCase):
         ])
         self.assertEqual(dropped, [])
         self.assertEqual([c["class"] for c in kept], ["config", "hold"])
+
+
+class ClassifyCheckVerdictTest(unittest.TestCase):
+    """The classify check's refusal stops the pass before it spends a change."""
+
+    def test_a_refused_plan_plans_nothing_and_reports_why(self):
+        problems = ["item 1: `calendar-sync.service` is not in units.json"]
+        kept, dropped, outputs = run_plan(
+            [{"class": "config", "title": "Restart the sync", "plan": "restart it",
+              "files": ["openclaw.quadlets"], "units": ["calendar-sync.service"],
+              "check": "podman logs calendar | grep -c sync"}],
+            verdict={"ok": False, "pass": "p1", "checked": "2026-11-30T00:00:00Z",
+                     "problems": problems})
+        self.assertEqual(kept, [])
+        self.assertEqual(dropped, problems)
+        outcome, summary, metadata = outputs[0]
+        self.assertEqual(outcome, "pass")
+        self.assertIn("the classify check refused the plan", summary)
+        self.assertIn(problems[0], summary)
+        self.assertEqual(metadata["marble.changes"], 0)
+
+    def test_a_passing_verdict_plans_the_changes(self):
+        kept, dropped, _ = run_plan(
+            [{"class": "config", "title": "Float the image", "plan": "float it",
+              "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+              "check": "podman logs calendar | grep -c up"}],
+            verdict={"ok": True, "pass": "p1", "problems": []})
+        self.assertEqual(dropped, [])
+        self.assertEqual(len(kept), 1)
 
 
 if __name__ == "__main__":

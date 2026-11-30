@@ -116,6 +116,24 @@ def main():
         done("fail", f"classify.json is missing or not JSON: {e}")
     claimed = set(context["claims"]["files"])
     claimed_units = set(context["claims"]["units"])
+    # The classify check runs before this step and leaves its verdict beside the plan
+    # (assets/checks/classify.py). When it refused, plan nothing and report why: the pass
+    # must not spend changes its own plan can no longer trust. The validation below stays
+    # the last line of defence for a plan that no check saw.
+    refused = []
+    try:
+        verdict = json.loads((PASS_DIR / "classify-check.json").read_text())
+        if verdict.get("ok") is False:
+            refused = [str(p) for p in verdict.get("problems") or []]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if refused:
+        (PASS_DIR / "plan.json").write_text(
+            json.dumps({"changes": [], "dropped": refused}, indent=1) + "\n")
+        done("pass", "\n".join(["0 changes go ahead: the classify check refused the plan."]
+                               + [f"Refused {p}" for p in refused]),
+             {"marble.changes": 0, "marble.dropped": len(refused),
+              "gc.output_json": json.dumps({"changes": []})})
     kept, dropped = [], []
     for n, change in enumerate(proposed if isinstance(proposed, list) else [], start=1):
         try:
