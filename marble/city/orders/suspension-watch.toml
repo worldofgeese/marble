@@ -1,0 +1,11 @@
+# Marble's suspension watch (bead home-manager-832c.11.1): every 10 minutes,
+# notice a production agent left suspended with no recorded hold. A suspend
+# writes no event and no time, and `gc resume` clears the city preference only,
+# so the runner and the maintainer stayed suspended and silent for two and a
+# half days. A script with no model.
+[order]
+description = "Notice a production agent suspended with no recorded hold"
+trigger = "cooldown"
+interval = "10m"
+exec = "assets/suspension-watch.py"
+timeout = "120s"
