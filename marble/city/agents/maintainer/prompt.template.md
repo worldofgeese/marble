@@ -42,7 +42,7 @@ claimed bead. Read it with `bd show <bead id>`: the description is the task, and
   (PostgreSQL, Redis, TimescaleDB) carry no `AutoUpdate=` and move only through the migration
   workflow, which is not built yet: plan none.
 - Never push, deploy or restart anything yourself unless the step says so: the pass's
-  scripts do that and undo a change whose check fails.
+  scripts do that, and they check that the change came up.
 - Write every text that a person reads with the `simple-english` skill, in Plain mode.
   Load the skill with the skill tool before you write the first such text. Each of these
   texts is for a person:

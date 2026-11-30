@@ -414,5 +414,26 @@ class TestMainIntegration(unittest.TestCase):
         self.assertEqual(root_metadata.get("marble.failing"), "no")
 
 
+class TestSettleNote(unittest.TestCase):
+    """The settle step's outcome is in the report's line for the change."""
+
+    def test_no_settle_step_says_nothing(self):
+        self.assertEqual(report.settle_note([]), "")
+
+    def test_a_passed_settle_step_says_healthy(self):
+        self.assertEqual(report.settle_note(["pass"]), " Settle: healthy.")
+
+    def test_a_failed_settle_step_says_the_units_did_not_come_up(self):
+        self.assertEqual(report.settle_note(["pass", "fail"]),
+                         " Settle: the units did not come up.")
+
+    def test_a_failed_settle_step_fails_the_pass(self):
+        steps = [{"metadata": {"marble.step": "settle", "marble.change": "c1",
+                              "gc.outcome": "fail"}}]
+        fails = report.failing({}, steps)
+        self.assertEqual(len(fails), 1)
+        self.assertIn("settle", fails[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

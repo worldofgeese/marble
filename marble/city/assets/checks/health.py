@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""The settle check of one change (spec: Forgejo issue #27, "Deploying a
+change"; ticket home-manager-832c.5.4).
+
+Gas City runs this after the settle step's iteration closes, inside the city,
+with no arguments and no step identity in its environment. The settle step's
+iteration wrote what to check to `state/settle-request.json` first: the change,
+its pass, the units the deploy restarted and how each may be acted on, and the
+change's own check command. Like the step scripts, it reaches systemd and podman
+on the host through `ssh host` (assets/steps/_common.py's host()), because the
+city has neither. The script:
+
+1. asks systemd about every restarted unit: a service must be active, a oneshot
+   must have run to its end with a successful result (a quadlet .build unit is
+   inactive once it succeeded), and a timer must be active on its schedule;
+2. runs `podman healthcheck run` on the container a unit runs, when that
+   container defines a HealthCmd;
+3. runs the change's own check command when the plan gave one.
+
+Exit 0: every unit is healthy. Exit 1: not yet — this is a verdict, so Gas City
+runs another attempt while the step's budget lasts, and the reasons are written
+to `<pass dir>/<change>-check-feedback.md` for the next attempt to read. Exit
+75: the host, systemd or podman did not answer, so there is no verdict and no
+attempt is spent. Exit 78: a tool or the request file is missing, so no attempt
+is spent and the step waits for an operator.
+"""
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+EX_OK, EX_NOT_YET, EX_TEMPFAIL, EX_CONFIG = 0, 1, 75, 78
+# A check script may not outlive its own timeout: Gas City stops it there and
+# re-runs it without a verdict. Bound the change's own command below that, so a
+# slow check is a verdict (not yet) and not an unread timeout.
+CHECK_TIMEOUT = 45
+TOOL_TIMEOUT = 30
+CITY = Path(__file__).resolve().parents[2]
+STATE = CITY.parent / "state"
+REQUEST = STATE / "settle-request.json"
+# The ssh alias the step scripts use to reach the host (assets/steps/_common.py).
+HOST = "host"
+TOOLS = ("systemctl", "podman")
+PROBE = 'for t in systemctl podman; do command -v "$t" || echo "missing $t"; done'
+
+
+class Unreachable(Exception):
+    """The host, systemd or podman did not answer: no verdict, no attempt spent."""
+
+
+class Missing(Exception):
+    """A tool or the request file is not there: no attempt spent."""
+
+
+def clip(text, limit, tail=False):
+    """text on one line, cut at a word boundary to at most limit characters."""
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    if tail:
+        return "... " + text[len(text) - limit:].partition(" ")[2]
+    return text[:limit].rpartition(" ")[0] + " ..."
+
+
+def run(cmd, timeout=TOOL_TIMEOUT):
+    """Run one command. Tests replace this with a stub."""
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def output(proc):
+    return clip((proc.stdout or "") + (proc.stderr or ""), 300, tail=True)
+
+
+def host(script, timeout=TOOL_TIMEOUT, runner=None):
+    """Run one command on the host, as the step scripts do.
+
+    ssh exits 255 when it cannot reach the host (a reboot, a network fault: no
+    verdict), and 127 when the host has no such command (a tool is missing).
+    """
+    runner = runner or run
+    try:
+        proc = runner(["ssh", HOST, script], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Unreachable(f"the host did not answer in {timeout}s: {clip(script, 120)}")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Missing(f"ssh could not run: {clip(e, 200)}")
+    if proc.returncode == 255:
+        raise Unreachable(f"ssh could not reach the host: {output(proc)}")
+    if proc.returncode == 127:
+        raise Missing(f"the host has no {script.split()[0]}: {output(proc)}")
+    return proc
+
+
+def properties(unit, runner=None):
+    """The systemd properties this check reads, as a dict."""
+    names = "LoadState,ActiveState,SubState,Result,Type,ExecMainExitTimestampMonotonic"
+    proc = host(f"systemctl --user show --property={names} -- {shlex.quote(unit)}", runner=runner)
+    props = dict(line.split("=", 1) for line in (proc.stdout or "").splitlines() if "=" in line)
+    if not props:
+        raise Unreachable(f"systemctl --user show {unit}: {output(proc) or 'no answer'}")
+    return props
+
+
+def unit_verdict(unit, kind, runner=None):
+    """(healthy, detail) for one restarted unit."""
+    props = properties(unit, runner=runner)
+    active = props.get("ActiveState", "")
+    sub = props.get("SubState", "")
+    result = props.get("Result", "")
+    ran = props.get("ExecMainExitTimestampMonotonic", "0") not in ("", "0")
+    if props.get("LoadState") == "not-found":
+        return False, "not found: there is no such user unit"
+    if kind == "timer" or unit.endswith(".timer"):
+        if active == "active":
+            return True, f"the timer is active ({sub or 'waiting'})"
+        return False, f"the timer is {active or 'unknown'} ({sub or 'no state'})"
+    if kind == "oneshot" or props.get("Type") == "oneshot":
+        if result != "success":
+            return False, f"its last run failed (Result={result or 'unknown'})"
+        if not ran:
+            return False, f"it has not run to its end ({active or 'unknown'} {sub})"
+        return True, "its last run succeeded"
+    if active == "active":
+        return True, f"active ({sub or 'running'})"
+    return False, f"{active or 'unknown'} ({sub or 'no state'}), result {result or 'unknown'}"
+
+
+def container_of(unit, runner=None):
+    """The container a Quadlet unit runs, or None when the unit runs no container."""
+    if not unit.endswith(".service"):
+        return None
+    stem = unit[: -len(".service")]
+    for name in (f"systemd-{stem}", stem):
+        proc = host(f"podman container exists {shlex.quote(name)}", runner=runner)
+        if proc.returncode == 0:
+            return name
+        if proc.returncode != 1:  # 1 is "no such container"
+            raise Unreachable(f"podman container exists {name}: {output(proc)}")
+    return None
+
+
+def container_verdict(name, runner=None):
+    """(healthy, detail) for a container's HealthCmd, or None when it has none."""
+    proc = host(f"podman inspect --format '{{{{.Config.Healthcheck}}}}' {shlex.quote(name)}",
+                runner=runner)
+    if proc.returncode != 0:
+        raise Unreachable(f"podman inspect {name}: {output(proc)}")
+    spec = (proc.stdout or "").strip()
+    if not spec or spec in ("<nil>", "<no value>", "map[]"):
+        return None
+    proc = host(f"podman healthcheck run {shlex.quote(name)}", runner=runner)
+    out = output(proc)
+    if proc.returncode == 0:
+        return True, "the container's health check passed"
+    if proc.returncode in (125, 126, 127):
+        raise Unreachable(f"podman healthcheck run {name} (exit {proc.returncode}): {out}")
+    return False, f"the container's health check failed: {out or 'unhealthy'}"
+
+
+def command_verdict(command, runner=None):
+    """(healthy, detail) for the change's own check, or None when it has none."""
+    if not command.strip():
+        return None
+    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
+    proc = host(script, timeout=CHECK_TIMEOUT, runner=runner)
+    if proc.returncode == 0:
+        return True, f"`{clip(command, 160)}` passed"
+    if proc.returncode == 124:
+        return False, f"`{clip(command, 160)}` did not finish in {CHECK_TIMEOUT}s"
+    return False, f"`{clip(command, 160)}` exited {proc.returncode}: {output(proc) or 'no output'}"
+
+
+def feedback_path(request):
+    """Where this verdict is written for the next attempt to read."""
+    pass_dir = Path(request.get("pass_dir") or f"/srv/marble/passes/{request.get('pass', 'manual')}")
+    return pass_dir / f"{request.get('change', 'change')}-check-feedback.md"
+
+
+def feedback(request, rows, verdicts):
+    """The markdown the next attempt reads: what is not up yet, and why."""
+    lines = [f"# Settle check for {request.get('change')}: not healthy yet", "",
+             f"Pass {request.get('pass')}, change {request.get('change')}, "
+             f"checked {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}.", "",
+             "The settle step runs this check again while its attempts last, so a unit that is",
+             "still starting needs no action. Something that stays listed here is broken.", ""]
+    if rows:
+        lines += ["## Units", "", "| Unit | State |", "|---|---|"]
+        lines += [f"| {unit} | {detail} |" for unit, detail in rows]
+        lines.append("")
+    if verdicts:
+        lines += ["## The change's own check", ""]
+        lines += [f"- {detail}" for detail in verdicts]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main():
+    try:
+        if not shutil.which("ssh"):
+            raise Missing("ssh is not on the PATH the check runs with")
+        probe = host(PROBE)
+        for name in TOOLS:
+            if f"missing {name}" in (probe.stdout or ""):
+                raise Missing(f"the host has no {name}")
+        request = json.loads(REQUEST.read_text())
+    except Missing as e:
+        print(str(e), file=sys.stderr)
+        return EX_CONFIG
+    except Unreachable as e:
+        print(f"the check could not reach the host: {clip(e, 300)}", file=sys.stderr)
+        return EX_TEMPFAIL
+    except (OSError, ValueError) as e:
+        print(f"the settle request {REQUEST} is missing or unreadable: {clip(e, 200)}", file=sys.stderr)
+        return EX_CONFIG
+
+    if request.get("deploy") != "applied":
+        print(f"nothing to settle: the deploy applied nothing ({request.get('deploy') or 'missing'})")
+        return EX_OK
+
+    units = request.get("units") or []
+    kinds = request.get("kinds") or {}
+    rows, verdicts = [], []
+    try:
+        for unit in units:
+            ok, detail = unit_verdict(unit, kinds.get(unit, "service"))
+            if not ok:
+                rows.append((unit, detail))
+                continue
+            container = container_of(unit)
+            verdict = container_verdict(container) if container else None
+            if verdict and not verdict[0]:
+                rows.append((f"{unit} ({container})", verdict[1]))
+        verdict = command_verdict(request.get("check") or "")
+        if verdict and not verdict[0]:
+            verdicts.append(verdict[1])
+    except Unreachable as e:
+        print(f"the check could not reach the host: {clip(e, 300)}", file=sys.stderr)
+        return EX_TEMPFAIL
+    except Missing as e:
+        print(str(e), file=sys.stderr)
+        return EX_CONFIG
+
+    if rows or verdicts:
+        path = feedback_path(request)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(feedback(request, rows, verdicts))
+            note = f"; wrote {path}"
+        except OSError as e:
+            note = f"; could not write {path}: {clip(e, 200)}"
+        for unit, detail in rows:
+            print(f"{unit}: {detail}")
+        for detail in verdicts:
+            print(detail)
+        print(f"{request.get('change')} is not healthy yet{note}")
+        return EX_NOT_YET
+
+    print(f"{request.get('change')} is healthy: {len(units)} units up"
+          + ("" if not request.get("check") else ", its check passed"))
+    return EX_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

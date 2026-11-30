@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Deploy one change, check it and undo it when its check fails (spec: Forgejo
-issue #27, "Change classes and guards" and "Deploying a change"; built in
-issue #33). The step after a change's apply step in marble-change.
+"""Deploy one change (spec: Forgejo issue #27, "Change classes and guards" and
+"Deploying a change"; built in issue #33). The step after a change's apply step
+in marble-change; its settle step checks what it deployed.
 
 The apply step commits the change in the factory's clone without pushing, so
 the change is the clone's commits that origin/main lacks. This step:
@@ -21,14 +21,16 @@ the change is the clone's commits that origin/main lacks. This step:
    from the pushed worktree when marble/city changed (the shared clone can lag
    main), then proves with `city-apply.sh --check` that the live city holds that
    commit's files; drift fails the deploy;
-3. runs the change's check on the host, and the change's units must be active,
-   or, for a oneshot unit such as a quadlet .build unit, have succeeded;
-4. undoes a change whose check fails: reverts its commits, pushes and deploys
-   again. An undo that fails, and a fast-forward that fails, are loud Notices.
+3. records the units it acted on, and how each may be acted on, in the step's
+   metadata (marble.units, marble.kinds): the settle step that follows hands
+   them to assets/checks/health.py, which decides over several attempts whether
+   they came up. Nothing is checked here, so a unit that needs longer than a
+   restart to be ready is not a failure.
 
-The result is in the step's metadata (marble.result: applied, undone,
-undo-failed, skipped or failed), which the report step reads. An undone change
-is a step that did its job; only a failed undo or deploy fails the step.
+The result is in the step's metadata (marble.result: applied, skipped or
+failed), which the report step reads. A fast-forward that fails is a loud
+Notice. Undoing a change that fails its check is the undo step's job (ticket
+home-manager-832c.5.5), not this step's.
 """
 import json
 import os
@@ -45,19 +47,6 @@ import native_worktree as wt  # noqa: E402
 CLONE = "/srv/marble/openclaw-config"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
-CHECK_TIMEOUT = 120
-# Each of a change's units must be up after its check. A oneshot unit (a quadlet
-# .build or .image unit, or any Type=oneshot) is inactive once it succeeds, so it
-# passes when it ran to its end and its result is success; any other unit must be
-# active (issue #36: request #209 was undone because its build unit was inactive).
-UNITS_UP = r'''for u in "$@"; do
-  if [ "$(systemctl --user show -P Type -- "$u")" = oneshot ]; then
-    [ "$(systemctl --user show -P Result -- "$u")" = success ] &&
-      [ "$(systemctl --user show -P ExecMainExitTimestampMonotonic -- "$u")" != 0 ]
-  else
-    systemctl --user is-active --quiet -- "$u"
-  fi || { echo "$u is $(systemctl --user show -P ActiveState -- "$u"), result $(systemctl --user show -P Result -- "$u")"; exit 1; }
-done'''
 
 
 def worktree_identity():
@@ -463,14 +452,6 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     return "\n".join(script)
 
 
-def check_script(command, units):
-    """The host command: the change's own check, then its units must be up."""
-    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
-    if units:
-        script += f" && bash -c {shlex.quote(UNITS_UP)} units " + " ".join(map(shlex.quote, units))
-    return script
-
-
 def city_apply(source, sha):
     """Apply marble/city from the pushed source, then prove nothing drifted.
 
@@ -514,11 +495,6 @@ def deploy(paths, units, sha=None):
     if any(p.startswith("marble/city/") for p in paths):
         return city_apply(WORKTREE, sha or git("rev-parse", "HEAD"))
     return None
-
-
-def check(command, units):
-    proc = host(check_script(command, units), timeout=CHECK_TIMEOUT + 30)
-    return proc.returncode == 0, clip((proc.stdout + proc.stderr).decode(errors="replace"), 300, tail=True)
 
 
 def result(outcome, res, change, summary, **extra):
@@ -598,31 +574,17 @@ def main():
     head = git("rev-parse", "HEAD")
     link = f"{FORGEJO_WEB}/{REPO}/commit/{head}"
     err = deploy(paths, units, sha=head)
-    ok, out = (False, err) if err else check(change["check"], units)
-    if ok:
-        result("pass", "applied", change, f"{change['class']}: {change['title']}. Commit {link}. Check passed.",
-               commit=head, check="passed")
-
-    # Undo: revert this change's commits, push and deploy again.
-    # The Report names the check that failed (spec: "Messages"), or the deploy error.
-    why = err or f"`{clip(change['check'], 200)}`" + (f": {clip(out, 200, tail=True)}" if out else "")
-    try:
-        for sha in reversed(commits):
-            git("revert", "--no-edit", sha)
-        git("push", "-q", "origin", "HEAD:main")
-        revert = git("rev-parse", "HEAD")
-        undo_err = deploy(paths, units, sha=revert)
-        if undo_err:
-            raise RuntimeError(undo_err)
-    except (RuntimeError, subprocess.SubprocessError) as e:
-        notice("an undo failed",
-               f"Pass {PASS}: {change['title']} ({link}) failed its check ({clip(why, 200)}), and undoing it "
-               f"failed too: {clip(e, 300, tail=True)}")
-        result("fail", "undo-failed", change, f"{change['title']}: the check failed ({why}) and the undo "
-               f"failed: {e}", commit=head, check="failed")
-    result("pass", "undone", change, f"{change['class']}: {change['title']}. Commit {link} failed its check "
-           f"({why}), so Marble undid it with {FORGEJO_WEB}/{REPO}/commit/{revert}.",
-           commit=head, revert=revert, check="failed")
+    if err:
+        result("fail", "failed", change, f"{change['title']}: {err}", commit=head)
+    # The settle step checks these units over several attempts; deploy only says
+    # which ones it acted on, and how each may be acted on.
+    restart = restart_units(paths, units)
+    kinds = unit_kinds(restart, quadlet_dir=Path(WORKTREE),
+                       unit_dir=Path(WORKTREE) / "systemd" / "user")
+    settled = (f"Settle checks {len(restart)} units." if restart else
+               "Settle checks no units.")
+    result("pass", "applied", change, f"{change['class']}: {change['title']}. Commit {link}. {settled}",
+           commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True))
 
 
 if __name__ == "__main__":

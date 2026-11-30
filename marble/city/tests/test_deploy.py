@@ -2,11 +2,12 @@
 """Characterization tests for the deploy step's pure parts.
 
 These pin what deploy.py did at 3e8d241, captured before it was split into
-`host_units`, `restart_units`, `host_script`, `check_script` and
-`guard_violations`. `fixtures/deploy-behaviour.json` is that capture: the host
-script and check command for six change sets, and the message every guard
-produces. Later tickets (home-manager-832c.5.2 and .5.3) change this behaviour
-on purpose; update the fixture in the same commit as the new rule.
+`host_units`, `restart_units`, `host_script` and `guard_violations`.
+`fixtures/deploy-behaviour.json` is that capture: the host script for six change
+sets, and the message every guard produces. Later tickets
+(home-manager-832c.5.2, .5.3 and .5.4) change this behaviour on purpose; update
+the fixture in the same commit as the new rule. The check moved out of deploy.py
+into assets/checks/health.py in .5.4, so the fixture no longer captures it.
 
 Nothing touches a host: `deploy.host` is replaced and git output is supplied.
 """
@@ -36,7 +37,6 @@ spec.loader.exec_module(deploy)
 deploy.WORKTREE = str(CITY.parents[1])
 
 FIXTURE = json.loads((Path(__file__).with_name("fixtures") / "deploy-behaviour.json").read_text())
-CHECK = "test -f /tmp/x && systemctl --user is-active --quiet radicale"
 
 CASES = {
     "quadlet-change": {
@@ -108,17 +108,6 @@ class HostScriptTest(unittest.TestCase):
                 self.assertEqual([script for script, _ in stub.calls],
                                  FIXTURE["cases"][name]["calls"])
                 self.assertEqual([timeout for _, timeout in stub.calls], [300])
-
-    def test_check_command_matches_the_captured_fixture(self):
-        for name, case in CASES.items():
-            with self.subTest(case=name):
-                stub = HostStub()
-                with mock.patch.object(deploy, "host", stub):
-                    deploy.check(CHECK, case["units"])
-                self.assertEqual([script for script, _ in stub.calls],
-                                 FIXTURE["check"][name])
-                self.assertEqual([timeout for _, timeout in stub.calls],
-                                 [deploy.CHECK_TIMEOUT + 30])
 
     def test_quadlet_change_installs_prunes_reloads_then_restarts(self):
         script = deploy.host_script(CASES["quadlet-change"]["paths"],
@@ -280,13 +269,6 @@ class DeployExitPathTest(unittest.TestCase):
     def test_success_returns_none(self):
         error, _ = self.deploy_with(0)
         self.assertIsNone(error)
-
-    def test_check_fails_on_a_nonzero_exit_and_keeps_the_tail(self):
-        stub = HostStub(1, stdout=b"radicale.service is failed, result exit-code")
-        with mock.patch.object(deploy, "host", stub):
-            ok, out = deploy.check(CHECK, ["radicale.service"])
-        self.assertFalse(ok)
-        self.assertIn("radicale.service is failed", out)
 
 
 class GuardMessageTest(unittest.TestCase):

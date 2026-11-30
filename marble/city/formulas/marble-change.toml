@@ -2,14 +2,15 @@
 # guards" and "Deploying a change"; built in issue #33). The plan step of
 # maintenance-pass fans out into this expansion for each change, one at a time.
 # The clone starts clean, the maintainer commits the change, and the deploy step
-# pushes, deploys and checks it, and undoes it when its check fails.
+# pushes and deploys it. The settle step then checks, over several attempts, that
+# the units the deploy restarted came up.
 #
 # An expansion takes single-brace placeholders: {target} is the fan-out item's
 # step id and {change_id} etc. are the vars. Double braces would leave a stray
 # pair of braces around the value.
 formula = "marble-change"
 type = "expansion"
-description = "One change: apply, deploy, check, and undo when the check fails"
+description = "One change: apply, deploy, and settle its units"
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -60,7 +61,7 @@ its check on loving-kypris: `{check}`
    words. Keep the
    `Marble-Change` line exactly as it is: the next step
    deploys only commits that carry it. Don't push, deploy or restart anything: the next
-   step does that, runs the check, and undoes the change when the check fails.
+   step deploys, and the settle step after it checks that the units came up.
 
 If the change can't be made safely, make no commit and close this bead with
 `gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.
@@ -68,7 +69,27 @@ If the change can't be made safely, make no commit and close this bead with
 
 [[template]]
 id = "{target}.deploy"
-title = "Deploy and check {change_id}: {title}"
-description = "assets/steps/deploy.py: push, deploy, check; undo when the check fails."
+title = "Deploy {change_id}: {title}"
+description = "assets/steps/deploy.py: push and deploy; the settle step checks it."
 needs = ["{target}.apply"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+# The settle step is the only check of a change. Deploy records the units it
+# restarted in its metadata; this step's iteration hands them to one shared
+# script, and Gas City runs that script after each iteration until it passes,
+# so a unit that needs longer than a restart to be ready gets another attempt
+# instead of failing the change (ticket home-manager-832c.5.4).
+[[template]]
+id = "{target}.settle"
+title = "Settle {change_id}: the units the deploy restarted come up"
+description = "assets/steps/settle.py, then assets/checks/health.py: the restarted units and the change's check."
+needs = ["{target}.deploy"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "settle", "marble.change" = "{change_id}" }
+
+[template.check]
+max_attempts = 10
+
+[template.check.check]
+mode = "exec"
+path = "assets/checks/health.py"
+timeout = "60s"

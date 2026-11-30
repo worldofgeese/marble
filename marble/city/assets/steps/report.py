@@ -7,7 +7,7 @@ upgrade (factory-upgrade) included; a pass that
 changed nothing sends nothing. A request (marble.request on the root, issue
 #35) always sends one: first this step comments the answer and the changes on
 the request's issue and closes it only after successful completion. It lists one line per change (class, what
-changed, commit link, check result), each undo with the check that failed,
+changed, commit link, settle result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, and every limit the factory widened, and it links
 the pass's run page. Reports are silent.
@@ -75,6 +75,15 @@ def failing(root_meta, steps):
         reason = clip(s.get("close_reason") or "", 160)
         out.append(f"{name}: {reason}" if reason else name)
     return out
+
+
+def settle_note(outcomes):
+    """The settle step's outcome, for a change's line: it is the only check."""
+    if not outcomes:
+        return ""
+    if "fail" in outcomes:
+        return " Settle: the units did not come up."
+    return " Settle: healthy."
 
 
 def previous_failed():
@@ -165,12 +174,18 @@ def main():
     deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") in ("deploy", "factory-upgrade")),
                      key=lambda s: (s.get("metadata") or {}).get("marble.change", ""))
     lines, changed = [], False
+    settles = {}
+    for s in steps:
+        m = s.get("metadata") or {}
+        if m.get("marble.step") == "settle":
+            settles.setdefault(m.get("marble.change"), []).append(m.get("gc.outcome"))
     for s in deploys:
         m = s.get("metadata") or {}
         res = m.get("marble.result")
         if res in ("applied", "undone", "undo-failed"):
             changed = True
-            lines.append(f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}")
+            note = settle_note(settles.get(m.get("marble.change"))) if res == "applied" else ""
+            lines.append(f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}{note}")
         elif res == "queued":
             changed = True
             lines.append(f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation.")

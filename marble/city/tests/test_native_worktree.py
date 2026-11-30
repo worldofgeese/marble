@@ -390,7 +390,9 @@ class DeployReceiptGuardTest(unittest.TestCase):
                  mock.patch.object(deploy, "live_claims", return_value=(set(), set())), \
                  mock.patch.object(deploy, "done", side_effect=lambda outcome, summary, metadata=None, root_metadata=None: (_ for _ in ()).throw(Done(outcome, metadata or {}))), \
                  mock.patch.object(deploy.subprocess, "run", side_effect=lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr="")), \
-                 mock.patch.object(deploy, "notice"), mock.patch.object(deploy, "check", return_value=(True, "")):
+                 mock.patch.object(deploy, "notice"), \
+                 mock.patch.object(deploy, "restart_units", return_value=["a.service"]), \
+                 mock.patch.object(deploy, "unit_kinds", return_value={"a.service": "service"}):
                 with self.assertRaises(Done):
                     deploy.main()
         finally:

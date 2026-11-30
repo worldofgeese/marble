@@ -43,26 +43,6 @@
       "error": null
     }
   },
-  "check": {
-    "bind-mount-config-change": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units radicale.service"
-    ],
-    "city-only-change": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units marble.service"
-    ],
-    "docs-only-change": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null"
-    ],
-    "quadlet-change": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units radicale.service calino.service"
-    ],
-    "quadlet-change-no-units": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null"
-    ],
-    "systemd-user-change": [
-      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units openclaw-foo.service"
-    ]
-  },
   "guards": {
     "always-allowed": [],
     "clean": [],
