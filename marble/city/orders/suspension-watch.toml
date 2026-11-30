@@ -2,7 +2,8 @@
 # notice a production agent left suspended with no recorded hold. A suspend
 # writes no event and no time, and `gc resume` clears the city preference only,
 # so the runner and the maintainer stayed suspended and silent for two and a
-# half days. A script with no model.
+# half days. A script with no model. Its own calls are short (15 s lists,
+# 15 s hold query, 25 s mail), so two agents stay well inside the timeout.
 [order]
 description = "Notice a production agent suspended with no recorded hold"
 trigger = "cooldown"

@@ -14,11 +14,14 @@ like an idle one.
 The suspension-watch order runs this every 10 minutes, with no model. A hold
 that is meant to last is recorded as an open bead with marble.hold=<agent>,
 whose notes say why and until when; while that bead is open the watch stays
-quiet. A suspension with no such bead is mailed to `human` once at GRACE and
-then at most once a day, so a Telegram message arrives before the next pass
-silently does nothing.
+quiet. A suspension with no such bead is mailed to `human` once: `gc mail
+--dedup` suppresses the send while that message is still live in the mailbox,
+and the telegram relay marks it read but never archives it, so an episode
+mails once and alerts again only if Tao archives the message, or if the flag
+is cleared and set again (which starts a new episode).
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -34,43 +37,88 @@ AGENTS = ("runner", "maintainer")
 GRACE = timedelta(minutes=15)  # long enough for a suspend, a repair and a resume
 SUSPENDED = re.compile(r"^[ \t]*suspended[ \t]*=[ \t]*true", re.MULTILINE)
 
+# Every timeout here is well inside the order's 120 s: one list (15 s) plus,
+# per agent, its hold query (15 s) and its mail (25 s), is at most 95 s.
+LIST_TIMEOUT = 15
+MAIL_TIMEOUT = 25
+
+# /srv/marble is the openclaw_marble_work named volume and /home/marble is
+# openclaw_marble_home, so this file survives a container recreated from a new
+# image. It sits outside the city tree (marble/city-apply.sh rewrites that,
+# and .gc/ is gc's), and outside the tracked files (the apply manifest drops
+# anything it copies but no longer tracks). Keeping our own first sighting
+# matters because every `gc agent suspend` rewrites agent.toml atomically:
+# its mtime is the last write, not the start of the suspension.
+STATE = Path(os.environ.get("MARBLE_SUSPENSION_STATE")
+             or "/srv/marble/state/suspension-watch.json")
+
 
 def suspended_agents():
-    """The production agents whose durable config says suspended, by name."""
-    listing = json.loads(run("gc", "agent", "list", "--json") or "{}")
+    """The production agents whose own durable config says suspended, by name.
+
+    `gc agent list` reports *effective* suspension, which is also true while
+    the whole city is suspended. A city or rig suspension leaves no per-agent
+    flag and no reason to alert, so the file must carry the flag too."""
+    listing = json.loads(run("gc", "agent", "list", "--json",
+                             timeout=LIST_TIMEOUT) or "{}")
     return [a["name"] for a in listing.get("agents") or []
-            if a.get("name") in AGENTS and a.get("suspended")]
+            if a.get("name") in AGENTS and a.get("scope") == "city"
+            and a.get("suspended") and flagged(a["name"])]
 
 
-def since(name):
-    """The write that set the flag, from the agent file's mtime, or None when
-    the file that a city-scope agent is read from doesn't carry the flag (a rig
-    or a pack patch set it some other way, and then there is no mtime to read)."""
+def flagged(name):
+    """True when this city agent's own config carries suspended = true."""
     path = CITY / "agents" / name / "agent.toml"
-    if not path.exists() or not SUSPENDED.search(path.read_text()):
-        return None
-    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    try:
+        return bool(SUSPENDED.search(path.read_text()))
+    except OSError:
+        return False
+
+
+def load_state():
+    """{agent: first seen} from the previous run; {} when absent or unreadable."""
+    try:
+        data = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    seen = {}
+    for name, at in ((data.get("agents") if isinstance(data, dict) else None) or {}).items():
+        try:
+            when = datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            continue
+        seen[name] = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return seen
+
+
+def save_state(seen):
+    """Record first sightings for the next run, atomically."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(STATE.suffix + ".tmp")
+    tmp.write_text(json.dumps({"agents": {n: t.isoformat() for n, t in seen.items()}},
+                              indent=2) + "\n")
+    tmp.replace(STATE)
 
 
 def holds(name):
-    """The open beads that record a hold on this agent, if any."""
-    out = run("bd", "list", "--json", "--status", "open,in_progress", "--limit", "0",
-              "--metadata-field", f"marble.hold={name}").strip()
+    """The beads that record a hold on this agent, if any. Blocked counts as
+    open: the hold is still in force while its work waits on something."""
+    out = run("bd", "list", "--json", "--status", "open,in_progress,blocked", "--limit", "0",
+              "--metadata-field", f"marble.hold={name}", timeout=LIST_TIMEOUT).strip()
     return [b["id"] for b in (json.loads(out) if out else [])
-            if b.get("status") in ("open", "in_progress")]
+            if b.get("status") in ("open", "in_progress", "blocked")]
 
 
 def due(age):
     """True when a suspension of this age is worth a mail. The mail is sent
     again on every run, and `gc mail --dedup` suppresses it while the previous
-    one is still live, so an episode mails once and re-alerts only after Tao
-    archives that message."""
+    one is still live in human's mailbox, so an episode mails once."""
     return age >= GRACE
 
 
 def key(name, started):
-    """The dedup key of one suspension episode: a new write that sets the flag
-    again is a new alert."""
+    """The dedup key of one suspension episode, from the watch's first sighting
+    of it: a flag cleared and set again is a new alert."""
     return f"marble-suspension-{name}-{int(started.timestamp())}"
 
 
@@ -100,28 +148,53 @@ def body(name, age):
 
 
 def mail(name, age, started):
-    subprocess.run(["gc", "mail", "send", "human", "-s", f"Marble: {name} is suspended",
-                    "-m", body(name, age), "--dedup", key(name, started)],
-                   cwd=CITY, capture_output=True, timeout=60, check=True)
+    """Mail the alert unless --dedup still holds a live copy. True when this
+    run created the message, False when it was suppressed."""
+    out = run("gc", "mail", "send", "human", "-s", f"Marble: {name} is suspended",
+              "-m", body(name, age), "--dedup", key(name, started), "--json",
+              timeout=MAIL_TIMEOUT)
+    line = (out.strip().splitlines() or ["{}"])[-1]
+    return not json.loads(line).get("already_done")
 
 
-def main():
-    now = datetime.now(timezone.utc)
-    acted, failed = [], 0
-    for name in suspended_agents():
-        started = since(name)
-        if started is None or holds(name):
-            continue  # no readable flag, or a recorded hold explains it
-        age = now - started
-        if not due(age):
-            continue
+def why(e):
+    """One short line for a failed gc or bd call."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return f"no answer within {e.timeout} s"
+    text = (e.stderr or "").strip()
+    return (text.splitlines() or [f"exit {e.returncode}"])[-1][:200]
+
+
+def main(now=None):
+    now = now or datetime.now(timezone.utc)
+    seen, acted, failed = load_state(), [], 0
+    try:
+        suspended = suspended_agents()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        print(f"suspension-watch: cannot read the agents: {why(e)}", file=sys.stderr)
+        return 1
+    for name in suspended:
+        started = seen.setdefault(name, now)  # first sighting, never the file's mtime
         try:
-            mail(name, age, started)
-            acted.append(f"{name}: suspended {said(age)} with no recorded hold; mailed Tao")
-        except subprocess.CalledProcessError as e:
-            print(f"suspension-watch: {name} mail not sent: {(e.stderr or '').strip()[-200:]}",
-                  file=sys.stderr)
+            if holds(name):
+                continue  # a recorded hold explains it
+            age = now - started
+            if not due(age):
+                continue
+            if mail(name, age, started):
+                acted.append(f"{name}: suspended {said(age)} with no recorded hold; mailed Tao")
+            else:
+                acted.append(f"{name}: suspended {said(age)} with no recorded hold; "
+                             f"already mailed Tao")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            print(f"suspension-watch: {name}: {why(e)}", file=sys.stderr)
             failed += 1
+    seen = {n: t for n, t in seen.items() if n in suspended}  # drop what cleared
+    try:
+        save_state(seen)
+    except OSError as e:
+        print(f"suspension-watch: cannot record first seen: {e}", file=sys.stderr)
+        failed += 1
     for line in acted:
         print(f"suspension-watch: {line}")
     return 1 if failed else 0
