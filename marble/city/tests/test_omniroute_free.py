@@ -16,6 +16,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -238,7 +239,9 @@ class Planner(unittest.TestCase):
 
         plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
         omniroute_free.apply_changes(plan, self.defs, gateway.call, secret=secret)
-        self.assertEqual(sorted(names), ["groq_api_key", "nvidia_api_key"])
+        self.assertEqual(sorted(names), ["groq_api_key", "nvidia_api_key",
+                                         "omniroute_cohere_key", "omniroute_gemini_key",
+                                         "omniroute_kilo_key"])
 
     def test_the_groq_connection_names_only_a_secret(self):
         conn = next(conn for conn in self.defs["connections"] if conn["provider"] == "groq")
@@ -275,7 +278,7 @@ class RefusedConnection(unittest.TestCase):
         self.assertNotIn(PLACEHOLDER, json.dumps(report))
 
     def test_a_refused_groq_connection_rewrites_a_combo_that_had_it(self):
-        nvidia = [ref for ref in self.models if ref.startswith("nvidia/")]
+        kept = [ref for ref in self.models if not ref.startswith("groq/")]
         state = {"connections": [{"id": "nvidia", "provider": "nvidia",
                                   "name": "NVIDIA API catalog",
                                   "url": "https://integrate.api.nvidia.com/v1"}],
@@ -287,8 +290,8 @@ class RefusedConnection(unittest.TestCase):
         gateway = FakeGateway(state)
         report = omniroute_free.apply_changes(
             plan, self.defs, self.refuses_groq(gateway), secret=lambda name: PLACEHOLDER)
-        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]), nvidia)
-        self.assertEqual(report["models"], nvidia)
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]), kept)
+        self.assertEqual(report["models"], kept)
 
 
 class Definitions(unittest.TestCase):
@@ -473,6 +476,229 @@ class GuardProof(unittest.TestCase):
             proof = omniroute_free.guard_proof("http://omniroute:20129", PLACEHOLDER,
                                                combo, models)
         self.assertFalse(proof["ok"])
+
+
+class ProviderFallback(unittest.TestCase):
+    """Each free provider joins the combo behind the ones before it (832c.10.4)."""
+
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+
+    def models_of(self, provider):
+        return [ref for ref in self.models if ref.startswith(provider + "/")]
+
+    def assert_after(self, provider, previous):
+        refs = self.models_of(provider)
+        self.assertTrue(refs, f"{provider} contributes no combo model")
+        self.assertLess(self.models.index(self.models_of(previous)[-1]),
+                        self.models.index(refs[0]))
+
+    def test_gemini_models_join_the_combo_after_groq(self):
+        self.assertEqual(self.models_of("gemini"),
+                         ["gemini/gemini-3-flash-preview", "gemini/gemini-3.1-flash-lite"])
+        self.assert_after("gemini", "groq")
+
+    def test_cohere_models_join_the_combo_after_gemini(self):
+        self.assertEqual(self.models_of("cohere"),
+                         ["cohere/command-a-03-2025", "cohere/command-r-plus-08-2024"])
+        self.assert_after("cohere", "gemini")
+
+    def test_kilo_models_join_the_combo_after_cohere(self):
+        self.assertEqual(self.models_of("kilo-gateway"),
+                         ["kilo-gateway/kilo-auto/free",
+                          "kilo-gateway/nvidia/nemotron-3.5-lightning:free"])
+        self.assert_after("kilo-gateway", "cohere")
+
+    def test_the_new_connections_read_their_own_secret(self):
+        for provider, name, url in (
+                ("gemini", "omniroute_gemini_key",
+                 "https://generativelanguage.googleapis.com/v1beta/models"),
+                ("cohere", "omniroute_cohere_key", "https://api.cohere.com/compatibility/v1"),
+                ("kilo-gateway", "omniroute_kilo_key", "https://api.kilo.ai/api/gateway")):
+            conn = next(conn for conn in self.defs["connections"]
+                        if conn["provider"] == provider)
+            self.assertEqual(conn["secret"], name)
+            self.assertEqual(conn["url"], url)
+            self.assertNotIn("apiKey", json.dumps(conn))
+
+    def test_the_trial_providers_do_not_share_their_quota_with_others(self):
+        shared = {provider: keyless for provider, _label, keyless, _models
+                  in _providers(path=omniroute_free.PICK_MODEL)}
+        self.assertFalse(shared["gemini"])
+        self.assertTrue(shared["cohere"])  # one monthly trial pool, one block
+        self.assertFalse(shared["kilo-gateway"])
+
+
+def _providers(path):
+    """The PROVIDERS rows with their labels and shared flag, for the flag tests."""
+    import ast
+    tree = ast.parse(Path(path).read_text())
+    for item in tree.body:
+        if isinstance(item, ast.Assign) and any(
+                getattr(target, "id", None) == "PROVIDERS" for target in item.targets):
+            return ast.literal_eval(item.value)
+    raise AssertionError("no PROVIDERS")
+
+
+class DeferredProviders(unittest.TestCase):
+    """A validated key the gateway cannot use yet stays out of the combo."""
+
+    def setUp(self):
+        self.defs = load_defs()
+
+    def test_a_deferred_provider_is_never_connected_or_in_the_combo(self):
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+        connected = {conn["provider"] for conn in self.defs["connections"]}
+        for provider in self.defs["deferred"]:
+            self.assertNotIn(provider, connected)
+            self.assertFalse([ref for ref in models if ref.startswith(provider + "/")])
+
+    def test_each_deferred_entry_says_why(self):
+        for provider, reason in self.defs["deferred"].items():
+            self.assertTrue(provider)
+            self.assertGreater(len(reason.strip()), 40, provider)
+
+    def test_the_plan_reports_the_deferred_providers(self):
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+        plan = omniroute_free.plan_changes(self.defs, models,
+                                           {"connections": [], "combo": None})
+        self.assertEqual(sorted(plan["deferred"]), sorted(self.defs["deferred"]))
+        self.assertNotIn(PLACEHOLDER, json.dumps(plan))
+
+    def test_the_cloudflare_note_names_the_account_id_requirement(self):
+        reason = self.defs["deferred"]["cloudflare-ai"]
+        self.assertIn("providerSpecificData.accountId", reason)
+        self.assertIn("omniroute_cloudflare_account", reason)
+        # The account id is not a key, but it is still not a literal in the tree:
+        # no 32-hex Cloudflare account id may appear here.
+        self.assertFalse(re.search(r"\b[0-9a-f]{32}\b", DEFS.read_text()))
+        for conn in self.defs["connections"]:
+            self.assertNotIn("accountId", json.dumps(conn))
+
+    def test_a_deferred_provider_that_is_also_connected_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "defs.json")
+            defs = json.loads(DEFS.read_text())
+            defs["connections"].append({"provider": "cloudflare-ai",
+                                        "url": "https://api.cloudflare.com/client/v4/accounts"})
+            path.write_text(json.dumps(defs))
+            with self.assertRaises(omniroute_free.Drift):
+                omniroute_free.read_defs(path)
+
+    def test_a_deferred_entry_without_a_reason_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "defs.json")
+            defs = json.loads(DEFS.read_text())
+            defs["deferred"]["sambanova"] = "  "
+            path.write_text(json.dumps(defs))
+            with self.assertRaises(omniroute_free.Drift):
+                omniroute_free.read_defs(path)
+
+    def test_an_unknown_top_level_key_is_still_ignored(self):
+        # deferred is additive: an old file without it still reads.
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "defs.json")
+            defs = json.loads(DEFS.read_text())
+            defs.pop("deferred")
+            path.write_text(json.dumps(defs))
+            self.assertNotIn("deferred", omniroute_free.read_defs(path))
+
+
+class RefusedNewProvider(unittest.TestCase):
+    """A provider that refuses its key costs only its own models, and exits 1."""
+
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+
+    @staticmethod
+    def refuses(provider, gateway):
+        def call(method, path, body=None, timeout=None):
+            if (method == "POST" and path == "/api/providers"
+                    and (body or {}).get("provider") == provider):
+                raise omniroute_free.Rejected("POST /api/providers answered 401: bad key")
+            return gateway.call(method, path, body, timeout)
+        return call
+
+    def test_a_refused_gemini_key_leaves_the_combo_without_gemini(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        report = omniroute_free.apply_changes(
+            plan, self.defs, self.refuses("gemini", gateway), secret=lambda name: PLACEHOLDER)
+        self.assertEqual([item["provider"] for item in report["failed"]], ["gemini"])
+        self.assertFalse([ref for ref in report["models"] if ref.startswith("gemini/")])
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]),
+                         report["models"])
+        self.assertTrue([ref for ref in report["models"] if ref.startswith("cohere/")])
+
+    def test_a_refused_provider_makes_the_apply_exit_one(self):
+        gateway = FakeGateway()
+        call = self.refuses("kilo-gateway", gateway)
+
+        class FakeApi:
+            def __init__(self_inner, base, password, timeout=None):
+                self_inner.base = base
+                self_inner.opener = None
+
+            def login(self_inner):
+                return None
+
+            def call(self_inner, method, path, body=None, timeout=None):
+                return call(method, path, body, timeout)
+
+        output = io.StringIO()
+        argv = ["omniroute-free.py", "--apply"]
+        with mock.patch.object(omniroute_free, "Api", FakeApi), \
+                mock.patch.object(omniroute_free, "read_secret",
+                                  lambda name, root=None: PLACEHOLDER), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = omniroute_free.main()
+        self.assertEqual(code, 1)
+        result = json.loads(output.getvalue())
+        self.assertEqual([item["provider"] for item in result["failed"]], ["kilo-gateway"])
+        self.assertNotIn(PLACEHOLDER, output.getvalue())
+        stitched = omniroute_free.combo_model_refs(gateway.state["combo"])
+        self.assertFalse([ref for ref in stitched if ref.startswith("kilo-gateway/")])
+        self.assertTrue([ref for ref in stitched if ref.startswith("gemini/")])
+
+
+class NoSecretInOutput(unittest.TestCase):
+    """No credential value can reach a plan, a report or the standard streams."""
+
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+
+    def test_every_secret_value_stays_off_every_output(self):
+        values = {name: f"value-of-{name}" for name in
+                  ("nvidia_api_key", "groq_api_key", "omniroute_gemini_key",
+                   "omniroute_cohere_key", "omniroute_kilo_key")}
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            report = omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                                  secret=lambda name: values[name])
+        sent = json.dumps([body for _method, _path, body in gateway.writes])
+        for name, value in values.items():
+            self.assertIn(value, sent, f"{name} never reached the gateway")
+            self.assertNotIn(value, out.getvalue())
+            self.assertNotIn(value, err.getvalue())
+            self.assertNotIn(value, json.dumps(report))
+            self.assertNotIn(value, json.dumps(plan))
+        self.assertNotIn(PLACEHOLDER, out.getvalue() + err.getvalue())
+
+    def test_a_deferred_reason_holds_no_credential(self):
+        raw = DEFS.read_text()
+        for marker in ("apiKey", "Bearer", "Authorization", "x-goog-api-key"):
+            self.assertNotIn(marker, raw)
+        for name in ("omniroute_gemini_key", "omniroute_cohere_key", "omniroute_kilo_key",
+                     "omniroute_cloudflare_key", "omniroute_cloudflare_account",
+                     "omniroute_github_models_key"):
+            self.assertIn(name, raw)  # the name may appear; the value may not
 
 
 if __name__ == "__main__":

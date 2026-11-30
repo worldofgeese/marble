@@ -28,6 +28,63 @@
         }
       }
     },
+    "gemini": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Google AI Studio",
+      "options": {
+        "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "apiKey": "{file:/run/secrets/omniroute_gemini_key}"
+      },
+      "whitelist": ["gemini-3-flash-preview", "gemini-3.1-flash-lite"],
+      "models": {
+        "gemini-3-flash-preview": {
+          "name": "Gemini 3 Flash Preview (AI Studio free tier)",
+          "cost": { "input": 0, "output": 0 }
+        },
+        "gemini-3.1-flash-lite": {
+          "name": "Gemini 3.1 Flash Lite (AI Studio free tier)",
+          "cost": { "input": 0, "output": 0 }
+        }
+      }
+    },
+    "cohere": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Cohere",
+      "options": {
+        "baseURL": "https://api.cohere.com/compatibility/v1",
+        "apiKey": "{file:/run/secrets/omniroute_cohere_key}"
+      },
+      "whitelist": ["command-a-03-2025", "command-r-plus-08-2024"],
+      "models": {
+        "command-a-03-2025": {
+          "name": "Command A (Cohere trial tier)",
+          "cost": { "input": 0, "output": 0 }
+        },
+        "command-r-plus-08-2024": {
+          "name": "Command R Plus (Cohere trial tier)",
+          "cost": { "input": 0, "output": 0 }
+        }
+      }
+    },
+    "kilo-gateway": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Kilo Gateway",
+      "options": {
+        "baseURL": "https://api.kilo.ai/api/gateway",
+        "apiKey": "{file:/run/secrets/omniroute_kilo_key}"
+      },
+      "whitelist": ["kilo-auto/free", "nvidia/nemotron-3.5-lightning:free"],
+      "models": {
+        "kilo-auto/free": {
+          "name": "Kilo Auto Free (Kilo Gateway free tier)",
+          "cost": { "input": 0, "output": 0 }
+        },
+        "nvidia/nemotron-3.5-lightning:free": {
+          "name": "Nemotron 3.5 Lightning (Kilo Gateway free tier)",
+          "cost": { "input": 0, "output": 0 }
+        }
+      }
+    },
     "omniroute": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "OmniRoute",
@@ -38,7 +95,7 @@
       "whitelist": ["marble-free"],
       "models": {
         "marble-free": {
-          "name": "Marble free combo (NVIDIA catalog and Groq free tier, free)",
+          "name": "Marble free combo (NVIDIA, Groq, Google AI Studio, Cohere and Kilo free tiers, free)",
           "cost": { "input": 0, "output": 0 }
         }
       }

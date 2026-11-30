@@ -43,6 +43,13 @@ needs a static file at startup, so the whitelists there are not generated at
 run time; `--check-opencode` (and the test suite) derive them from PROVIDERS
 and refuse the file when the two disagree (bead 832c.10.8).
 
+Some providers hold a credential the gateway cannot use yet.  The definitions
+name those under `deferred`, one line of reason each: they are checked for
+shape, printed in the plan, and never connected, so a validated secret that the
+gateway has no working route for stays out of the combo instead of becoming a
+dead upstream.  A deferred provider is not a PROVIDERS entry, so it can never
+reach the combo or the free-only check.
+
 A connection names the Podman secret that holds its key, never the value.  The
 value is read from /run/secrets, passed to the gateway once, and never printed,
 logged, or written to the tree; the gateway stores it encrypted under
@@ -153,6 +160,16 @@ def read_defs(path=DEFS_FILE):
     direct_only = defs.get("direct_only") or {}
     if not isinstance(direct_only, dict):
         raise Drift(f"{path} direct_only is not an object")
+    deferred = defs.get("deferred") or {}
+    if not isinstance(deferred, dict):
+        raise Drift(f"{path} deferred is not an object")
+    for provider, reason in deferred.items():
+        if not isinstance(provider, str) or not provider:
+            raise Drift(f"{path} deferred entry has no provider id: {provider!r}")
+        if not isinstance(reason, str) or not reason.strip():
+            raise Drift(f"{path} deferred entry {provider} has no reason")
+        if provider in {conn["provider"] for conn in defs["connections"]}:
+            raise Drift(f"{path} defers {provider} and connects it")
     return defs
 
 
@@ -307,7 +324,8 @@ def plan_changes(defs, models, state):
         combo_change = {"action": "unchanged", "id": combo.get("id") or name,
                         "name": name, "models": list(models), "strategy": strategy}
     return {"create": create, "update": update, "unchanged": unchanged,
-            "extra": extra, "combo": combo_change}
+            "extra": extra, "combo": combo_change,
+            "deferred": defs.get("deferred") or {}}
 
 
 def read_secret(name, root=SECRETS):
@@ -594,7 +612,7 @@ def main():
             print(json.dumps(result, sort_keys=True))
             return 0 if not violations else 1
         if apply:
-            report = apply_changes(plan, defs, api.call)
+            report = apply_changes(plan, defs, api.call, read_secret)
             result["changes"] = report["changes"]
             result["failed"] = report["failed"]
             result["comboModels"] = report["models"]

@@ -15,9 +15,15 @@ Passes run only on free models, through OpenCode. The candidates, in order:
 4. The Groq free tier (key groq_api_key): gpt-oss-120b first, then Qwen3.8 27B.
    Groq caps each model per day and each minute, so one cap never covers the
    other id (bead home-manager-832c.10.4).
+5. Google AI Studio's free tier (key omniroute_gemini_key): Flash 3 Preview,
+   then Flash Lite 3.1. The free tier caps each model on its own counters.
+6. The Cohere trial tier (key omniroute_cohere_key): Command A, then Command R
+   Plus. One monthly token pool covers both ids.
+7. The Kilo Gateway free tier (key omniroute_kilo_key): Kilo's free router,
+   then Nemotron 3.5 Lightning, each on its own bucket.
 
-The order is Zen, then the gateway, then NVIDIA direct, then Groq direct
-(spec: "Free inference through OmniRoute"). A gateway with nothing free left answers with its own
+The order is Zen, then the gateway, then NVIDIA direct, then Groq, Gemini,
+Cohere and Kilo direct (spec: "Free inference through OmniRoute"). A gateway with nothing free left answers with its own
 error shape; that is a short outage of the combo, not a long limit, so the pick
 falls through to the next provider and the next pass retries the gateway. When
 the gateway serves the pass, the pick asks it which upstream answered and
@@ -80,6 +86,29 @@ PROVIDERS = [
     # groq connection in omniroute-free.json.
     ("groq", "the Groq free tier", False,
      ["groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"]),
+    # Google AI Studio's free tier caps each model per minute and per day on its
+    # own counters, so a daily block on Flash never covers Flash Lite: shared is
+    # false. Flash 3 Preview is the strongest free chat model the catalog lists
+    # (3.8 Flash is served but not on the free list, so it is not here); Flash
+    # Lite 3.1 is the cheap long-context fallback. Google may use free-tier
+    # prompts to improve its products; the gateway's catalog carries the same
+    # `tos: caution` note as NVIDIA and Groq.
+    ("gemini", "Google AI Studio", False,
+     ["gemini/gemini-3-flash-preview", "gemini/gemini-3.1-flash-lite"]),
+    # The trial key's monthly token pool is one account-wide bucket (`poolKey`
+    # "cohere", 800000 tokens a month), so a block on Command A covers Command R
+    # Plus too: shared is true. Command A is the newest trial chat model;
+    # Command R Plus is the older, cheaper fallback in the same bucket.
+    ("cohere", "the Cohere trial tier", True,
+     ["cohere/command-a-03-2025", "cohere/command-r-plus-08-2024"]),
+    # Kilo's free pool is uncapped but each upstream id keeps its own limits, and
+    # the gateway's own free list advertises ids (`tencent/hy3:free`) the
+    # gateway's `/models` route does not serve, so only ids that answered a probe
+    # are listed. `kilo-auto/free` is Kilo's free router; Nemotron 3.5 Lightning
+    # is the fast reasoning model on the same free pool with its own bucket.
+    ("kilo-gateway", "the Kilo Gateway free tier", False,
+     ["kilo-gateway/kilo-auto/free",
+      "kilo-gateway/nvidia/nemotron-3.5-lightning:free"]),
 ]
 MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])

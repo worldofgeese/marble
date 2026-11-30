@@ -1,5 +1,5 @@
 {
-  "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here.",
+  "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here. Every provider id here is a native gateway provider id: the gateway owns the base URL and auth header, so the connection carries the API root the gateway expects, not a chat path.",
   "gateway": "http://omniroute:20128",
   "inference": "http://omniroute:20129",
   "gateway_provider": "omniroute",
@@ -19,8 +19,30 @@
       "name": "Groq free tier",
       "url": "https://api.groq.com/openai/v1",
       "secret": "groq_api_key"
+    },
+    {
+      "provider": "gemini",
+      "name": "Google AI Studio free tier",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models",
+      "secret": "omniroute_gemini_key"
+    },
+    {
+      "provider": "cohere",
+      "name": "Cohere trial tier",
+      "url": "https://api.cohere.com/compatibility/v1",
+      "secret": "omniroute_cohere_key"
+    },
+    {
+      "provider": "kilo-gateway",
+      "name": "Kilo Gateway free tier",
+      "url": "https://api.kilo.ai/api/gateway",
+      "secret": "omniroute_kilo_key"
     }
   ],
+  "deferred": {
+    "cloudflare-ai": "Key and account id are in Podman secrets omniroute_cloudflare_key and omniroute_cloudflare_account, and the gateway has a native cloudflare-ai provider (auth bearer, custom executor). Not connected: the key reads the Workers AI catalog (GET /accounts/<acct>/ai/models/search answers 200, /ai/v1/models answers 405) but every inference route answers 401 code 10000, so the credential carries Workers AI read without run. The executor also ignores the connection url and takes the account id from providerSpecificData.accountId, so this provider needs an applier change on top of a key that can run models. Mint a token with Workers AI Run and extend the applier with providerSpecificData.accountId; account id is not a credential but is stored in a secret so it is not a literal here.",
+    "github-models": "Podman secret omniroute_github_models_key holds a fine-grained PAT with Models: Read (GET https://api.github.com/user answers 200). Not connected: the gateway has no native GitHub Models provider (its `github` id is GitHub Copilot, OAuth + https://api.githubcopilot.com), and models.github.ai answers every path, including POST /inference/chat/completions, with a 4-byte text/plain `OK` from GitHub's load balancer, so no OpenAI-compatible endpoint is served there. The legacy host models.inference.ai.azure.com does not resolve."
+  },
   "direct_only": {
     "opencode": "OpenCode Zen is not a provider in the gateway's registry, so it cannot be a connection; pick-model.py calls it directly (ADR-0003 section 1)."
   }
