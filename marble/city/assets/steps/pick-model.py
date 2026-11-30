@@ -6,9 +6,20 @@ Passes run only on free models, through OpenCode. The candidates, in order:
 
 1. OpenCode Zen with no key: DeepSeek V4.1 Flash Free, then the other free Zen
    models, newest first. Without a key, OpenCode lists only free Zen models.
-2. The NVIDIA API catalog (key nvidia_api_key): the models in FALLBACKS, in
+2. The OmniRoute gateway (key factory_omniroute_api_key, mode 0400): one model,
+   `marble-free`. That key may reach only the `marble-free` combo, and the combo
+   routes only free upstream models (omniroute-free.json, omniroute-free.py).
+3. The NVIDIA API catalog (key nvidia_api_key): the models in FALLBACKS, in
    order. Each one did a whole classify in a probe before it went on the list.
    The catalog's trial endpoints have rate limits and send no bill.
+
+The order is Zen, then the gateway, then NVIDIA direct (spec: "Free inference
+through OmniRoute"). A gateway with nothing free left answers with its own
+error shape; that is a short outage of the combo, not a long limit, so the pick
+falls through to the next provider and the next pass retries the gateway. When
+the gateway serves the pass, the pick asks it which upstream answered and
+records that `model` field in the pass dir (model-proof.json) and as
+marble.model.served, so the Report shows what actually ran.
 
 The pick reads each provider's list (`opencode models <provider> --verbose`:
 its free, active models) and sends a candidate one probe request (`opencode
@@ -36,11 +47,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PASS, clip, done, sentences  # noqa: E402
+from _common import PASS, PASS_DIR, clip, done, sentences  # noqa: E402
 
 PREFERRED = "opencode/deepseek-v4.1-flash-free"
 # Each provider: its OpenCode id, its name for Tao, whether one limit covers
@@ -48,6 +60,10 @@ PREFERRED = "opencode/deepseek-v4.1-flash-free"
 # lists). A provider that can send a bill never goes here (issue #211).
 PROVIDERS = [
     ("opencode", "OpenCode Zen", True, None),
+    # The gateway's own model list is the combo name, not an upstream id, so
+    # omniroute-free.json names this provider under `gateway` and its combo
+    # derivation skips it: the gateway cannot be a connection to itself.
+    ("omniroute", "the OmniRoute gateway", False, ["omniroute/marble-free"]),
     ("nvidia", "the NVIDIA API catalog", False,
      ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/minimaxai/minimax-m3.1-flash"]),
 ]
@@ -58,9 +74,21 @@ PROBE_TIMEOUT = 60
 DEADLINE = 230
 PROBE_TITLE = "marble-probe"  # count.py: a titled session costs no title request
 QUOTA = re.compile(r"usage limit|usage exceeded|rate limit|quota", re.I)
-# OpenCode's long free-tier limit, not its ordinary short rate limit.
-QUOTA_LONG = re.compile(r"\bfree usage limit reached\b", re.I)
+# A long limit, not an ordinary short rate limit: OpenCode's free tier, and the
+# OpenAI-compatible shapes the gateway and the NVIDIA catalog use.
+QUOTA_LONG = re.compile(r"\bfree usage limit reached\b|\binsufficient_quota\b"
+                        r"|\bexceeded your current quota\b", re.I)
+# A gateway with nothing free left answers with its own shape. That is a short
+# outage of the combo, never a long block: the next pass retries the gateway.
+GATEWAY_DRY = re.compile(
+    r"no (?:free|available) (?:model|models|provider|providers|account|accounts|upstream|upstreams)"
+    r"|all (?:upstreams?|providers?|accounts?) (?:failed|exhausted|unavailable)"
+    r"|free tier\b[^.]{0,60}\bexhaust", re.I)
 QUOTA_META_KEY = "marble.model_quota"
+GATEWAY_META_KEY = "marble.model.served"
+PROOF_FILE = "model-proof.json"
+# A pass step stops after 270 s: leave room for the proof call after the probe.
+GATEWAY_PROOF_RESERVE = 40
 QUOTA_EVENT_TYPE = "marble.model.quota"
 QUOTA_TTL_SECONDS = 24 * 60 * 60
 START = time.monotonic()
@@ -202,6 +230,8 @@ def probe(model):
         sid = session_id(event)
         if QUOTA_LONG.search(message):
             return "quota", detail, sid
+        if GATEWAY_DRY.search(message):
+            return "temporary", detail, sid
         if (err.get("name") == "APIError" and isinstance(code, int) and 400 <= code < 500
                 and code != 429 and not data.get("isRetryable") and not QUOTA.search(message)):
             return "rejected", detail, sid
@@ -270,6 +300,61 @@ def candidates(gone, tried):
             tried.append(f"{PREFERRED}: not in the no-key list")
         out += [(mid, provider, models[mid]) for mid in order]
     return out
+
+
+def gateway_base(provider):
+    """The base URL OpenCode uses for a provider, read from the config it reads.
+
+    A built-in provider (Zen, the NVIDIA catalog) has no block and needs no
+    proof call: the one request the probe already made is the whole path.
+    """
+    try:
+        config = json.loads((Path(CITY) / "opencode.json").read_text())
+    except (OSError, ValueError):
+        return None
+    options = (((config.get("provider") or {}).get(provider) or {}).get("options")) or {}
+    base = options.get("baseURL")
+    return base.rstrip("/") if isinstance(base, str) and base else None
+
+
+def served_upstream(base, model):
+    """The upstream the gateway names in its response's `model` field.
+
+    The key is read from /run/secrets, sent once, and never printed or written.
+    Any failure returns None: the probe above decided the pick, and the proof is
+    evidence for the Report, not a second gate.
+    """
+    try:
+        key = Path("/run/secrets/factory_omniroute_api_key").read_text().strip()
+    except OSError:
+        return None
+    if not key:
+        return None
+    body = json.dumps({"model": model, "max_tokens": 8,
+                       "messages": [{"role": "user",
+                                     "content": "Reply with the single word OK."}]}).encode()
+    request = urllib.request.Request(
+        base + "/chat/completions", data=body, method="POST",
+        headers={"content-type": "application/json", "x-api-key": key,
+                 "authorization": "Bearer " + key})
+    try:
+        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+            payload = json.loads(response.read())
+    except (OSError, ValueError):
+        return None
+    served = payload.get("model") if isinstance(payload, dict) else None
+    return served if isinstance(served, str) and served.strip() else None
+
+
+def write_proof(model, served):
+    """Record which upstream served this pass's model, for the Report."""
+    proof = {"requested": model, "served": served,
+             "at": _utc_stamp(datetime.now(timezone.utc))}
+    try:
+        PASS_DIR.mkdir(parents=True, exist_ok=True)
+        (PASS_DIR / PROOF_FILE).write_text(json.dumps(proof, sort_keys=True) + "\n")
+    except OSError:
+        pass  # evidence only; a pass dir that cannot take it changes nothing
 
 
 def use(model):
@@ -342,12 +427,18 @@ def main():
 
     model, provider, meta = picked
     name = meta.get("name") or model
+    base = gateway_base(provider)
     try:
         use(model)
     except (subprocess.SubprocessError, ValueError, OSError, KeyError) as e:
         finish("fail", f"Cannot put the model steps on {model}: {e}. The pass ends and changes "
                        "nothing. The next pass tries again.",
                {"marble.failure": "model-temporary"})
+    served = None
+    if base and time.monotonic() - START + GATEWAY_PROOF_RESERVE < DEADLINE:
+        served = served_upstream(base, model[len(provider) + 1:])
+        if served:
+            write_proof(model, served)
     quotas.pop(quota_key(provider, model), None)
     summary = f"Picked {model} ({name}, on {labels[provider]})" + (
         ", the production model." if model == PREFERRED else ". " + sentences(tried))
@@ -362,7 +453,12 @@ def main():
                              "answers again, passes go back to it.")
         notice(subject, body)
         summary += f" Passes moved from {before}. Tao got a silent Notice."
-    finish("pass", summary, {"marble.model": model}, {"marble.model": model})
+    if served:
+        summary += f" Served by {served}."
+    extra = {"marble.model": model}
+    if served:
+        extra[GATEWAY_META_KEY] = served
+    finish("pass", summary, {"marble.model": model}, extra)
 
 
 if __name__ == "__main__":

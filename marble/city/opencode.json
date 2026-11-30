@@ -8,6 +8,21 @@
     "nvidia": {
       "options": { "apiKey": "{file:/run/secrets/nvidia_api_key}" },
       "whitelist": ["nvidia/nemotron-3-ultra-550b-a55b", "minimaxai/minimax-m3.1-flash"]
+    },
+    "omniroute": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "OmniRoute",
+      "options": {
+        "baseURL": "http://omniroute:20129/v1",
+        "apiKey": "{file:/run/secrets/factory_omniroute_api_key}"
+      },
+      "whitelist": ["marble-free"],
+      "models": {
+        "marble-free": {
+          "name": "Marble free combo (NVIDIA catalog, free)",
+          "cost": { "input": 0, "output": 0 }
+        }
+      }
     }
   }
 }

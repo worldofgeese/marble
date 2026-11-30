@@ -2,6 +2,7 @@
   "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here.",
   "gateway": "http://omniroute:20128",
   "inference": "http://omniroute:20129",
+  "gateway_provider": "omniroute",
   "combo": {
     "name": "marble-free",
     "strategy": "priority"

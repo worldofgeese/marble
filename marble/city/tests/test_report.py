@@ -380,7 +380,8 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
-    def test_no_works_again_when_current_has_undone(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
+    @patch.object(report, "served_line", return_value=None)
+    def test_no_works_again_when_current_has_undone(self, mock_served, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has undone deploy and previous failed, no works-again notice is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root
@@ -436,7 +437,8 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
-    def test_works_again_when_current_has_applied(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
+    @patch.object(report, "served_line", return_value=None)
+    def test_works_again_when_current_has_applied(self, mock_served, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has applied deploy and previous failed, works-again is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root
@@ -498,6 +500,29 @@ class TestSettleNote(unittest.TestCase):
         fails = report.failing({}, steps)
         self.assertEqual(len(fails), 1)
         self.assertIn("settle", fails[0])
+
+
+class TestServedLine(unittest.TestCase):
+    """The Report names the upstream the gateway said served the pass (832c.10.5)."""
+
+    def test_no_proof_says_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(report.served_line(Path(tmp)))
+
+    def test_a_proof_names_the_upstream(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "model-proof.json").write_text(json.dumps(
+                {"requested": "omniroute/marble-free",
+                 "served": "nvidia/nemotron-3-ultra-550b-a55b"}))
+            self.assertEqual(
+                report.served_line(Path(tmp)),
+                "Served by nvidia/nemotron-3-ultra-550b-a55b "
+                "(the gateway was asked for omniroute/marble-free).")
+
+    def test_a_corrupt_proof_says_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "model-proof.json").write_text(json.dumps(["not", "a", "dict"]))
+            self.assertIsNone(report.served_line(Path(tmp)))
 
 
 class TestPlansInReport(unittest.TestCase):

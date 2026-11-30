@@ -14,6 +14,9 @@ maintain, and it keeps the provider connections that serve those models:
     omniroute-free.py --check-free-only [--catalog FILE]
                                   reject any connection or combo model that is
                                   off the allowlist or reports a non-zero cost
+    omniroute-free.py --check-opencode
+                                  the config's provider whitelists against the
+                                  same allowlist (bead 832c.10.8)
 
 A PROVIDERS entry with an explicit model list becomes combo models verbatim;
 those ids already carry their `provider/model` prefix.  An entry with no model
@@ -22,6 +25,16 @@ file must name it under `direct_only` and not connect it: growing PROVIDERS
 fails this helper until the provider is either connected or declared
 direct-only.  That is the drift guard, and it is why the test suite can assert
 the combo follows the allowlist without pinning a copy of it.
+
+The one exception is the entry that reaches the gateway itself, named by
+`gateway_provider` in the definitions: its ids are the gateway's own routes
+(`omniroute/marble-free`), not upstream models, so they cannot join the combo
+the gateway serves.  It is skipped here and must never be a connection.
+
+`marble/city/opencode.json` is the other consumer of the allowlist.  OpenCode
+needs a static file at startup, so the whitelists there are not generated at
+run time; `--check-opencode` (and the test suite) derive them from PROVIDERS
+and refuse the file when the two disagree (bead 832c.10.8).
 
 A connection names the Podman secret that holds its key, never the value.  The
 value is read from /run/secrets, passed to the gateway once, and never printed,
@@ -45,6 +58,7 @@ from pathlib import Path
 ASSETS = Path(__file__).resolve().parent
 DEFS_FILE = ASSETS / "omniroute-free.json"
 PICK_MODEL = ASSETS / "steps" / "pick-model.py"
+OPENCODE_CONFIG = ASSETS.parent / "opencode.json"
 SECRETS = Path("/run/secrets")
 PASSWORD_SECRET = "omniroute_initial_password"
 INFERENCE_SECRET = "factory_omniroute_api_key"
@@ -138,12 +152,24 @@ def combo_models(entries, defs):
     """Derive the combo's model references from the allowlist, or raise Drift."""
     connections = {conn["provider"]: conn for conn in defs["connections"]}
     direct_only = defs.get("direct_only") or {}
+    gateway = defs.get("gateway_provider")
     allowed = {provider for provider, _models in entries}
+    if gateway is not None and gateway not in allowed:
+        raise Drift(f"gateway_provider {gateway!r} is not in PROVIDERS")
+    if gateway in connections:
+        raise Drift(f"gateway_provider {gateway!r} cannot be a connection to itself")
     undeclared = sorted(set(connections) - allowed)
     if undeclared:
         raise Drift(f"connections PROVIDERS does not allow: {', '.join(undeclared)}")
     models = []
     for provider, listing in entries:
+        if provider == gateway:
+            if listing is None:
+                raise Drift(f"gateway provider {provider!r} needs an explicit model list")
+            for model in listing:
+                if not model.startswith(provider + "/"):
+                    raise Drift(f"{model!r} is not a {provider}/... model reference")
+            continue
         if listing is None:
             if provider not in direct_only:
                 raise Drift(f"PROVIDERS entry {provider!r} has no model list and is not "
@@ -161,6 +187,56 @@ def combo_models(entries, defs):
     if not models:
         raise Drift("the allowlist yields no gateway models")
     return models
+
+
+def opencode_whitelists(entries):
+    """provider -> the ids OpenCode should list, derived from the allowlist.
+
+    OpenCode model ids carry their provider prefix; the config's whitelist does
+    not, because the provider block supplies it. A provider with no model list
+    (OpenCode Zen) is built into OpenCode and needs no block.
+    """
+    whitelists = {}
+    for provider, listing in entries:
+        if listing is None:
+            continue
+        ids = []
+        for model in listing:
+            if not model.startswith(provider + "/"):
+                raise Drift(f"{model!r} is not a {provider}/... model reference")
+            ids.append(model[len(provider) + 1:])
+        whitelists[provider] = ids
+    return whitelists
+
+
+def check_opencode(entries, config):
+    """Violations between opencode.json's whitelists and the allowlist."""
+    blocks = (config or {}).get("provider")
+    if not isinstance(blocks, dict):
+        return ["the OpenCode config has no provider object"]
+    violations = []
+    expected = opencode_whitelists(entries)
+    for provider, ids in sorted(expected.items()):
+        block = blocks.get(provider)
+        if not isinstance(block, dict):
+            violations.append(f"the OpenCode config has no provider block for {provider!r}")
+            continue
+        allowed = block.get("whitelist")
+        if allowed == ["*"]:
+            violations.append(f"the OpenCode config lets the pass use any {provider!r} model")
+        elif allowed != ids:
+            violations.append(f"the OpenCode config's {provider!r} whitelist {allowed!r} "
+                              f"does not match the allowlist's {ids!r}")
+        declared = block.get("models")
+        if isinstance(declared, dict):
+            for model_id in ids:
+                if model_id not in declared:
+                    violations.append(f"the OpenCode config does not define {provider!r} "
+                                      f"model {model_id!r}")
+    for provider in sorted(set(blocks) - set(expected)):
+        violations.append(f"the OpenCode config has a provider block for {provider!r}, "
+                          "which PROVIDERS does not allow")
+    return violations
 
 
 def combo_model_refs(combo):
@@ -413,7 +489,7 @@ def guard_proof(inference, key, combo, models):
 def main():
     args = sys.argv[1:]
     defs_path, catalog_path = DEFS_FILE, None
-    apply, verify, check, gateway = False, False, False, None
+    apply, verify, check, check_config, gateway = False, False, False, False, None
     while args:
         arg = args.pop(0)
         if arg == "--apply":
@@ -422,6 +498,8 @@ def main():
             verify = True
         elif arg == "--check-free-only":
             check = True
+        elif arg == "--check-opencode":
+            check_config = True
         elif arg == "--file" and args:
             defs_path = Path(args.pop(0))
         elif arg == "--catalog" and args:
@@ -431,10 +509,20 @@ def main():
         else:
             print(__doc__.strip(), file=sys.stderr)
             return 2
-    if apply and check:
-        print("omniroute-free: --apply and --check-free-only do not combine",
+    if sum((apply, check, check_config)) > 1:
+        print("omniroute-free: --apply, --check-free-only and --check-opencode do not combine",
               file=sys.stderr)
         return 2
+    if check_config:
+        try:
+            config = json.loads(OPENCODE_CONFIG.read_text())
+            violations = check_opencode(read_providers(PICK_MODEL), config)
+        except (Drift, OSError, ValueError) as e:
+            print(f"omniroute-free: {e}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": not violations, "config": str(OPENCODE_CONFIG),
+                          "violations": violations}, sort_keys=True))
+        return 0 if not violations else 1
     try:
         defs = read_defs(defs_path)
         entries = read_providers(PICK_MODEL)

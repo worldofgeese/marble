@@ -10,8 +10,10 @@ the request's issue and closes it only after successful completion. It lists one
 changed, commit link, settle result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, and every limit the factory widened, and it links
-the pass's run page. Each change's plan prints under its line, wrapped and
-capped, so Tao reads the reason without opening the run page (Forgejo #249).
+the pass's run page. When the OmniRoute gateway served the pass, it also names
+the upstream that answered, from the pick's model-proof.json. Each change's
+plan prints under its line, wrapped and capped, so Tao reads the reason without
+opening the run page (Forgejo #249).
 Reports are silent.
 
 A failing pass is loud, once when failures start; the first pass that works
@@ -164,6 +166,24 @@ def answer_request(number, lines, fails):
     return None
 
 
+def served_line(pass_dir):
+    """The upstream the gateway named for this pass's model, or None.
+
+    pick-model.py writes model-proof.json after a gateway pick: the response's
+    `model` field is the evidence of what actually ran behind the combo.
+    """
+    try:
+        proof = json.loads((pass_dir / "model-proof.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(proof, dict):
+        return None
+    requested, served = proof.get("requested"), proof.get("served")
+    if not isinstance(requested, str) or not isinstance(served, str):
+        return None
+    return f"Served by {served} (the gateway was asked for {requested})."
+
+
 def limits_lines(pass_dir):
     """The Report's "Limits widened" lines, derived rather than asserted.
 
@@ -284,6 +304,9 @@ def main():
             body += [f"Request #{request}, {title}: {FORGEJO_WEB}/{REPO}/issues/{request}"
                      + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
         body += ["Changes:"] + (lines or ["- none"])
+        served = served_line(PASS_DIR)
+        if served:
+            body += ["", served]
         if stalled:
             body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
         if claims["files"] or claims["units"]:

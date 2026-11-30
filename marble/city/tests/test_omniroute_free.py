@@ -80,8 +80,29 @@ class FakeGateway:
 class AllowlistDerivation(unittest.TestCase):
     def test_combo_models_are_exactly_the_allowlist_models(self):
         entries = omniroute_free.read_providers()
-        allowed = [ref for _provider, models in entries if models for ref in models]
+        gateway = load_defs().get("gateway_provider")
+        allowed = [ref for provider, models in entries
+                   if models and provider != gateway for ref in models]
         self.assertEqual(omniroute_free.combo_models(entries, load_defs()), allowed)
+
+    def test_the_gateway_entry_never_joins_its_own_combo(self):
+        defs = load_defs()
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), defs)
+        self.assertTrue(models)
+        self.assertFalse([ref for ref in models if ref.startswith(defs["gateway_provider"] + "/")])
+
+    def test_a_gateway_provider_that_is_a_connection_is_rejected(self):
+        defs = load_defs()
+        defs["connections"].append({"provider": defs["gateway_provider"],
+                                    "url": "http://omniroute:20129/v1"})
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(omniroute_free.read_providers(), defs)
+
+    def test_a_gateway_provider_outside_the_allowlist_is_rejected(self):
+        defs = load_defs()
+        defs["gateway_provider"] = "openrouter"
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(omniroute_free.read_providers(), defs)
 
     def test_every_connected_provider_serves_an_allowlist_model(self):
         entries = dict(omniroute_free.read_providers())
@@ -219,7 +240,52 @@ class Definitions(unittest.TestCase):
         for provider, models in omniroute_free.read_providers():
             self.assertTrue(models is not None or provider in defs["direct_only"])
             self.assertFalse(models is not None and provider in defs["direct_only"])
-            self.assertTrue(models is None or provider in connected)
+            self.assertTrue(models is None or provider in connected
+                            or provider == defs["gateway_provider"])
+
+
+class OpencodeAllowlist(unittest.TestCase):
+    """opencode.json's whitelists follow PROVIDERS, not a second copy (832c.10.8)."""
+
+    def config(self):
+        return json.loads(omniroute_free.OPENCODE_CONFIG.read_text())
+
+    def test_the_repository_config_matches_the_allowlist(self):
+        self.assertEqual(omniroute_free.check_opencode(
+            omniroute_free.read_providers(), self.config()), [])
+
+    def test_the_provider_prefix_is_stripped_once(self):
+        whitelists = omniroute_free.opencode_whitelists(omniroute_free.read_providers())
+        self.assertEqual(whitelists["nvidia"], ["nvidia/nemotron-3-ultra-550b-a55b",
+                                                 "minimaxai/minimax-m3.1-flash"])
+        self.assertEqual(whitelists["omniroute"], ["marble-free"])
+
+    def test_a_model_added_to_the_allowlist_only_is_drift(self):
+        entries = []
+        for provider, models in omniroute_free.read_providers():
+            if provider == "nvidia":
+                models = list(models) + ["nvidia/nvidia/llama-4-maverick"]
+            entries.append((provider, models))
+        violations = omniroute_free.check_opencode(entries, self.config())
+        self.assertTrue(any("llama-4-maverick" in violation for violation in violations))
+
+    def test_a_model_added_to_the_config_only_is_drift(self):
+        config = self.config()
+        config["provider"]["nvidia"]["whitelist"].append("nvidia/llama-4-maverick")
+        violations = omniroute_free.check_opencode(omniroute_free.read_providers(), config)
+        self.assertTrue(any("whitelist" in violation for violation in violations))
+
+    def test_a_wildcard_whitelist_is_drift(self):
+        config = self.config()
+        config["provider"]["omniroute"]["whitelist"] = ["*"]
+        violations = omniroute_free.check_opencode(omniroute_free.read_providers(), config)
+        self.assertTrue(any("any 'omniroute' model" in violation for violation in violations))
+
+    def test_a_provider_block_outside_the_allowlist_is_drift(self):
+        config = self.config()
+        config["provider"]["openrouter"] = {"whitelist": ["anything"]}
+        violations = omniroute_free.check_opencode(omniroute_free.read_providers(), config)
+        self.assertTrue(any("openrouter" in violation for violation in violations))
 
 
 class FreeOnly(unittest.TestCase):

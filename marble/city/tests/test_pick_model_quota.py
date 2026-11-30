@@ -21,7 +21,16 @@ spec.loader.exec_module(pick)
 
 DEEPSEEK = pick.PREFERRED
 ZEN_OTHER = "opencode/qwen3.6-plus-free"
-NVIDIA = pick.PROVIDERS[1][3][0]
+
+def _allowed(provider):
+    return next(models for name, _label, _shared, models in pick.PROVIDERS
+                if name == provider)
+
+
+NVIDIA = _allowed("nvidia")[0]
+GATEWAY_PROVIDER = "omniroute"
+GATEWAY = _allowed(GATEWAY_PROVIDER)[0]
+SERVED = "nvidia/nemotron-3-ultra-550b-a55b"
 QUOTA_TEXT = "Free usage limit reached. Your free usage will reset in 5 hours."
 # Supplied from OpenCode's production log; replayed here, never read from it.
 OBSERVED_QUOTA_TEXT = "AI_APICallError: Free usage limit reached..."
@@ -115,6 +124,27 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(kind, "quota")
         self.assertEqual(session, "ses_from_properties")
 
+    def test_openai_quota_shape_is_a_long_quota(self):
+        event = {"type": "error", "sessionID": "ses_openai",
+                 "error": {"name": "AI_APICallError",
+                           "data": {"statusCode": 429,
+                                    "message": "insufficient_quota: you exceeded your current quota"}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, _, session = pick.probe(NVIDIA)
+        self.assertEqual(kind, "quota")
+        self.assertEqual(session, "ses_openai")
+
+    def test_gateway_dry_answer_is_temporary_not_rejected(self):
+        event = {"type": "error", "sessionID": "ses_dry",
+                 "error": {"name": "APIError",
+                           "data": {"statusCode": 402,
+                                    "message": "no free model available: every upstream is out"}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, detail, session = pick.probe(GATEWAY)
+        self.assertEqual(kind, "temporary")
+        self.assertIn("no free model available", detail)
+        self.assertEqual(session, "ses_dry")
+
     def test_generic_503_is_temporary_not_quota(self):
         event = {"type": "error", "sessionID": "ses_503",
                  "error": {"name": "APIError",
@@ -162,7 +192,8 @@ class MainCase(unittest.TestCase):
         self.result = DoneCalled(outcome, summary, metadata or {}, root_metadata or {})
         raise self.result
 
-    def run_step(self, probes=None, models=None, beads=None, run_effect=None, env=None):
+    def run_step(self, probes=None, models=None, beads=None, run_effect=None, env=None,
+                 base=None, served=None):
         self.result = None
         self.probed = []
         self.runs = []
@@ -203,6 +234,11 @@ class MainCase(unittest.TestCase):
         environ.update(env or {})
         patches = [
             mock.patch.object(pick, "MODEL_FILE", self.model_file),
+            mock.patch.object(pick, "PASS_DIR", self.tmp / "pass"),
+            mock.patch.object(pick, "gateway_base",
+                              side_effect=lambda provider: base
+                              if provider == GATEWAY_PROVIDER else None),
+            mock.patch.object(pick, "served_upstream", return_value=served),
             mock.patch.object(pick.time, "monotonic", return_value=pick.START),
             mock.patch.object(pick, "bd_json", side_effect=fake_bd_json),
             mock.patch.object(pick, "free_models", side_effect=fake_free_models),
@@ -343,6 +379,67 @@ class MainCase(unittest.TestCase):
             run_effect=fail_event)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(set(self.quota_map(result)), {DEEPSEEK})
+
+    def test_zen_quota_falls_through_the_gateway_before_nvidia(self):
+        detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
+        result = self.run_step(
+            probes={DEEPSEEK: ("quota", detail, "ses_quota_1"),
+                    GATEWAY: ("ok", "answered the probe", None)},
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "omniroute": free(GATEWAY),
+                    "nvidia": free(NVIDIA)})
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, GATEWAY)
+        self.assertEqual(self.probed, [DEEPSEEK, GATEWAY])
+        self.assertEqual(set(self.quota_map(result)), {DEEPSEEK})
+
+    def test_a_gateway_model_outside_the_allowlist_is_never_probed(self):
+        result = self.run_step(
+            probes={GATEWAY: ("ok", "answered the probe", None)},
+            models={"opencode": free(),
+                    "omniroute": free("omniroute/gpt-4o", GATEWAY),
+                    "nvidia": free(NVIDIA)},
+            beads=[bead({DEEPSEEK: entry(later(6))}, "ma-old")])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, GATEWAY)
+        self.assertEqual(self.probed, [GATEWAY])
+
+    def test_a_dry_gateway_is_temporary_and_falls_to_nvidia(self):
+        result = self.run_step(
+            probes={GATEWAY: ("temporary",
+                              "APIError 503: no free model available", None),
+                    NVIDIA: ("ok", "answered the probe", None)},
+            models={"opencode": free(), "omniroute": free(GATEWAY),
+                    "nvidia": free(NVIDIA)},
+            beads=[bead({DEEPSEEK: entry(later(6))}, "ma-old")])
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.used, NVIDIA)
+        self.assertEqual(self.quota_map(result), {DEEPSEEK: entry(later(6))})
+        self.assertEqual(self.events, [])
+
+    def test_a_gateway_pick_records_the_served_upstream(self):
+        result = self.run_step(
+            probes={GATEWAY: ("ok", "answered the probe", None)},
+            models={"opencode": free(), "omniroute": free(GATEWAY),
+                    "nvidia": free(NVIDIA)},
+            base="http://omniroute:20129/v1", served=SERVED)
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.root_metadata[pick.GATEWAY_META_KEY], SERVED)
+        self.assertIn(f"Served by {SERVED}", result.summary)
+        proof = json.loads((self.tmp / "pass" / pick.PROOF_FILE).read_text())
+        self.assertEqual(proof["requested"], GATEWAY)
+        self.assertEqual(proof["served"], SERVED)
+        self.assertNotIn("api_key", json.dumps(proof))
+
+    def test_a_failed_proof_call_never_fails_the_pick(self):
+        result = self.run_step(
+            probes={GATEWAY: ("ok", "answered the probe", None)},
+            models={"opencode": free(), "omniroute": free(GATEWAY),
+                    "nvidia": free(NVIDIA)},
+            base="http://omniroute:20129/v1", served=None)
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(result.root_metadata, {pick.QUOTA_META_KEY: "{}",
+                                                "marble.model": GATEWAY})
+        self.assertFalse((self.tmp / "pass" / pick.PROOF_FILE).exists())
 
 
 def clip_text(text):
