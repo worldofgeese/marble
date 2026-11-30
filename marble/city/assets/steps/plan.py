@@ -13,7 +13,7 @@ It also writes source.md, the words the changes come from (the request, or the
 pass's focus), so the apply step can copy exact text that the plan summarized.
 
 A change is dropped, with its reason in the summary, when it names an unknown
-class, touches a claimed file or unit, leaves a path inside the repository,
+or retired class, touches a claimed file or unit, leaves a path inside the repository,
 has no check, changes the factory's image (marble/Containerfile: the
 factory steps own it), or is a migration or a deletion. Those two classes need the
 backup-first guard (run the volume's Zerobyte job, read the new snapshot back)
@@ -39,7 +39,14 @@ CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
 
 MAX_CHANGES = 3
 CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",
-           "version-bump", "migration", "deletion", "factory", "log-noise"}
+           "migration", "deletion", "factory", "log-noise"}
+# An exact image tag is not a change class (GLOSSARY.md, "Change class"): a unit's
+# image floats, or the unit carries a hold. The factory steps own the factory's
+# image and the tool versions its Containerfile pins, so no step bumps an image
+# version, and a plan that still names this class is refused by name (issue #832c.6.1).
+RETIRED = {"version-bump": "no class bumps an image version: a unit's image floats, or the "
+                           "unit carries a hold, and the factory steps own marble/Containerfile "
+                           "and the tool versions it pins"}
 NEEDS_BACKUP = {"migration", "deletion"}
 UNIT = re.compile(r"[\w@.-]+\.(service|timer|container|socket)")
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
@@ -113,6 +120,8 @@ def main():
     for n, change in enumerate(proposed if isinstance(proposed, list) else [], start=1):
         try:
             cls = str(change.get("class", "")).strip()
+            if cls in RETIRED:
+                raise ValueError(f"retired class {cls!r}: {RETIRED[cls]}")
             if cls not in CLASSES:
                 raise ValueError(f"unknown class {cls!r}")
             files = [clean_path(p) for p in change.get("files") or []]
