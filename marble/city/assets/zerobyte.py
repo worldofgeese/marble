@@ -8,10 +8,12 @@ never treats a POST response, lastBackupAt, or a warning snapshot as proof.
 
     zerobyte.py submit <job>          acknowledge a task ID and exit pending (4)
     zerobyte.py verify <job> <taskId> verify the exact task-linked receipt
-    zerobyte.py schedules [--file P] [--apply]
+    zerobyte.py schedules [--file P] [--apply] [--verify]
                                       diff the declarative schedules in
                                       assets/zerobyte-schedules.json against the
-                                      live jobs and, with --apply, write them
+                                      live jobs, with --apply write them, and
+                                      with --verify read every job back and
+                                      report the cron it now has
 
 verify accepts only a terminal successful task for the requested job, an exit
 code of zero, the fresh snapshot that task names, its published artifact
@@ -292,6 +294,13 @@ SCHEDULES_VERSION = 1
 MIN_SLOT_MINUTES = 5   # bead home-manager-832c.8.2 asks for 5-10 minutes apart
 NIGHT_END_HOUR = 6     # every derived slot must still land before 06:00 local
 DEFAULT_RETENTION = {"keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6}
+# Fields the server owns. Sending them back is ignored at best; the nested
+# volume/repository objects could write state this applier never read. A PATCH
+# carries the job's own editable fields plus the plan's change.
+READ_ONLY_FIELDS = frozenset({
+    "id", "shortId", "createdAt", "updatedAt", "lastBackupAt", "lastBackupError",
+    "lastBackupStatus", "nextBackupAt", "volume", "repository",
+})
 
 
 class ScheduleError(ValueError):
@@ -421,16 +430,47 @@ def _by_name(items, label):
     return indexed
 
 
+def _schedule_call(call_fn, method, path, key, body=None):
+    """Call the API for the schedule applier, keeping the server's error body.
+
+    `urllib`'s HTTPError stringifies to "HTTP Error 400: Bad Request"; the body
+    naming the rejected field lives only on the response. A failed write must
+    report that body, or a schema change is invisible without a live probe.
+    """
+    try:
+        return call_fn(method, path, key, body=body)
+    except urllib.error.HTTPError as error:
+        detail = ""
+        try:
+            detail = error.read().decode("utf-8", "replace").strip()
+        except (OSError, ValueError):
+            pass
+        raise ScheduleError(
+            f"{method} {path} was rejected with HTTP {error.code}"
+            + (f": {detail}" if detail else "")) from error
+
+
 def apply_schedule_changes(plan, changes, key, call_fn=None):
-    """Write the plan: PATCH changed jobs, POST missing ones. Idempotent."""
+    """Write the plan: PATCH changed jobs, POST missing ones. Idempotent.
+
+    PATCH is a full-object update: a body holding only the changed fields is
+    rejected with `path: ["repositoryId"]`. Each update therefore reads the
+    job first and sends that object back with the plan's fields merged in.
+    """
     call_fn = call_fn or call
     volumes = _by_name(call_fn("GET", "/volumes", key), "volume")
     repositories = _by_name(call_fn("GET", "/repositories", key), "repository")
     applied = []
     for change in changes:
         if change["action"] == "update":
-            call_fn("PATCH", "/backups/" + urllib.parse.quote(change["shortId"], safe=""),
-                    key, body=change["fields"])
+            path = "/backups/" + urllib.parse.quote(change["shortId"], safe="")
+            current = _schedule_call(call_fn, "GET", path, key)
+            if not isinstance(current, dict):
+                raise ScheduleError(f"GET {path} did not return a backup object")
+            body = {name: value for name, value in current.items()
+                    if name not in READ_ONLY_FIELDS}
+            body.update(change["fields"])
+            _schedule_call(call_fn, "PATCH", path, key, body=body)
             applied.append({"action": "update", "name": change["name"],
                             "fields": change["fields"]})
             continue
@@ -441,7 +481,7 @@ def apply_schedule_changes(plan, changes, key, call_fn=None):
         if repository is None:
             raise ScheduleError(
                 f"no repository named {change['repository']!r} for {change['name']}")
-        call_fn("POST", "/backups", key, body={
+        _schedule_call(call_fn, "POST", "/backups", key, body={
             "name": change["name"], "volumeId": volume.get("shortId"),
             "repositoryId": repository.get("id"), "enabled": change["enabled"],
             "cronExpression": change["cron"], "retentionPolicy": change["retention"]})
@@ -450,14 +490,34 @@ def apply_schedule_changes(plan, changes, key, call_fn=None):
     return applied
 
 
+def verify_schedule(plan, jobs):
+    """Re-read the live jobs and report the cron each declared job now has.
+
+    A PATCH response is not proof of the schedule: this reads the jobs back so
+    `--verify` shows the cron the server will actually run.
+    """
+    live = _by_name(jobs, "job")
+    report, ok = [], True
+    for desired in plan["jobs"]:
+        job = live.get(desired["name"])
+        cron = job.get("cronExpression") if job is not None else None
+        match = cron == desired["cron"]
+        ok = ok and match
+        report.append({"name": desired["name"],
+                       "shortId": job.get("shortId") if job is not None else None,
+                       "cron": cron, "expected": desired["cron"], "ok": match})
+    return {"ok": ok, "jobs": report}
+
+
 def schedules_command(args):
-    """`schedules [--file P] [--apply]`: print the diff, or write it.
+    """`schedules [--file P] [--apply] [--verify]`: print the diff, write it.
 
     Dry run by default. The first run against the live instance is the
     one-time manual step: it turns 18 jobs that all fire at 03:00 into slots
-    6 minutes apart. Re-running afterwards is a no-op.
+    6 minutes apart. Re-running afterwards is a no-op. `--verify` reads every
+    job back after the write and reports the cron it now has.
     """
-    path, apply = SCHEDULES_FILE, False
+    path, apply, verify = SCHEDULES_FILE, False, False
     rest = list(args)
     while rest:
         arg = rest.pop(0)
@@ -465,6 +525,8 @@ def schedules_command(args):
             apply = True
         elif arg == "--dry-run":
             apply = False
+        elif arg == "--verify":
+            verify = True
         elif arg == "--file" and rest:
             path = Path(rest.pop(0))
         else:
@@ -476,15 +538,23 @@ def schedules_command(args):
               file=sys.stderr)
         return 3
     key = KEY.read_text().strip()
-    planned = plan_schedule_changes(plan, call("GET", "/backups", key))
-    if not apply:
+    if not apply and not verify:
+        planned = plan_schedule_changes(plan, call("GET", "/backups", key))
         print(json.dumps({"applied": False, "slotMinutes": plan["slotMinutes"],
                           "timezone": plan["timezone"], **planned}, sort_keys=True))
         return 0
-    applied = apply_schedule_changes(plan, planned["changes"], key)
-    print(json.dumps({"applied": True, "changes": applied, "stale": planned["stale"]},
-                     sort_keys=True))
-    return 0
+    applied, stale = [], []
+    if apply:
+        planned = plan_schedule_changes(plan, call("GET", "/backups", key))
+        stale = planned["stale"]
+        applied = apply_schedule_changes(plan, planned["changes"], key)
+    result = {"applied": apply, "changes": applied, "stale": stale}
+    report = None
+    if verify:
+        report = verify_schedule(plan, call("GET", "/backups", key))
+        result["verify"] = report
+    print(json.dumps(result, sort_keys=True))
+    return 0 if report is None or report["ok"] else 1
 
 
 def verify_command(job, key, task_id):

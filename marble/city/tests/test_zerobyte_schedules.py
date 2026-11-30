@@ -10,11 +10,16 @@ diff so a later edit cannot quietly bring the burst back.
 
 No API, no key, no container: the live job list is built in memory.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 sys.path.insert(0, str(ASSETS))
@@ -41,6 +46,7 @@ DAILY_NAMES = [
     "Marble Dolt Backup - Daily",
 ]
 RETIRED = "PG logical one-shot proof 20261126-f25e2a49"
+REPOSITORY_ID = "019edf3d-65b0-7000-ab81-5d0487178f4d"
 
 EXPECTED_CRON = [
     "0 3 * * *", "6 3 * * *", "12 3 * * *", "18 3 * * *", "24 3 * * *",
@@ -60,19 +66,38 @@ def live_jobs(cron=BURST_CRON):
     jobs = []
     for number, name in enumerate(DAILY_NAMES, start=1):
         jobs.append({"id": number, "shortId": f"job{number}", "name": name,
+                     "volumeId": 1, "repositoryId": REPOSITORY_ID,
                      "enabled": name != "Mother Recovery - Checkpoints",
                      "cronExpression": cron,
                      "retentionPolicy": {"keepLast": 3, "keepDaily": 7,
-                                         "keepWeekly": 4, "keepMonthly": 6}})
+                                         "keepWeekly": 4, "keepMonthly": 6},
+                     "excludePatterns": [], "oneFileSystem": False,
+                     "lastBackupAt": 1796004998511, "lastBackupStatus": "success",
+                     "lastBackupError": None, "nextBackupAt": 1796090400000,
+                     "createdAt": 1781862329000, "updatedAt": 1796004998511,
+                     "volume": {"id": 1, "shortId": "YfPVngAR",
+                                "name": "OpenClaw Data"}})
     jobs.append({"id": 20, "shortId": "ukQrVv-m", "name": RETIRED, "enabled": False,
                  "cronExpression": "", "retentionPolicy": {"keepLast": 7}})
     return jobs
 
 
-class FakeApi:
-    """Records calls; returns the volumes and repositories the live API does."""
+def http_error(code, payload):
+    """An HTTPError the way urllib raises it, body included."""
+    return urllib.error.HTTPError(
+        "http://zerobyte:4096/api/v1", code, "Bad Request", {},
+        io.BytesIO(json.dumps(payload).encode("utf-8")))
 
-    def __init__(self, volumes=None, repositories=None):
+
+class FakeApi:
+    """Records calls and enforces the schema the live API enforces.
+
+    Measured live on 2026-11-30: PATCH is a full-object update. A body holding
+    only the changed fields is rejected 400 with `path: ["repositoryId"]`; a
+    body holding the GET'd job merged with the change is accepted.
+    """
+
+    def __init__(self, volumes=None, repositories=None, jobs=None):
         self.calls = []
         self.volumes = volumes if volumes is not None else [
             {"id": 1, "shortId": "YfPVngAR", "name": "OpenClaw Data"},
@@ -80,9 +105,11 @@ class FakeApi:
             {"id": 18, "shortId": "W8GaQvDr", "name": "Mother Recovery Staging"},
         ]
         self.repositories = repositories if repositories is not None else [
-            {"id": "019edf3d-65b0-7000-ab81-5d0487178f4d", "name": "Mother NAS"},
+            {"id": REPOSITORY_ID, "name": "Mother NAS"},
             {"id": "01a19715-488c-7560-acac-de7971b772a8", "name": "Mother Recovery (l-k)"},
         ]
+        self.jobs = {job["shortId"]: dict(job)
+                     for job in (live_jobs() if jobs is None else jobs)}
 
     def __call__(self, method, path, key, stream=False, timeout=None, body=None):
         self.calls.append({"method": method, "path": path, "body": body})
@@ -90,6 +117,23 @@ class FakeApi:
             return self.volumes
         if path == "/repositories":
             return self.repositories
+        if path.startswith("/backups/"):
+            job = self.jobs.get(path.rsplit("/", 1)[1])
+            if job is None:
+                raise http_error(404, {"error": "not found", "success": False})
+            if method == "GET":
+                return dict(job)
+            if method == "PATCH":
+                if not isinstance(body, dict) or not body.get("repositoryId"):
+                    raise http_error(400, {
+                        "data": body or {},
+                        "error": [{"expected": "string", "code": "invalid_type",
+                                   "path": ["repositoryId"],
+                                   "message": "Invalid input: expected string, "
+                                              "received undefined"}],
+                        "success": False})
+                job.update(body)
+                return dict(job)
         return None
 
 
@@ -214,17 +258,43 @@ class ApplyTest(unittest.TestCase):
     def setUp(self):
         self.plan = zerobyte.load_schedule_plan(SCHEDULES)
 
-    def test_an_update_patches_only_the_cron(self):
+    def test_an_update_merges_the_change_into_the_job_it_read(self):
         api = FakeApi()
         planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
         applied = zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
                                                  call_fn=api)
         patches = [call for call in api.calls if call["method"] == "PATCH"]
         self.assertEqual(len(patches), len(EXPECTED_CRON) - 1)
-        self.assertTrue(all(set(call["body"]) == {"cronExpression"} for call in patches))
+        first = patches[0]["body"]
+        self.assertEqual(first["cronExpression"], "6 3 * * *")
+        self.assertEqual(first["repositoryId"], REPOSITORY_ID)
+        self.assertEqual(first["name"], "FoundryVTT Data - Daily")
+        self.assertEqual(first["retentionPolicy"]["keepDaily"], 7)
+        self.assertIs(first["oneFileSystem"], False)
+        self.assertEqual(set(first) & zerobyte.READ_ONLY_FIELDS, set())
         self.assertEqual(patches[0]["path"], "/backups/job2")
+        # One read per changed job, immediately before its write.
+        reads = [call["path"] for call in api.calls
+                 if call["method"] == "GET" and call["path"].startswith("/backups/")]
+        self.assertEqual(reads, [f"/backups/job{number}"
+                                 for number in range(2, len(EXPECTED_CRON) + 1)])
         self.assertFalse([call for call in api.calls if call["method"] == "POST"])
         self.assertEqual(len(applied), len(EXPECTED_CRON) - 1)
+
+    def test_a_rejected_write_reports_the_server_body(self):
+        # A job the server returns without repositoryId: the merge cannot invent
+        # one, so the PATCH is rejected exactly like the live 400 was.
+        bare = [{name: value for name, value in job.items() if name != "repositoryId"}
+                for job in live_jobs()]
+        api = FakeApi(jobs=bare)
+        planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
+        with self.assertRaises(zerobyte.ScheduleError) as raised:
+            zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
+                                            call_fn=api)
+        message = str(raised.exception)
+        self.assertIn("HTTP 400", message)
+        self.assertIn("repositoryId", message)
+        self.assertIn("invalid_type", message)
 
     def test_a_create_resolves_volume_and_repository_by_name(self):
         api = FakeApi()
@@ -259,6 +329,34 @@ class ApplyTest(unittest.TestCase):
         self.assertFalse([call for call in api.calls if call["method"] in ("POST", "PATCH")])
 
 
+class VerifyTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = zerobyte.load_schedule_plan(SCHEDULES)
+
+    def test_verify_reports_the_cron_each_job_now_has(self):
+        api = FakeApi()
+        planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
+        zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key", call_fn=api)
+        report = zerobyte.verify_schedule(self.plan, list(api.jobs.values()))
+        self.assertTrue(report["ok"])
+        self.assertEqual([job["cron"] for job in report["jobs"]], EXPECTED_CRON)
+
+    def test_verify_fails_before_the_stagger_is_applied(self):
+        report = zerobyte.verify_schedule(self.plan, live_jobs())
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["jobs"][0]["ok"])  # slot 0 already fires at 03:00
+        self.assertFalse(report["jobs"][1]["ok"])
+
+    def test_verify_reports_a_missing_job(self):
+        jobs = [job for job in live_jobs() if job["name"] != "Garage Data - Daily"]
+        report = zerobyte.verify_schedule(self.plan, jobs)
+        self.assertFalse(report["ok"])
+        missing = [job for job in report["jobs"]
+                   if job["name"] == "Garage Data - Daily"][0]
+        self.assertIsNone(missing["cron"])
+        self.assertFalse(missing["ok"])
+
+
 class CommandTest(unittest.TestCase):
     def test_a_bad_flag_is_usage(self):
         self.assertEqual(zerobyte.schedules_command(["--nope"]), 2)
@@ -266,6 +364,30 @@ class CommandTest(unittest.TestCase):
     def test_a_missing_file_is_an_error_not_a_traceback(self):
         with self.assertRaises(OSError):
             zerobyte.load_schedule_plan(Path("/nonexistent/zerobyte-schedules.json"))
+
+    def test_apply_then_verify_prints_the_new_crons(self):
+        api = FakeApi()
+
+        def fake_call(method, path, key, stream=False, timeout=None, body=None):
+            if path == "/backups":
+                return [dict(job) for job in api.jobs.values()]
+            return api(method, path, key, body=body)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".key") as handle:
+            handle.write("test-key")
+            handle.flush()
+            out = io.StringIO()
+            with mock.patch.object(zerobyte, "call", fake_call), \
+                    mock.patch.object(zerobyte, "KEY", Path(handle.name)), \
+                    contextlib.redirect_stdout(out):
+                code = zerobyte.schedules_command(["--apply", "--verify"])
+        self.assertEqual(code, 0)
+        printed = json.loads(out.getvalue())
+        self.assertTrue(printed["applied"])
+        self.assertEqual(len(printed["changes"]), len(EXPECTED_CRON) - 1)
+        self.assertTrue(printed["verify"]["ok"])
+        self.assertEqual([job["cron"] for job in printed["verify"]["jobs"]],
+                         EXPECTED_CRON)
 
 
 if __name__ == "__main__":
