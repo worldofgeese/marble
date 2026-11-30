@@ -85,13 +85,19 @@ sentence over 20 words (split it), no `etc.` or `e.g.`, no semicolon, no contrac
 
 If the focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
 3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
-for an open log-pattern issue, a restart of a failed unit, a pinned-tag bump inside its
-major version, or a docs fix. Plan no migration and no deletion: the backup-first and
-rehearsal guards they need aren't built yet, and the plan step drops them. Plan no change to the factory's
+for an open log-pattern issue, a restart of a failed unit, a hold where the release notes
+show a break, a config or docs fix, or a move from an exact image tag to a floating one.
+Plan no version bump of an image tag. Every image that is not a database floats: a registry
+image with `AutoUpdate=registry`, an image built here with `AutoUpdate=local` and the weekly
+rebuild. Plan no migration and no deletion: the backup-first and rehearsal guards they need
+aren't built yet, and the plan step drops them. Plan no change to the factory's
 image (`marble/Containerfile` and its tag): the post-update pass's factory steps build, rehearse
-and ship it, and the plan step drops such a change. Registry digests need no change: the nightly `podman auto-update`
-applies them. Before the nightly updates (pre-update), prefer holds, backups and reading
-what the updates bring; start no migration or deletion after 23:15 UTC.
+and ship it, and the plan step drops such a change. Registry digests and floating tags need
+no change: the nightly `podman auto-update` applies them. Plan no change to a database image
+(PostgreSQL, Redis, TimescaleDB): it carries no `AutoUpdate=`, and a new major moves only
+through the migration workflow, which is not built yet. Before the nightly updates
+(pre-update), prefer holds, backups and reading what the updates bring. Start no migration or
+deletion after 23:15 UTC.
 
 For each change, find the files in `/srv/marble/openclaw-config` that hold it (grep
 `AGENTS.md` and `openclaw.quadlets`), and write its check: one shell command that runs on
@@ -118,7 +124,9 @@ Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
                   "files": ["openclaw.quadlets"], "units": ["foo.service"], "check": "...", "issue": 123}]}
 
 `class` is one of log-noise, docs, config, security, secret, suppression, restart, hold,
-version-bump, migration, deletion or factory; `issue` is the log-pattern issue, if any.
+migration, deletion or factory; `issue` is the log-pattern issue, if any.
+A hold needs its reason, its lift condition and an issue URL in the plan, and the file that
+carries the `# marble-hold:` line.
 Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`). Then close this bead with
 `gc.outcome=pass`.
 """

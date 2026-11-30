@@ -31,9 +31,16 @@ claimed bead. Read it with `bd show <bead id>`: the description is the task, and
 - `AGENTS.md` in the clone is the stack's manual. Search it (`grep -n`) for the sections a
   task needs instead of reading all of it.
 - Guards: never remove a health check or a verification step; never move a service to a
-  paid model, plan or provider, and never buy anything; never tag or replace an image that
+  paid model, plan or provider, and never buy anything; never rebuild into an image tag that
   a live unit uses. Another agent's uncommitted files in `~/openclaw-config` on the host
   are its claim: leave those files and their units alone.
+- Images float. Every image that is not a database follows a moving tag: `AutoUpdate=registry`
+  for a registry image, and `AutoUpdate=local` plus the weekly rebuild for an image built
+  here. Never plan an exact tag, and never bump one: there is no "pinned-tag bump" class.
+  Pointing a pinned unit at a floating tag is the allowed change. If a release note warns of
+  a break, plan a hold with a reason, a lift condition and an issue URL. Database images
+  (PostgreSQL, Redis, TimescaleDB) carry no `AutoUpdate=` and move only through the migration
+  workflow, which is not built yet: plan none.
 - Never push, deploy or restart anything yourself unless the step says so: the pass's
   scripts do that and undo a change whose check fails.
 - Write every text that a person reads with the `simple-english` skill, in Plain mode.
