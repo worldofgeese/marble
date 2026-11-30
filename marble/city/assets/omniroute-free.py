@@ -8,8 +8,12 @@ cost, no payment method, no sign-up).  This helper derives the gateway's
 cannot drift from the allowlist by hand and there is no second model list to
 maintain, and it keeps the provider connections that serve those models:
 
-    omniroute-free.py             plan the gateway changes; write nothing
-    omniroute-free.py --apply     create missing connections, upsert the combo
+    omniroute-free.py [--ranking FILE]
+                                  plan the gateway changes; write nothing
+    omniroute-free.py --apply [--ranking FILE]
+                                  create missing connections, re-push a stored
+                                  key the gateway's own test refuses, upsert
+                                  the combo
     omniroute-free.py --verify    read the state back and prove the guard
     omniroute-free.py --check-free-only [--catalog FILE]
                                   reject any connection or combo model that is
@@ -17,6 +21,12 @@ maintain, and it keeps the provider connections that serve those models:
     omniroute-free.py --check-opencode
                                   the config's provider whitelists against the
                                   same allowlist (bead 832c.10.8)
+
+`--ranking FILE` (bead home-manager-832c.10.11) takes the combo's order from
+the model ranking the city renders (`/srv/marble/state/models/model-ranking.json`):
+the ranking decides which allowlist model comes first, and PROVIDERS still
+decides which models may be in the combo at all.  A ranking that names no
+allowlist model is refused rather than silently falling back to provider order.
 
 A PROVIDERS entry with an explicit model list becomes combo models verbatim;
 those ids already carry their `provider/model` prefix.  An entry with no model
@@ -287,8 +297,63 @@ def combo_model_refs(combo):
     return refs
 
 
-def plan_changes(defs, models, state):
-    """Diff the definitions against the live gateway state; write nothing."""
+def ranking_models(path, allow):
+    """The combo order the ranking chose, kept to the allowlist membership.
+
+    `allow` is what `combo_models` derived from PROVIDERS: the ranking decides
+    the order and may leave out a model it has retired, but it can never add a
+    model the allowlist does not hold (bead home-manager-832c.10.11).
+    """
+    try:
+        document = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise Drift(f"cannot read the ranking {path}: {e}") from e
+    order = [ref for ref in (document.get("combo") or []) if isinstance(ref, str)]
+    known = set(allow)
+    chosen = [ref for ref in order if ref in known]
+    if not chosen:
+        raise Drift(f"the ranking {path} names no allowlist model")
+    return chosen
+
+
+def probe_connections(api, state, defs, send=None):
+    """Test each stored connection's own credential; (broken, tests).
+
+    The gateway's connection test is the only witness to a stored key: the
+    secret the deployment mounts can be right while the connection holds an
+    older one, and `call_logs` then shows 401 until someone re-pushes it. A
+    provider whose test answers anything but 401, 403 or success=false is left
+    alone, so a healthy gateway still reports nothing to change.
+    """
+    send = send or (lambda ident: request(
+        f"{api.base}/api/providers/{ident}/test", "POST", {},
+        timeout=SHORT_TIMEOUT, opener=api.opener))
+    declared = {conn["provider"] for conn in defs["connections"]}
+    broken, tests = {}, {}
+    for conn in state.get("connections") or []:
+        provider = conn.get("provider")
+        if provider not in declared:
+            continue
+        ident = conn.get("id") or provider
+        try:
+            status, payload = send(ident)
+        except Unreachable:
+            tests[provider] = {"status": None, "ok": False}
+            continue
+        ok = status == 200 and (payload or {}).get("success") is not False
+        tests[provider] = {"status": status, "ok": ok}
+        if status in (401, 403) or (status == 200 and not ok):
+            broken[provider] = status
+    return broken, tests
+
+
+def plan_changes(defs, models, state, broken=()):
+    """Diff the definitions against the live gateway state; write nothing.
+
+    A connection the gateway tested as broken is updated with its credential
+    re-pushed even when its name and url match, so `--apply` repairs a stale
+    stored key instead of reporting it unchanged.
+    """
     live = {conn.get("provider"): conn for conn in state.get("connections") or []}
     create, update, unchanged = [], [], []
     for conn in defs["connections"]:
@@ -305,8 +370,12 @@ def plan_changes(defs, models, state):
             drift.append("url")
         if (have.get("name") or "") not in ("", want["name"]):
             drift.append("name")
+        rekey = conn["provider"] in broken
+        if rekey:
+            drift.append("credential")
         if drift:
-            update.append(dict(want, id=have.get("id") or conn["provider"], drift=drift))
+            update.append(dict(want, id=have.get("id") or conn["provider"],
+                               drift=drift, rekey=rekey))
         else:
             unchanged.append(conn["provider"])
     declared = {conn["provider"] for conn in defs["connections"]}
@@ -362,13 +431,21 @@ def apply_changes(plan, defs, call, secret=read_secret):
             continue
         changes.append({"action": "created", "provider": want["provider"]})
     for want in plan["update"]:
+        body = {"name": want["name"], "url": want["url"]}
+        if want.get("rekey"):
+            name = secrets.get(want["provider"])
+            if not name:
+                failed.append({"provider": want["provider"],
+                               "error": "no credential in the definitions"})
+                continue
+            body["apiKey"] = secret(name)
         try:
-            call("PATCH", f"/api/providers/{want['id']}",
-                 {"name": want["name"], "url": want["url"]})
+            call("PATCH", f"/api/providers/{want['id']}", body)
         except Rejected as e:
             failed.append({"provider": want["provider"], "error": str(e)[:200]})
             continue
-        changes.append({"action": "updated", "provider": want["provider"]})
+        changes.append({"action": "rekeyed" if want.get("rekey") else "updated",
+                        "provider": want["provider"]})
     combo = plan["combo"]
     models = served_models(combo["models"], failed)
     if not models:
@@ -543,7 +620,7 @@ def guard_proof(inference, key, combo, models):
 
 def main():
     args = sys.argv[1:]
-    defs_path, catalog_path = DEFS_FILE, None
+    defs_path, catalog_path, ranking_path = DEFS_FILE, None, None
     apply, verify, check, check_config, gateway = False, False, False, False, None
     while args:
         arg = args.pop(0)
@@ -559,6 +636,8 @@ def main():
             defs_path = Path(args.pop(0))
         elif arg == "--catalog" and args:
             catalog_path = Path(args.pop(0))
+        elif arg == "--ranking" and args:
+            ranking_path = Path(args.pop(0))
         elif arg == "--gateway" and args:
             gateway = args.pop(0)
         else:
@@ -581,7 +660,8 @@ def main():
     try:
         defs = read_defs(defs_path)
         entries = read_providers(PICK_MODEL)
-        models = combo_models(entries, defs)
+        allowlist = combo_models(entries, defs)
+        models = ranking_models(ranking_path, allowlist) if ranking_path else allowlist
     except (Drift, OSError, ValueError) as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return 1
@@ -601,8 +681,11 @@ def main():
         api = Api(gateway or defs["gateway"], password)
         api.login()
         state = read_state(api, defs)
-        plan = plan_changes(defs, models, state)
-        result = {"applied": False, "models": models, "plan": plan}
+        broken, tests = probe_connections(api, state, defs)
+        plan = plan_changes(defs, models, state, broken)
+        result = {"applied": False, "models": models, "plan": plan,
+                  "connectionTests": tests,
+                  "droppedByRanking": sorted(set(allowlist) - set(models))}
         if check:
             violations, notes = check_free_only(
                 entries, defs, api.call("GET", "/api/pricing/models", timeout=SHORT_TIMEOUT),
@@ -621,6 +704,8 @@ def main():
             result["remaining"] = {"create": remaining["create"],
                                    "update": remaining["update"],
                                    "combo": remaining["combo"]["action"]}
+            result["repaired"] = [want["provider"] for want in plan["update"]
+                                  if want.get("rekey")]
         if verify:
             state = read_state(api, defs)
             result["state"] = state

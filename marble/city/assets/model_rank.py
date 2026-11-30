@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Render Marble's free-model ranking from the checked-in evidence floor
+(bead home-manager-832c.10.11).
+
+The combo `marble-free` used to be written in provider groups, strongest
+provider first, so its order was an accident of how the definitions file was
+laid out. This script derives the one thing the combo needs — the order — from
+evidence:
+
+    human_pin   a person overrode the model's place (tiers.json)
+    cited       a measured number in assets/model-rank.json, newest source first
+    classified  a pass put the model on a tier with a recorded reason
+    unranked    nothing vouches for it: last, in catalog order, never promoted
+
+`assets/model_catalog.py` writes the catalog this reads; when it is absent the
+checked-in evidence and the pass's own tier file still produce a ranking.
+
+    model_rank.py                 render, write model-ranking.json and *.prev.json
+    model_rank.py --check         compare the stored ranking with a fresh render
+    model_rank.py --status        the condition order's check: exit 0 = a pass is due
+    model_rank.py --needs-classify  the model step's gate: the ids no rule covers
+
+Exit codes, shared with the condition order and the pass steps:
+
+    0   rendered / current in --check / a pass is due in --status
+    1   the ranking changed in --check / current in --status / nothing to classify
+    75  the state directory is not writable: nothing was written
+    78  the evidence table, the catalog or the tier file is unusable
+
+The renderer reads no credential and writes none: every file it touches holds
+model ids, dates and numbers (docs/adr/0003).
+"""
+import ast
+import json
+import os
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+
+ASSETS = Path(__file__).resolve().parent
+EVIDENCE_FILE = ASSETS / "model-rank.json"
+PICK_MODEL = ASSETS / "steps" / "pick-model.py"
+STATE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models")
+RANKING_FILE = STATE / "model-ranking.json"
+PREV_FILE = STATE / "ranking.prev.json"
+CATALOG_FILE = STATE / "catalog.json"
+TIERS_FILE = STATE / "tiers.json"
+
+TTL_DAYS = 90
+SCHEMA = 1
+
+
+class Bad(Exception):
+    """An input the renderer refuses to guess about (exit 78)."""
+
+
+# --- inputs ---------------------------------------------------------------
+
+def read_json(path, what):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise Bad(f"{what} {path}: {e}") from e
+
+
+def read_optional(path, what, default):
+    """A file a pass may not have written yet; a corrupt one is still refused."""
+    if not Path(path).exists():
+        return default
+    return read_json(path, what)
+
+
+def as_day(value, what):
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError as e:
+        raise Bad(f"{what}: {value!r} is not an ISO day") from e
+
+
+def normalize(raw, rule, sources):
+    """Map a source's own number onto the shared 0-100 scale."""
+    kind = rule.get("kind")
+    if kind == "linear":
+        lo, hi = rule["from"]
+        to_lo, to_hi = rule["to"]
+        position = (float(raw) - float(lo)) / (float(hi) - float(lo))
+    elif kind == "aa-to-elo":
+        elo = float(rule["intercept"]) + float(rule["slope"]) * float(raw)
+        target = rule.get("then")
+        if target not in sources:
+            raise Bad(f"source {target!r} is missing from the table")
+        return normalize(elo, sources[target]["normalize"], sources)
+    else:
+        raise Bad(f"unknown normalization {kind!r}")
+    # No ceiling: a source may publish above the band it is normalized on, and a
+    # linear map keeps the order either way. Nothing goes below the floor.
+    return round(max(to_lo, to_lo + position * (to_hi - to_lo)), 2)
+
+
+def evidence(table, today):
+    """Validate the checked-in floor and return ref -> entry with its score."""
+    sources = table.get("sources")
+    models = table.get("models")
+    if not isinstance(sources, dict) or not sources:
+        raise Bad("model-rank.json: no sources")
+    if not isinstance(models, dict) or not models:
+        raise Bad("model-rank.json: no models")
+    out = {}
+    for ref, entry in models.items():
+        if not isinstance(entry, dict):
+            raise Bad(f"{ref}: not an object")
+        source = entry.get("source")
+        if source not in sources:
+            raise Bad(f"{ref}: source {source!r} is not in sources")
+        note = str(entry.get("note") or "").strip()
+        if not note:
+            raise Bad(f"{ref}: the note is blank, so the row cannot be audited")
+        observed = as_day(entry.get("observed"), f"{ref}: observed")
+        expires = observed + timedelta(days=TTL_DAYS)
+        if entry.get("expires") != expires.isoformat():
+            raise Bad(f"{ref}: expires {entry.get('expires')!r} is not "
+                      f"{expires.isoformat()} (observed + {TTL_DAYS} days)")
+        score = normalize(entry.get("raw"), sources[source]["normalize"], sources)
+        declared = entry.get("score")
+        if not isinstance(declared, (int, float)) or abs(declared - score) > 0.01:
+            raise Bad(f"{ref}: score {declared!r} is not {score} for raw "
+                      f"{entry.get('raw')!r} from {source}")
+        out[ref] = {"score": score, "source": source, "observed": observed.isoformat(),
+                    "fresh": expires >= today, "note": note}
+    return out
+
+
+def catalog_refs(catalog):
+    """The catalog's refs in catalog order, and the ids it saw disappear."""
+    order = []
+    providers = (catalog or {}).get("providers") or {}
+    for name, block in providers.items():
+        if not isinstance(block, dict):
+            raise Bad(f"catalog: provider {name!r} is not an object")
+        for model in block.get("models") or []:
+            if not isinstance(model, str):
+                raise Bad(f"catalog: provider {name!r} lists a non-string model")
+            ref = f"{name}/{model}"
+            if ref not in order:
+                order.append(ref)
+    retired = {ref: stamp for ref, stamp in ((catalog or {}).get("retired") or {}).items()}
+    return order, retired
+
+
+def tier_rules(table, sources, today):
+    """The pass's own vouchers: human pins and classified tiers, if fresh."""
+    models = (table or {}).get("models") or {}
+    scale = ((sources.get("tiers") or {}).get("scale")
+             or ((table or {}).get("scale") or {}))
+    out = {}
+    for ref, entry in models.items():
+        if not isinstance(entry, dict):
+            raise Bad(f"tiers: {ref} is not an object")
+        status = entry.get("status")
+        if status == "human_pin":
+            out[ref] = {"group": 0, "position": int(entry.get("rank") or 999),
+                        "score": None, "reason": entry.get("reason") or ""}
+        elif status == "classified":
+            tier = str(entry.get("tier"))
+            at = as_day(entry.get("at"), f"tiers: {ref} at")
+            if at + timedelta(days=TTL_DAYS) < today:
+                continue
+            if tier not in scale:
+                raise Bad(f"tiers: {ref} has tier {tier!r}, not one of {sorted(scale)}")
+            out[ref] = {"group": 2, "position": -float(scale[tier]),
+                        "score": float(scale[tier]), "tier": tier,
+                        "reason": entry.get("reason") or ""}
+        elif status in (None, "unranked", "retired"):
+            continue
+        else:
+            raise Bad(f"tiers: {ref} has status {status!r}")
+    return out
+
+
+def allowlist(path=PICK_MODEL, defs=ASSETS / "omniroute-free.json"):
+    """The model ids PROVIDERS allows, in its order — the combo's membership.
+
+    Mirrors `combo_models` in assets/omniroute-free.py: the gateway's own combo
+    entry is skipped, because a combo cannot hold itself.
+    """
+    try:
+        gateway = json.loads(Path(defs).read_text()).get("gateway_provider") or "omniroute"
+    except (OSError, ValueError):
+        gateway = "omniroute"
+    try:
+        tree = ast.parse(Path(path).read_text())
+    except (OSError, SyntaxError) as e:
+        raise Bad(f"{path}: {e}") from e
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", None) == "PROVIDERS" for t in node.targets):
+            try:
+                rows = ast.literal_eval(node.value)
+            except (ValueError, SyntaxError) as e:
+                raise Bad(f"PROVIDERS in {path}: {e}") from e
+            return [ref for row in rows if row[0] != gateway for ref in (row[3] or [])]
+    raise Bad(f"{path}: no PROVIDERS")
+
+
+# --- the ranking ----------------------------------------------------------
+
+def build(evidence_table, catalog, tiers_table, today, allowed=None):
+    """The ranking document. Deterministic: the same inputs give the same bytes."""
+    sources = evidence_table
+    cited = evidence(sources, today)
+    order, retired = catalog_refs(catalog)
+    allowed = allowlist() if allowed is None else list(allowed)
+    rules = tier_rules(tiers_table, sources, today)
+
+    listed = set(order)
+    # The ranking exists to order the combo, so it lists the allowlist's models
+    # plus every model the evidence table or a pass vouches for: ranking the
+    # gateway's whole catalog (500-odd ids on this deployment) would make the
+    # pass pay for tiers it can never route to. A retired model leaves the
+    # ranking even when the allowlist still names it, and a model nobody
+    # vouches for is placed last, in catalog order, instead of being sorted away.
+    wanted = set(allowed) | set(cited) | set(rules)
+    refs = [ref for ref in order if ref not in retired and ref in wanted]
+    for pool in (allowed, cited, rules):
+        for ref in pool:
+            if ref not in refs and ref not in retired:
+                refs.append(ref)
+    position = {ref: i for i, ref in enumerate(refs)}
+
+    rows = []
+    for ref in refs:
+        rule = rules.get(ref)
+        cited_entry = cited.get(ref)
+        if rule and rule["group"] == 0:
+            row = {"ref": ref, "status": "human_pin", "score": cited_entry["score"]
+                   if cited_entry else rule["score"], "source": "human_pin",
+                   "reason": rule["reason"]}
+            key = (0, rule["position"], position[ref])
+        elif cited_entry:
+            row = {"ref": ref, "status": "ranked", "score": cited_entry["score"],
+                   "source": cited_entry["source"], "observed": cited_entry["observed"],
+                   "fresh": cited_entry["fresh"], "note": cited_entry["note"]}
+            key = (1, -cited_entry["score"], position[ref])
+        elif rule and rule["group"] == 2:
+            row = {"ref": ref, "status": "classified", "score": rule["score"],
+                   "source": "tier", "tier": rule["tier"], "reason": rule["reason"]}
+            key = (2, -rule["score"], position[ref])
+        else:
+            row = {"ref": ref, "status": "unranked", "score": None, "source": None,
+                   "reason": "no entry in model-rank.json and no tier from a pass"}
+            key = (3, 0, position[ref])
+        row["catalog"] = ref in listed
+        rows.append((key, row))
+
+    rows.sort(key=lambda pair: pair[0])
+    models = [row for _key, row in rows]
+    ranked = [row["ref"] for row in models if row["status"] != "unranked"]
+    unranked = [row["ref"] for row in models if row["status"] == "unranked"]
+    known = set(allowed)
+    combo = [ref for ref in ranked + unranked if ref in known]
+    return {
+        "schema": SCHEMA,
+        "ranked_at": today.isoformat(),
+        "basis": {"evidence": EVIDENCE_FILE.name, "ttl_days": TTL_DAYS,
+                  "tiers": TIERS_FILE.name, "catalog": CATALOG_FILE.name},
+        "head": combo[0] if combo else (ranked[0] if ranked else None),
+        "models": models,
+        "order": [row["ref"] for row in models],
+        "combo": combo,
+        "unranked": unranked,
+        "counts": {"models": len(models), "ranked": len(ranked),
+                   "unranked": len(unranked), "combo": len(combo)},
+        "dropped": sorted(known - set(combo)),
+    }
+
+
+def core(document):
+    """The part --check compares: everything but the day it was rendered."""
+    return {key: value for key, value in document.items() if key != "ranked_at"}
+
+
+def differences(old, new):
+    """The first few lines that say why a stored ranking is out of date."""
+    lines = []
+    if old.get("head") != new.get("head"):
+        lines.append(f"head {old.get('head')} -> {new.get('head')}")
+    old_order, new_order = old.get("order") or [], new.get("order") or []
+    if old_order != new_order:
+        moved = [ref for ref in new_order if ref in old_order and
+                 old_order.index(ref) != new_order.index(ref)]
+        lines.append(f"order changed ({len(moved)} moved, "
+                     f"{len(new_order) - len(old_order)} added)")
+    if (old.get("unranked") or []) != (new.get("unranked") or []):
+        lines.append(f"unranked {len(old.get('unranked') or [])} -> "
+                     f"{len(new.get('unranked') or [])}")
+    for key in ("counts", "dropped"):
+        if old.get(key) != new.get(key):
+            lines.append(f"{key} {old.get(key)} -> {new.get(key)}")
+    return lines or ["the stored ranking does not match a fresh render"]
+
+
+# --- commands -------------------------------------------------------------
+
+def inputs(state=STATE, evidence_file=EVIDENCE_FILE):
+    table = read_json(evidence_file, "evidence table")
+    catalog = read_optional(Path(state) / "catalog.json", "catalog", {})
+    tiers = read_optional(Path(state) / "tiers.json", "tier file", {})
+    return table, catalog, tiers
+
+
+def render(today=None, state=STATE, evidence_file=EVIDENCE_FILE, allowed=None):
+    table, catalog, tiers = inputs(state, evidence_file)
+    return build(table, catalog, tiers, today or date.today(), allowed)
+
+
+def candidates(document, table, tiers):
+    """The catalog ids no rule covers: what only a model step can vouch for."""
+    cited = set((table.get("models") or {}))
+    vouched = set((tiers or {}).get("models") or {})
+    return [row["ref"] for row in document["models"]
+            if row["status"] == "unranked" and row["catalog"]
+            and row["ref"] not in cited and row["ref"] not in vouched]
+
+
+def movement(previous, document):
+    """How this ranking differs from the one before it, for the report line."""
+    before = [row["ref"] for row in (previous or {}).get("models") or []]
+    after = document["order"]
+    common = [ref for ref in after if ref in before]
+    moved = [ref for ref in common if before.index(ref) != after.index(ref)]
+    previous_head = (previous or {}).get("head") or None
+    return {"moved": len(moved), "previousHead": previous_head,
+            "headChanged": bool(previous_head and previous_head != document["head"]),
+            "added": [ref for ref in after if ref not in before],
+            "gone": [ref for ref in before if ref not in after],
+            "changed": (not previous) or core(previous) != core(document)}
+
+
+def write(document, state=STATE):
+    state = Path(state)
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        target = state / "model-ranking.json"
+        if target.exists():
+            previous = read_optional(target, "stored ranking", {})
+            (state / "ranking.prev.json").write_text(
+                json.dumps(previous, indent=1, sort_keys=False) + "\n")
+        target.write_text(json.dumps(document, indent=1, sort_keys=False) + "\n")
+    except (OSError, Bad) as e:
+        raise OSError(f"{state} is not writable: {e}") from e
+    return target
+
+
+def stale_reasons(document, catalog, table, tiers, state=STATE):
+    """Why the ranking needs a pass. Empty means the stored ranking is right."""
+    reasons = []
+    stored_path = Path(state) / "model-ranking.json"
+    if not stored_path.exists():
+        reasons.append("no stored ranking yet")
+    else:
+        stored = read_json(stored_path, "stored ranking")
+        if core(stored) != core(document):
+            reasons.extend(differences(stored, document))
+    if not catalog:
+        reasons.append("no catalog yet")
+    else:
+        if catalog.get("stale"):
+            reasons.append("catalog stale: " + ", ".join(catalog.get("stale_reasons") or ["unknown"]))
+        for name, block in (catalog.get("providers") or {}).items():
+            if isinstance(block, dict) and not block.get("ok", True):
+                reasons.append(f"provider {name} did not answer")
+    pending = candidates(document, table, tiers)
+    if pending:
+        reasons.append(f"{len(pending)} allowlist model(s) unvouched: {', '.join(pending[:3])}"
+                       + (" ..." if len(pending) > 3 else ""))
+    expired = [row["ref"] for row in document["models"]
+               if row.get("status") == "ranked" and row.get("fresh") is False]
+    if expired:
+        reasons.append(f"{len(expired)} cited model(s) past their 90-day expiry: "
+                       + ", ".join(expired[:3]) + (" ..." if len(expired) > 3 else ""))
+    return reasons
+
+
+def summary(document):
+    counts = document["counts"]
+    head = document["head"] or "none"
+    return (f"{counts['ranked']} ranked, {counts['unranked']} unranked, "
+            f"{counts['combo']} in the combo; head {head}")
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    mode, state, evidence_file, today, quiet = "render", STATE, EVIDENCE_FILE, None, False
+    while argv:
+        arg = argv.pop(0)
+        if arg in ("--check", "--status", "--needs-classify", "--render"):
+            mode = arg.lstrip("-")
+        elif arg == "--state-dir" and argv:
+            state = Path(argv.pop(0))
+        elif arg == "--evidence" and argv:
+            evidence_file = Path(argv.pop(0))
+        elif arg == "--today" and argv:
+            today = as_day(argv.pop(0), "--today")
+        elif arg == "--quiet":
+            quiet = True
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 78
+    try:
+        document = render(today, state, evidence_file)
+        table, catalog, tiers = inputs(state, evidence_file)
+    except Bad as e:
+        print(f"model-rank: {e}", file=sys.stderr)
+        return 78
+    try:
+        if mode == "check":
+            stored_path = Path(state) / "model-ranking.json"
+            if not stored_path.exists():
+                print("model-rank: no stored ranking to check", file=sys.stderr)
+                return 1
+            stored = read_json(stored_path, "stored ranking")
+            if core(stored) == core(document):
+                print("model-rank: ranking is current: " + summary(document))
+                return 0
+            for line in differences(stored, document):
+                print(f"model-rank: {line}")
+            return 1
+        if mode == "status":
+            reasons = stale_reasons(document, catalog, table, tiers, state)
+            if reasons:
+                for line in reasons:
+                    print(f"model-rank: {line}")
+                return 0
+            print("model-rank: ranking is current: " + summary(document))
+            return 1
+        if mode == "needs-classify":
+            pending = candidates(document, table, tiers)
+            print(json.dumps({"candidates": pending}, sort_keys=True))
+            return 0 if pending else 1
+        target = write(document, state)
+    except Bad as e:
+        print(f"model-rank: {e}", file=sys.stderr)
+        return 78
+    except OSError as e:
+        print(f"model-rank: {e}", file=sys.stderr)
+        return 75
+    if not quiet:
+        print(f"model-rank: wrote {target}: " + summary(document))
+    print(json.dumps({"head": document["head"], "counts": document["counts"],
+                      "unranked": document["unranked"]}, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

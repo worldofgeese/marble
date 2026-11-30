@@ -701,5 +701,171 @@ class NoSecretInOutput(unittest.TestCase):
             self.assertIn(name, raw)  # the name may appear; the value may not
 
 
+
+class FakeApi:
+    """The applier only reads `base` and `opener` off the session."""
+
+    base = "http://omniroute.invalid"
+    opener = None
+
+
+def live_state(defs, combo=None):
+    """The gateway state a healthy deployment holds, built from the definitions."""
+    return {"connections": [{"id": conn["provider"], "provider": conn["provider"],
+                             "name": conn.get("name") or conn["provider"],
+                             "url": conn["url"]} for conn in defs["connections"]],
+            "combo": combo}
+
+
+class StaleKey(unittest.TestCase):
+    """`--apply` re-pushes a stored key the gateway's own connection test refuses.
+
+    The deployment mounts the secret; the connection holds a copy. When the
+    secret rotates, the copy goes stale and `call_logs` shows 401 while the
+    mounted secret is right, so the applier has to test the connection rather
+    than trust its own earlier write (bead home-manager-832c.10.11).
+    """
+
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+        self.state = live_state(self.defs)
+
+    def probe(self, answers):
+        return omniroute_free.probe_connections(
+            FakeApi(), self.state, self.defs,
+            send=lambda ident: answers.get(ident, (200, {"success": True})))
+
+    def test_a_refused_key_is_re_pushed_and_the_plan_names_it(self):
+        broken, tests = self.probe({"nvidia": (401, {"success": False,
+                                                    "error": "Invalid API key"})})
+        self.assertEqual(broken, {"nvidia": 401})
+        self.assertFalse(tests["nvidia"]["ok"])
+        self.assertTrue(tests["groq"]["ok"])
+        plan = omniroute_free.plan_changes(self.defs, self.models, self.state, broken)
+        self.assertEqual([want["provider"] for want in plan["update"]], ["nvidia"])
+        self.assertTrue(plan["update"][0]["rekey"])
+        self.assertIn("credential", plan["update"][0]["drift"])
+        gateway = FakeGateway(self.state)
+        result = omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                              secret=lambda name: PLACEHOLDER)
+        self.assertEqual(result["changes"][0]["action"], "rekeyed")
+        patched = [body for method, path, body in gateway.writes if method == "PATCH"]
+        self.assertEqual(len(patched), 1)
+        self.assertEqual(patched[0]["apiKey"], PLACEHOLDER)
+        self.assertNotIn(PLACEHOLDER, json.dumps(result))
+        self.assertEqual(
+            omniroute_free.plan_changes(self.defs, self.models, gateway.state, {})["update"], [])
+
+    def test_a_healthy_gateway_is_not_re_pushed(self):
+        broken, tests = self.probe({})
+        self.assertEqual(broken, {})
+        self.assertTrue(all(test["ok"] for test in tests.values()))
+        plan = omniroute_free.plan_changes(self.defs, self.models, self.state, broken)
+        self.assertEqual(plan["update"], [])
+        self.assertEqual(sorted(plan["unchanged"]),
+                         sorted(conn["provider"] for conn in self.defs["connections"]))
+        gateway = FakeGateway(self.state)
+        result = omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                              secret=lambda name: PLACEHOLDER)
+        self.assertNotIn("rekeyed", [change["action"] for change in result["changes"]])
+        for method, path, body in gateway.writes:
+            self.assertNotIn("apiKey", body or {})
+
+    def test_a_status_that_is_not_a_refusal_leaves_the_key_alone(self):
+        broken, tests = self.probe({"nvidia": (500, {}), "groq": (429, None)})
+        self.assertEqual(broken, {})
+        self.assertEqual(tests["nvidia"]["status"], 500)
+        self.assertFalse(tests["nvidia"]["ok"])
+
+    def test_a_success_false_answer_counts_as_a_refusal(self):
+        broken, tests = self.probe({"cohere": (200, {"success": False,
+                                                     "error": "Invalid API key"})})
+        self.assertEqual(broken, {"cohere": 200})
+        self.assertFalse(tests["cohere"]["ok"])
+
+    def test_an_unreachable_provider_is_reported_but_not_repaired(self):
+        def send(ident):
+            raise omniroute_free.Unreachable("timed out")
+
+        broken, tests = omniroute_free.probe_connections(FakeApi(), self.state, self.defs,
+                                                         send=send)
+        self.assertEqual(broken, {})
+        self.assertIsNone(tests["nvidia"]["status"])
+        self.assertFalse(tests["nvidia"]["ok"])
+
+    def test_a_rekey_with_no_credential_named_fails_that_connection_only(self):
+        defs = load_defs()
+        next(conn for conn in defs["connections"] if conn["provider"] == "nvidia").pop("secret")
+        plan = omniroute_free.plan_changes(defs, self.models, self.state, {"nvidia": 401})
+        gateway = FakeGateway(self.state)
+        result = omniroute_free.apply_changes(plan, defs, gateway.call,
+                                              secret=lambda name: PLACEHOLDER)
+        self.assertEqual([item["provider"] for item in result["failed"]], ["nvidia"])
+        self.assertIn("no credential", result["failed"][0]["error"])
+        self.assertEqual([body for method, path, body in gateway.writes
+                          if method == "PATCH"], [])
+
+    def test_only_a_declared_connection_is_tested(self):
+        self.state["connections"].append({"id": "extra", "provider": "openrouter",
+                                          "name": "x", "url": "https://example.invalid"})
+        seen = []
+
+        def send(ident):
+            seen.append(ident)
+            return 200, {"success": True}
+
+        omniroute_free.probe_connections(FakeApi(), self.state, self.defs, send=send)
+        self.assertEqual(sorted(seen),
+                         sorted(conn["provider"] for conn in self.defs["connections"]))
+        self.assertNotIn("openrouter", seen)
+
+
+class RankedOrder(unittest.TestCase):
+    """The ranking decides the combo's order; the allowlist keeps its membership."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "model-ranking.json"
+        self.allow = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def ranking(self, combo):
+        self.path.write_text(json.dumps({"head": combo[0] if combo else None, "combo": combo}))
+
+    def test_the_ranking_reorders_the_combo_and_may_leave_out_a_retired_model(self):
+        head = "nvidia/minimaxai/minimax-m3.1-flash"
+        second = "cohere/command-a-03-2025"
+        retired = "groq/openai/gpt-oss-120b"
+        chosen = [head, second] + [ref for ref in self.allow if ref not in (head, second, retired)]
+        self.ranking(chosen)
+        self.assertEqual(omniroute_free.ranking_models(self.path, self.allow), chosen)
+        self.assertNotIn(retired, omniroute_free.ranking_models(self.path, self.allow))
+        plan = omniroute_free.plan_changes(load_defs(), chosen, live_state(load_defs()))
+        self.assertEqual(plan["combo"]["models"], chosen)
+        self.assertEqual(plan["combo"]["models"][0], head)
+
+    def test_a_model_the_allowlist_does_not_hold_never_joins_the_combo(self):
+        self.ranking(["evil/model", "cohere/command-a-03-2025"])
+        self.assertEqual(omniroute_free.ranking_models(self.path, self.allow),
+                         ["cohere/command-a-03-2025"])
+
+    def test_a_ranking_that_names_no_allowlist_model_is_refused(self):
+        self.ranking(["evil/model"])
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.ranking_models(self.path, self.allow)
+
+    def test_a_missing_ranking_is_refused(self):
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.ranking_models(self.path, self.allow)
+
+    def test_a_ranking_that_is_not_json_is_refused(self):
+        self.path.write_text("{not json")
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.ranking_models(self.path, self.allow)
+
+
 if __name__ == "__main__":
     unittest.main()

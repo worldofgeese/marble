@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "ranked_at": "2026-11-30",
+  "note": "The checked-in rank floor (bead home-manager-832c.10.11). Each entry carries the measured number it rests on, where that number came from and when it was observed; expires is observed + 90 days, and the renderer refuses a table whose note is blank or whose expires does not follow from observed. A model the table does not name is never ranked from memory: it stays unranked until a pass classifies it.",
+  "sources": {
+    "lmarena": {
+      "label": "LMArena text leaderboard, Elo (higher is stronger)",
+      "url": "https://lmarena.ai/leaderboard",
+      "observed": "2026-11-22",
+      "normalize": {
+        "kind": "linear",
+        "from": [1300, 1500],
+        "to": [0, 100]
+      }
+    },
+    "aa": {
+      "label": "Artificial Analysis Intelligence Index (higher is stronger)",
+      "url": "https://artificialanalysis.ai/models",
+      "observed": "2026-11-30",
+      "normalize": {
+        "kind": "aa-to-elo",
+        "intercept": 1348.4,
+        "slope": 4.4437,
+        "then": "lmarena",
+        "fitted_on": ["gpt-oss-120b 3.82 -> Arena 1365.4", "qwen3.8-27b 20.11 -> Arena 1437.7"]
+      }
+    }
+  },
+  "tiers": {
+    "note": "The floor a classified model sits on. Classified models sort below every cited model whatever their floor, so a tier can never promote an unvouched model above measured evidence.",
+    "scale": {"1": 70, "2": 60, "3": 50, "4": 40, "5": 30}
+  },
+  "models": {
+    "gemini/gemini-3.8-flash": {
+      "score": 100.45,
+      "raw": 1500.9,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Strongest free model on the 2026-11-22 snapshot; measured only, 166 votes at this size."
+    },
+    "gemini/gemini-3-flash-preview": {
+      "score": 82.95,
+      "raw": 1465.9,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Answered 200 on the gateway today; ~6 Elo under the excluded flagship, and 0.5M input tokens/day free."
+    },
+    "gemini/gemini-3.1-flash-lite": {
+      "score": 58.05,
+      "raw": 1416.1,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Cheapest Gemini free tier by tokens (1M context, 0.5M input/day); answers 200 with tool calls."
+    },
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
+      "score": 72.8,
+      "raw": 1445.6,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Open weights, 550B total / 55B active; Arena puts it above the Gemini lite tiers."
+    },
+    "nvidia/minimaxai/minimax-m3.1-flash": {
+      "score": 88.77,
+      "raw": 29.06,
+      "source": "aa",
+      "observed": "2026-11-30",
+      "expires": "2027-02-28",
+      "note": "No Arena entry; AA 29.06 near GPT-5.2-pro, which maps to ~1477 Elo, above the whole Gemini flash family but unverified on Arena."
+    },
+    "groq/openai/gpt-oss-120b": {
+      "score": 32.7,
+      "raw": 1365.4,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Open weights with open reasoning, on Groq's fast free tier; AA 3.82 agrees."
+    },
+    "groq/qwen/qwen3.8-27b": {
+      "score": 68.85,
+      "raw": 1437.7,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "AA 20.11 beats the Gemma tiers by ~8 points, though pure Arena puts it a hair under Nemotron Ultra."
+    },
+    "cohere/command-a-03-2025": {
+      "score": 15.45,
+      "raw": 1330.9,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "The oldest connection still answering; last among the measured free models."
+    },
+    "cohere/command-a-plus-05-2026": {
+      "score": 38.06,
+      "raw": 6.24,
+      "source": "aa",
+      "observed": "2026-11-30",
+      "expires": "2027-02-28",
+      "note": "No Arena entry; AA 6.24 sits above command-a-03-2025, and Cohere allows 20 RPM / 1000 calls a month free."
+    },
+    "gemini/gemini-3.7-flash": {
+      "score": 94.55,
+      "raw": 1489.1,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Second on the snapshot, but the gateway answered 503 high demand on 2026-11-30."
+    },
+    "gemini/gemini-3.5-flash": {
+      "score": 91.4,
+      "raw": 1482.8,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Arena-stable, but 503 high demand on the gateway on 2026-11-30."
+    },
+    "gemini/gemini-3.6-flash": {
+      "score": 89.65,
+      "raw": 1479.3,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Sits between 3.5 and the preview; the gateway timed out on it on 2026-11-30 rather than answering."
+    },
+    "gemini/gemini-3.5-flash-lite": {
+      "score": 67.5,
+      "raw": 1435.0,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Answers 200 with functionCall; 15 RPM / 0.5M input a day free."
+    },
+    "gemini/gemma-4-31b-it": {
+      "score": 71.45,
+      "raw": 1442.9,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Dense open weights; AA 11.76 is under Qwen 3.8, so this row rests on Arena alone."
+    },
+    "gemini/gemma-4-26b-it": {
+      "score": 67.1,
+      "raw": 1434.2,
+      "source": "lmarena",
+      "observed": "2026-11-22",
+      "expires": "2027-02-20",
+      "note": "Published the same day as 31b with 18 votes; a thin sample, so it is not a reason to retire 31b."
+    }
+  }
+}

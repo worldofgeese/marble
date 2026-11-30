@@ -272,6 +272,40 @@ def served_line(pass_dir):
     return f"Served by {served} (the gateway was asked for {requested})."
 
 
+def ranking_line(pass_dir):
+    """One sentence about the pass's model ranking, or None.
+
+    The rank step writes models/ranking.json: the head the combo now leads
+    with, how many models changed place since the previous ranking, and how
+    many it could not vouch for. Those models still serve — the ranking places
+    them last in catalog order rather than dropping them — so the sentence says
+    so instead of letting the report imply they were ranked (bead
+    home-manager-832c.10.11).
+    """
+    try:
+        document = json.loads((pass_dir / "models" / "ranking.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    counts = document.get("counts") or {}
+    movement = document.get("movement") or {}
+    head = document.get("head")
+    ranked = counts.get("ranked")
+    unranked = counts.get("unranked")
+    if not head or not isinstance(ranked, int) or not isinstance(unranked, int):
+        return None
+    tail = f"{unranked} unranked model(s) placed last in catalog order"
+    if movement.get("changed"):
+        moved = movement.get("moved") or 0
+        was = movement.get("previousHead")
+        line = f"Ranked {ranked} free model(s) and put {head} first"
+        if was and was != head:
+            line += f" (was {was})"
+        return f"{line}, {moved} re-ranked; {tail}."
+    return f"Ranking unchanged: {head} still first of {ranked} ranked model(s); {tail}."
+
+
 def limits_lines(pass_dir):
     """The Report's "Limits widened" lines, derived rather than asserted.
 
@@ -439,6 +473,9 @@ def main():
         served = served_line(PASS_DIR)
         if served:
             body += ["", served]
+        ranked = ranking_line(PASS_DIR)
+        if ranked:
+            body += ["", ranked]
         if stalled:
             body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
         if recovered:

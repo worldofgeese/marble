@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Marble ranks its free models from evidence, then orders the combo by it
+(bead home-manager-832c.10.11).
+
+The combo's order used to be the allowlist's order, which is provider-grouped:
+every GPU-hosted model came before every Google model whatever the measured
+strength. The ranking is now a checked-in evidence table, a cached catalog and
+the tiers a pass records, rendered by `assets/model_rank.py` into one document
+that the applier reads (`omniroute-free.py --ranking`). These checks pin the
+merge rules (a human pin, then a cited measurement, then a pass's tier, then the
+models nothing vouches for, last and in catalog order), the retirement and
+outage behaviour, the staleness gate the order fires on, and that no ranking
+artifact can carry a credential.
+
+No API, no key, no container: the catalog is a fixture, the evidence table is a
+fixture, and the "secret" is a placeholder that never leaves the test.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+CITY = Path(__file__).resolve().parents[1]
+ASSETS = CITY / "assets"
+sys.path.insert(0, str(ASSETS))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+
+import model_catalog  # noqa: E402
+import model_rank  # noqa: E402
+
+PLACEHOLDER = "placeholder-not-a-credential"
+TODAY = date(2026, 11, 30)
+LMARENA_DAY = "2026-11-22"
+AA_DAY = "2026-11-30"
+
+
+def expires(observed, days=90):
+    return (date.fromisoformat(observed) + timedelta(days=days)).isoformat()
+
+
+def sources():
+    return {
+        "lmarena": {"label": "LMArena", "url": "https://lmarena.invalid",
+                    "observed": LMARENA_DAY,
+                    "normalize": {"kind": "linear", "from": [1300, 1500], "to": [0, 100]}},
+        "aa": {"label": "Artificial Analysis", "url": "https://aa.invalid",
+               "observed": AA_DAY,
+               "normalize": {"kind": "aa-to-elo", "intercept": 1348.4,
+                             "slope": 4.4437, "then": "lmarena"}},
+    }
+
+
+def evidence_rows():
+    """ref -> (source, raw, score): the scores the normalization must produce."""
+    return {
+        "nvidia/nem-a": ("lmarena", 1500, 100.0),
+        "gemini/gem-a": ("lmarena", 1450, 75.0),
+        "groq/gpt-oss": ("aa", 10, 46.42),
+        "cohere/cmd-a": ("lmarena", 1350, 25.0),
+    }
+
+
+def evidence_table(rows=None):
+    rows = evidence_rows() if rows is None else rows
+    models = {}
+    for ref, (source, raw, score) in rows.items():
+        observed = sources()[source]["observed"]
+        models[ref] = {"score": score, "raw": raw, "source": source,
+                       "observed": observed, "expires": expires(observed),
+                       "note": f"fixture measurement for {ref}"}
+    return {"schema": 1, "ranked_at": TODAY.isoformat(), "sources": sources(),
+            "tiers": {"scale": {"1": 70, "2": 60, "3": 50, "4": 40, "5": 30}},
+            "models": models}
+
+
+def catalog(providers=None, retired=None):
+    return {"schema": 1, "updated": f"{LMARENA_DAY}T00:00:00Z", "gateway": "/api/pricing/models",
+            "providers": providers if providers is not None else {
+                "gemini": {"ok": True, "models": ["gem-a"]},
+                "nvidia": {"ok": True, "models": ["nem-a"]},
+                "groq": {"ok": True, "models": ["gpt-oss"]},
+                "cohere": {"ok": True, "models": ["cmd-a", "cmd-unknown"]},
+            },
+            "retired": retired or {}}
+
+
+ALLOWED = ["nvidia/nem-a", "gemini/gem-a", "groq/gpt-oss", "cohere/cmd-a",
+           "cohere/cmd-unknown"]
+
+
+class State(unittest.TestCase):
+    """A throwaway state directory: catalog.json, tiers.json, the ranking."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.evidence = self.root / "model-rank.json"
+        self.evidence.write_text(json.dumps(evidence_table()))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def store(self, catalog_doc=None, tiers_doc=None):
+        (self.state / "catalog.json").write_text(json.dumps(catalog_doc or catalog()))
+        if tiers_doc is not None:
+            (self.state / "tiers.json").write_text(json.dumps(tiers_doc))
+
+    def render(self, today=TODAY, allowed=ALLOWED):
+        return model_rank.render(today, self.state, self.evidence, allowed)
+
+    def run_cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = model_rank.main(["--state-dir", str(self.state),
+                                    "--evidence", str(self.evidence), *args])
+        return code
+
+
+class Ranking(State):
+    """The merge rules, in order: pin, cited, classified, unvouched last."""
+
+    def test_the_strongest_cited_model_leads_and_the_combo_follows_it(self):
+        self.store()
+        document = self.render()
+        self.assertEqual(document["order"],
+                         ["nvidia/nem-a", "gemini/gem-a", "groq/gpt-oss",
+                          "cohere/cmd-a", "cohere/cmd-unknown"])
+        self.assertEqual(document["head"], "nvidia/nem-a")
+        self.assertEqual(document["combo"], ALLOWED)
+        self.assertEqual(document["counts"]["ranked"], 4)
+        self.assertEqual(document["counts"]["unranked"], 1)
+
+    def test_a_second_source_is_normalized_onto_the_same_scale(self):
+        self.store()
+        rows = {row["ref"]: row for row in self.render()["models"]}
+        self.assertEqual(rows["groq/gpt-oss"]["score"], 46.42)
+        self.assertEqual(rows["groq/gpt-oss"]["source"], "aa")
+
+    def test_an_unvouched_model_stays_last_even_when_the_catalog_lists_it_first(self):
+        self.store(catalog_doc=catalog(providers={
+            "cohere": {"ok": True, "models": ["cmd-unknown"]},
+            "nvidia": {"ok": True, "models": ["nem-a"]},
+            "gemini": {"ok": True, "models": ["gem-a"]},
+            "groq": {"ok": True, "models": ["gpt-oss"]},
+        }))
+        document = self.render()
+        self.assertEqual(document["order"][-1], "cohere/cmd-unknown")
+        self.assertEqual(document["unranked"], ["cohere/cmd-unknown"])
+        row = document["models"][-1]
+        self.assertEqual(row["status"], "unranked")
+        self.assertIsNone(row["score"])
+        self.assertIn("no entry in model-rank.json", row["reason"])
+
+    def test_an_unvouched_model_is_never_promoted_by_the_catalog_alone(self):
+        self.store()
+        document = self.render()
+        promoted = [row for row in document["models"]
+                    if row["status"] != "unranked" and row["ref"] == "cohere/cmd-unknown"]
+        self.assertEqual(promoted, [])
+        # Only a recorded tier can move it, and the tier is the pass's evidence.
+        tiers = {"models": {"cohere/cmd-unknown": {
+            "status": "classified", "tier": "2", "reason": "answered every probe",
+            "at": TODAY.isoformat(), "expires": expires(TODAY.isoformat())}}}
+        self.store(tiers_doc=tiers)
+        document = self.render()
+        row = next(row for row in document["models"] if row["ref"] == "cohere/cmd-unknown")
+        self.assertEqual(row["status"], "classified")
+        self.assertEqual(row["score"], 60.0)
+        self.assertEqual(document["order"][0], "nvidia/nem-a")
+
+    def test_a_classified_model_ranks_between_the_cited_and_the_unvouched(self):
+        self.store(tiers_doc={"models": {
+            "cohere/cmd-a": {"status": "classified", "tier": "2",
+                             "reason": "retired from the floor table, still served",
+                             "at": TODAY.isoformat(),
+                             "expires": expires(TODAY.isoformat())}}})
+        table = evidence_table()
+        del table["models"]["cohere/cmd-a"]
+        self.evidence.write_text(json.dumps(table))
+        document = self.render()
+        refs = document["order"]
+        self.assertEqual(refs[-2:], ["cohere/cmd-a", "cohere/cmd-unknown"])
+        row = next(row for row in document["models"] if row["ref"] == "cohere/cmd-a")
+        self.assertEqual((row["status"], row["source"]), ("classified", "tier"))
+
+    def test_a_human_pin_leads_even_with_a_lower_score(self):
+        self.store(tiers_doc={"models": {"cohere/cmd-a": {
+            "status": "human_pin", "rank": 1, "reason": "Tao wants it first"}}})
+        document = self.render()
+        self.assertEqual(document["order"][0], "cohere/cmd-a")
+        self.assertEqual(document["head"], "cohere/cmd-a")
+        self.assertEqual(document["models"][0]["status"], "human_pin")
+
+    def test_a_retired_model_leaves_the_ranking_even_with_evidence(self):
+        self.store(catalog_doc=catalog(retired={"nvidia/nem-a": LMARENA_DAY}))
+        document = self.render()
+        self.assertNotIn("nvidia/nem-a", document["order"])
+        self.assertNotIn("nvidia/nem-a", document["combo"])
+        self.assertEqual(document["head"], "gemini/gem-a")
+        self.assertIn("nvidia/nem-a", document["dropped"])
+
+    def test_an_expired_citation_is_still_ranked_and_flagged(self):
+        self.store()
+        later = date(2100, 1, 1)
+        document = self.render(today=later)
+        row = next(row for row in document["models"] if row["ref"] == "nvidia/nem-a")
+        self.assertEqual(row["status"], "ranked")
+        self.assertFalse(row["fresh"])
+
+    def test_a_provider_outage_keeps_that_provider_models(self):
+        self.store(catalog_doc=catalog(providers={
+            "gemini": {"ok": False, "models": ["gem-a"], "checked": f"{LMARENA_DAY}T00:00:00Z"},
+            "nvidia": {"ok": True, "models": ["nem-a"]},
+        }))
+        document = self.render()
+        self.assertEqual(document["order"][:2], ["nvidia/nem-a", "gemini/gem-a"])
+        self.assertEqual(document["head"], "nvidia/nem-a")
+
+    def test_the_render_is_deterministic(self):
+        self.store()
+        self.assertEqual(self.render(), self.render())
+
+    def test_a_blank_note_fails_the_render(self):
+        table = evidence_table()
+        table["models"]["nvidia/nem-a"]["note"] = "  "
+        self.evidence.write_text(json.dumps(table))
+        self.store()
+        with self.assertRaises(model_rank.Bad):
+            self.render()
+
+    def test_a_score_that_disagrees_with_its_raw_value_is_refused(self):
+        table = evidence_table()
+        table["models"]["nvidia/nem-a"]["score"] = 99.0
+        self.evidence.write_text(json.dumps(table))
+        self.store()
+        with self.assertRaises(model_rank.Bad):
+            self.render()
+
+    def test_an_expiry_that_is_not_observed_plus_ninety_days_is_refused(self):
+        table = evidence_table()
+        table["models"]["nvidia/nem-a"]["expires"] = "2030-01-01"
+        self.evidence.write_text(json.dumps(table))
+        self.store()
+        with self.assertRaises(model_rank.Bad):
+            self.render()
+
+    def test_a_model_the_allowlist_does_not_hold_never_joins_the_combo(self):
+        self.store()
+        document = self.render(allowed=["nvidia/nem-a", "gemini/gem-a"])
+        self.assertEqual(document["combo"], ["nvidia/nem-a", "gemini/gem-a"])
+        self.assertIn("groq/gpt-oss", document["order"])
+        self.assertNotIn("groq/gpt-oss", document["combo"])
+        self.assertEqual(document["dropped"], [])
+
+
+class Staleness(State):
+    """The order's gate: render, compare with the stored ranking, say why."""
+
+    def test_no_stored_ranking_is_due(self):
+        self.store()
+        self.assertEqual(self.run_cli("--status"), 0)
+
+    def vouch_everything(self):
+        self.store(tiers_doc={"models": {"cohere/cmd-unknown": {
+            "status": "classified", "tier": "5", "reason": "no measurable score",
+            "at": TODAY.isoformat(), "expires": expires(TODAY.isoformat())}}})
+
+    def test_a_fresh_render_is_not_due(self):
+        self.vouch_everything()
+        self.assertEqual(self.run_cli("--render"), 0)
+        self.assertEqual(self.run_cli("--status"), 1)
+
+    def test_a_new_catalog_model_is_due_and_named(self):
+        self.vouch_everything()
+        self.assertEqual(self.run_cli("--render"), 0)
+        self.store(catalog(providers={
+            "gemini": {"ok": True, "models": ["gem-a"]},
+            "nvidia": {"ok": True, "models": ["nem-a"]},
+            "groq": {"ok": True, "models": ["gpt-oss"]},
+            "cohere": {"ok": True, "models": ["cmd-a", "cmd-unknown"]},
+            "kilo-gateway": {"ok": True, "models": ["kilo-auto/free"]},
+        }))
+        self.assertEqual(self.run_cli("--status"), 0)
+
+    def test_a_provider_that_did_not_answer_is_due(self):
+        self.vouch_everything()
+        self.run_cli("--render")
+        document = json.loads((self.state / "catalog.json").read_text())
+        document["providers"]["groq"] = {"ok": False, "models": ["gpt-oss"],
+                                         "checked": f"{TODAY.isoformat()}T00:00:00Z"}
+        (self.state / "catalog.json").write_text(json.dumps(document))
+        self.assertEqual(self.run_cli("--status"), 0)
+
+    def test_a_ranking_from_yesterday_is_current_because_only_the_inputs_count(self):
+        self.vouch_everything()
+        self.assertEqual(self.run_cli("--render", "--today", "2026-11-29"), 0)
+        self.assertEqual(self.run_cli("--status", "--today", "2026-11-30"), 1)
+
+
+class Check(State):
+    """--check exit codes: 0 current, 1 differs, 75 unwritable, 78 unusable."""
+
+    def test_a_fresh_write_checks_clean_and_a_hand_edit_does_not(self):
+        self.store()
+        self.assertEqual(self.run_cli("--render"), 0)
+        self.assertEqual(self.run_cli("--check"), 0)
+        stored = json.loads((self.state / "model-ranking.json").read_text())
+        stored["order"] = list(reversed(stored["order"]))
+        (self.state / "model-ranking.json").write_text(json.dumps(stored))
+        self.assertEqual(self.run_cli("--check"), 1)
+
+    def test_a_missing_ranking_is_not_current(self):
+        self.store()
+        self.assertEqual(self.run_cli("--check"), 1)
+
+    def test_an_unwritable_state_directory_exits_75(self):
+        self.store()
+        blocked = self.root / "blocked"
+        blocked.write_text("not a directory")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = model_rank.main(["--state-dir", str(blocked),
+                                    "--evidence", str(self.evidence), "--render"])
+        self.assertEqual(code, 75)
+
+    def test_an_unusable_evidence_table_exits_78(self):
+        (self.evidence).write_text("{not json")
+        self.store()
+        self.assertEqual(self.run_cli("--status"), 78)
+        self.assertEqual(self.run_cli("--check"), 78)
+
+    def test_the_write_keeps_the_previous_ranking(self):
+        self.store()
+        self.assertEqual(self.run_cli("--render"), 0)
+        first = json.loads((self.state / "model-ranking.json").read_text())
+        self.store(catalog_doc=catalog(retired={"nvidia/nem-a": LMARENA_DAY}))
+        self.assertEqual(self.run_cli("--render"), 0)
+        previous = json.loads((self.state / "ranking.prev.json").read_text())
+        self.assertEqual(previous["head"], first["head"])
+
+
+class Artifacts(State):
+    """Nothing a ranking writes may carry a credential."""
+
+    SHAPES = ("/run/secrets", "apiKey", "api_key", "Bearer ", PLACEHOLDER,
+              "omniroute_initial_password")
+
+    def test_no_ranking_artifact_carries_a_credential(self):
+        self.store()
+        self.assertEqual(self.run_cli("--render"), 0)
+        written = sorted(self.state.iterdir()) + sorted((CITY / "assets").glob("model-rank.json"))
+        self.assertTrue(written)
+        for path in written:
+            text = path.read_text()
+            for shape in self.SHAPES:
+                self.assertNotIn(shape, text, f"{path} carries {shape}")
+
+    def test_the_pass_artifact_is_written_for_the_report(self):
+        pass_dir = self.root / "pass"
+        (pass_dir / "models").mkdir(parents=True)
+        self.store()
+        document = self.render()
+        previous = {}
+        artifact = dict(document, movement=model_rank.movement(previous, document))
+        (pass_dir / "models" / "ranking.json").write_text(json.dumps(artifact))
+        self.assertEqual(artifact["movement"]["moved"], 0)
+        self.assertTrue(artifact["movement"]["changed"])
+
+    def test_movement_counts_the_models_that_changed_place(self):
+        self.store()
+        document = self.render()
+        order = document["order"]
+        moved = dict(document, order=order[1:] + order[:1], head=order[1])
+        movement = model_rank.movement(document, moved)
+        self.assertEqual(movement["moved"], len(order))
+        self.assertEqual(movement["previousHead"], document["head"])
+        self.assertTrue(movement["headChanged"])
+        self.assertEqual(movement["gone"], [])
+        self.assertEqual(movement["added"], [])
+
+
+class Catalog(unittest.TestCase):
+    """The discovery half: parse, merge, TTL, and never empty a provider."""
+
+    def moment(self, text="2026-11-30T12:00:00Z"):
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+    def test_a_grouped_provider_list_reads_like_a_map(self):
+        payload = {"data": [{"provider": "gemini", "models": ["models/gem-a"]},
+                            {"provider": "groq", "models": [{"id": "gpt-oss"}]}]}
+        self.assertEqual(model_catalog.parse_gateway(payload),
+                         {"gemini": ["gem-a"], "groq": ["gpt-oss"]})
+
+    def test_a_provider_map_reads_its_model_lists(self):
+        payload = {"providers": {"nvidia": {"models": [{"name": "nem-a"}]}}}
+        self.assertEqual(model_catalog.parse_gateway(payload), {"nvidia": ["nem-a"]})
+
+    def test_an_unreadable_answer_is_none(self):
+        self.assertIsNone(model_catalog.parse_gateway([]))
+        self.assertIsNone(model_catalog.parse_gateway({"_meta": 1}))
+
+    def test_retired_models_are_recorded_and_un_retired_when_they_return(self):
+        previous = {"providers": {"gemini": {"ok": True, "source": "/api/pricing/models",
+                                             "checked": "2026-11-30T00:00:00Z",
+                                             "models": ["gem-a", "gem-old"]}}}
+        merged = model_catalog.merge(previous, {"gemini": ["gem-a"]},
+                                     "/api/pricing/models", self.moment())
+        self.assertEqual(merged["providers"]["gemini"]["models"], ["gem-a"])
+        self.assertIn("gemini/gem-old", merged["retired"])
+        back = model_catalog.merge(merged, {"gemini": ["gem-a", "gem-old"]},
+                                   "/api/pricing/models", self.moment("2026-12-01T12:00:00Z"))
+        self.assertNotIn("gemini/gem-old", back["retired"])
+
+    def test_a_provider_the_gateway_dropped_keeps_its_models_inside_the_retry_window(self):
+        previous = {"providers": {"groq": {"ok": True, "source": "/api/pricing/models",
+                                           "checked": "2026-11-30T11:55:00Z",
+                                           "models": ["gpt-oss"]}}}
+        merged = model_catalog.merge(previous, {"gemini": ["gem-a"]},
+                                     "/api/pricing/models", self.moment())
+        self.assertEqual(merged["providers"]["groq"]["models"], ["gpt-oss"])
+
+    def test_a_provider_that_failed_is_due_after_the_retry_window(self):
+        block = {"ok": False, "checked": "2026-11-30T11:00:00Z"}
+        self.assertFalse(model_catalog.due(block, self.moment("2026-11-30T11:10:00Z")))
+        self.assertTrue(model_catalog.due(block, self.moment("2026-11-30T11:30:00Z")))
+
+    def test_a_healthy_block_is_due_after_the_ttl(self):
+        block = {"ok": True, "checked": "2026-11-27T12:00:00Z"}
+        self.assertFalse(model_catalog.due(block, self.moment()))
+        self.assertTrue(model_catalog.due(block, self.moment("2026-11-30T12:01:00Z")))
+
+    def test_a_stale_block_is_named_in_the_reasons(self):
+        providers = {"gemini": {"ok": True, "checked": "2026-11-01T00:00:00Z",
+                                "models": ["gem-a"]}}
+        merged = model_catalog.merge({"providers": providers}, {},
+                                     "/api/pricing/models", self.moment())
+        self.assertTrue(merged["stale"])
+        self.assertIn("gemini: older than 72h", merged["stale_reasons"])
+
+
+class Wiring(unittest.TestCase):
+    """The city primitives that carry the ranking: order, formula, steps, mount."""
+
+    def formula(self):
+        with (CITY / "formulas" / "model-rank.toml").open("rb") as handle:
+            return tomllib.load(handle)
+
+    def test_the_formula_has_exactly_one_model_step(self):
+        steps = self.formula()["steps"]
+        model = [step for step in steps if (step.get("metadata") or {}).get("gc.run_target") == "maintainer"]
+        self.assertEqual([step["id"] for step in model], ["classify"])
+        self.assertTrue(all((step.get("metadata") or {}).get("marble.step")
+                            for step in steps if step not in model))
+
+    def test_every_step_needs_a_step_that_comes_before_it(self):
+        steps = self.formula()["steps"]
+        seen = []
+        for step in steps:
+            for need in step.get("needs") or []:
+                self.assertIn(need, seen, f"{step['id']} needs {need}, which is not before it")
+            seen.append(step["id"])
+
+    def test_every_runner_step_names_a_script_that_exists(self):
+        for step in self.formula()["steps"]:
+            name = (step.get("metadata") or {}).get("marble.step")
+            if not name:
+                continue
+            self.assertTrue((ASSETS / "steps" / f"{name}.py").exists(),
+                            f"no assets/steps/{name}.py")
+
+    def test_the_model_step_check_is_the_tier_check(self):
+        classify = next(step for step in self.formula()["steps"] if step["id"] == "classify")
+        check = classify["check"]["check"]
+        self.assertEqual(check["path"], "assets/checks/classify-tiers.py")
+        self.assertTrue((CITY / check["path"]).exists())
+
+    def test_the_order_fires_on_our_own_staleness_check(self):
+        with (CITY / "orders" / "model-rank.toml").open("rb") as handle:
+            order = tomllib.load(handle)["order"]
+        self.assertEqual(order["trigger"], "condition")
+        self.assertEqual(order["check"], "python3 assets/model_rank.py --status")
+        self.assertEqual(order["formula"], "model-rank")
+        self.assertIn("cooldown", order)
+
+    def test_the_marble_unit_mounts_the_password_the_applier_needs(self):
+        text = (CITY.parents[1] / "openclaw.quadlets").read_text()
+        marble = text.split("Secret=omniroute_kilo_key,type=mount", 1)
+        self.assertEqual(len(marble), 2)
+        self.assertIn("Secret=omniroute_initial_password,type=mount,uid=1000,gid=1000,mode=0400",
+                      marble[1].split("StopTimeout=", 1)[0])
+
+    def test_the_report_line_names_the_head_the_moves_and_the_unranked(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "models").mkdir()
+        movement = {"moved": 3, "previousHead": "gemini/gem-a",
+                    "headChanged": True, "changed": True,
+                    "added": [], "gone": []}
+        (tmp / "models" / "ranking.json").write_text(json.dumps({
+            "head": "nvidia/nem-a", "counts": {"ranked": 15, "unranked": 2},
+            "movement": movement}))
+        spec = importlib.util.spec_from_file_location("report", ASSETS / "steps" / "report.py")
+        report = importlib.util.module_from_spec(spec)
+        sys.modules["report"] = report
+        spec.loader.exec_module(report)
+        line = report.ranking_line(tmp)
+        self.assertIn("nvidia/nem-a", line)
+        self.assertIn("3 re-ranked", line)
+        self.assertIn("2 unranked", line)
+        self.assertIn("was gemini/gem-a", line)
+        (tmp / "models" / "ranking.json").unlink()
+        self.assertIsNone(report.ranking_line(tmp))
+
+    def test_the_report_line_says_when_nothing_moved(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "models").mkdir()
+        (tmp / "models" / "ranking.json").write_text(json.dumps({
+            "head": "nvidia/nem-a", "counts": {"ranked": 15, "unranked": 2},
+            "movement": {"moved": 0, "previousHead": "nvidia/nem-a", "changed": False}}))
+        spec = importlib.util.spec_from_file_location("report", ASSETS / "steps" / "report.py")
+        report = importlib.util.module_from_spec(spec)
+        sys.modules["report"] = report
+        spec.loader.exec_module(report)
+        self.assertIn("unchanged", report.ranking_line(tmp))
+
+
+class TierCheck(unittest.TestCase):
+    """assets/checks/classify-tiers.py: 0 pass, 1 refused, 78 cannot run."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.pass_dir = Path(self._tmp.name)
+        (self.pass_dir / "models").mkdir()
+        (self.pass_dir / "models" / "candidates.json").write_text(json.dumps(
+            {"candidates": ["cohere/cmd-unknown", "kilo-gateway/kilo-auto/free"]}))
+        self.script = CITY / "assets" / "checks" / "classify-tiers.py"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def answer(self, models):
+        (self.pass_dir / "models" / "classified.json").write_text(
+            json.dumps({"models": models}))
+
+    def run_check(self, env=None):
+        environment = dict(os.environ)
+        environment.pop("MARBLE_PASS_DIR", None)
+        environment.update(env or {"MARBLE_PASS_DIR": str(self.pass_dir)})
+        proc = subprocess.run([sys.executable, str(self.script)], capture_output=True,
+                              text=True, env=environment, timeout=60)
+        return proc.returncode
+
+    def test_a_complete_answer_passes(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"}})
+        self.assertEqual(self.run_check(), 0)
+        self.assertFalse((self.pass_dir / "models" / "classify-feedback.md").exists())
+
+    def test_a_missing_model_is_refused_and_explained(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"}})
+        self.assertEqual(self.run_check(), 1)
+        feedback = (self.pass_dir / "models" / "classify-feedback.md").read_text()
+        self.assertIn("kilo-gateway/kilo-auto/free", feedback)
+
+    def test_an_id_that_is_not_a_candidate_is_refused(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"},
+                     "gemini/gem-promoted": {"tier": "1", "reason": "trust me, it is the best"}})
+        self.assertEqual(self.run_check(), 1)
+        self.assertIn("gemini/gem-promoted",
+                      (self.pass_dir / "models" / "classify-feedback.md").read_text())
+
+    def test_a_tier_outside_the_scale_is_refused(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "9", "reason": "1180 Elo on the free board"},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"}})
+        self.assertEqual(self.run_check(), 1)
+
+    def test_a_blank_reason_is_refused(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "  x  "},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"}})
+        self.assertEqual(self.run_check(), 1)
+
+    def test_a_reason_that_carries_a_credential_is_refused(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "key AIzaSyD-1234567890abcdefghijklmnop"},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"}})
+        self.assertEqual(self.run_check(), 1)
+        self.assertIn("credential",
+                      (self.pass_dir / "models" / "classify-feedback.md").read_text())
+
+    def test_a_pass_with_no_candidates_passes(self):
+        (self.pass_dir / "models" / "candidates.json").write_text(json.dumps({"candidates": []}))
+        self.assertEqual(self.run_check(), 0)
+
+    def test_no_pass_directory_cannot_run(self):
+        self.assertEqual(self.run_check(env={"MARBLE_PASS_DIR": ""}), 78)
+
+
+class TierStep(unittest.TestCase):
+    """assets/steps/record-tiers.py: the only writer of the tier file."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.pass_dir = self.root / "pass"
+        (self.pass_dir / "models").mkdir(parents=True)
+        self.script = CITY / "assets" / "steps" / "record-tiers.py"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def prepare(self, candidates, answer):
+        (self.pass_dir / "models" / "candidates.json").write_text(
+            json.dumps({"candidates": candidates}))
+        if answer is not None:
+            (self.pass_dir / "models" / "classified.json").write_text(
+                json.dumps({"models": answer}))
+
+    def run_step(self):
+        environment = dict(os.environ)
+        environment.update({"MARBLE_PASS": "tiers", "MARBLE_PASS_DIR": str(self.pass_dir),
+                            "MARBLE_MODEL_STATE": str(self.state)})
+        proc = subprocess.run([sys.executable, str(self.script)], capture_output=True,
+                              text=True, env=environment, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_a_vouched_tier_lands_in_the_tier_file_and_the_ranking(self):
+        self.prepare(["kilo-gateway/kilo-auto/free", "cohere/command-r-plus-08-2024"],
+                     {"kilo-gateway/kilo-auto/free": {"tier": "5",
+                                                     "reason": "no published score at all"}})
+        outcome = self.run_step()
+        self.assertEqual(outcome["outcome"], "pass")
+        tiers = json.loads((self.state / "tiers.json").read_text())["models"]
+        self.assertEqual(tiers["kilo-gateway/kilo-auto/free"]["status"], "classified")
+        self.assertEqual(tiers["kilo-gateway/kilo-auto/free"]["tier"], "5")
+        ranking = json.loads((self.state / "model-ranking.json").read_text())
+        rows = {row["ref"]: row for row in ranking["models"]}
+        self.assertEqual(rows["kilo-gateway/kilo-auto/free"]["status"], "classified")
+        self.assertNotIn("kilo-gateway/kilo-auto/free", ranking["unranked"])
+
+    def test_a_tier_for_something_that_is_not_a_candidate_is_refused(self):
+        self.prepare(["kilo-gateway/kilo-auto/free"],
+                     {"gemini/gem-promoted": {"tier": "1",
+                                              "reason": "the pass felt like it"}})
+        outcome = self.run_step()
+        self.assertEqual(outcome["outcome"], "fail")
+        self.assertIn("not one of this pass's candidates", outcome["summary"])
+        self.assertFalse((self.state / "tiers.json").exists())
+
+    def test_no_answer_leaves_the_tier_file_alone(self):
+        self.prepare(["kilo-gateway/kilo-auto/free"], None)
+        self.assertEqual(self.run_step()["outcome"], "skipped")
+        self.assertFalse((self.state / "tiers.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

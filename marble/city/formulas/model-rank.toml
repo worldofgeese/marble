@@ -1,0 +1,121 @@
+# Re-rank Marble's free-model combo (bead home-manager-832c.10.11).
+#
+# The city's own model ranking: the combo's ORDER comes from measured strength
+# and its MEMBERSHIP still comes from the PROVIDERS allowlist in
+# assets/steps/pick-model.py. The evidence is a checked-in table
+# (assets/model-rank.json) so a ranking is reproducible, the catalog is
+# discovered from the gateway and cached with a TTL, and exactly one model call
+# classifies the ids nothing else vouches for. The one condition order
+# (orders/model-rank.toml) fires this only while the rendered ranking differs
+# from the stored one, so a steady catalog costs no pass and no model call.
+#
+# Steps:
+#   catalog      ask the gateway for its model map; re-read only providers whose
+#                block is older than the TTL (assets/model_catalog.py)
+#   rank         render /srv/marble/state/models/model-ranking.json from the
+#                evidence, the catalog and the recorded tiers; close the model
+#                step when there is nothing to classify (assets/model_rank.py)
+#   classify     the pass's one model step: tier 1-5 plus a reason for the ids
+#                the ranking cannot vouch for
+#   record-tiers the only writer of tiers.json, then re-render in this pass
+#   apply        write the ranking into the combo through the gateway, and
+#                prove a second plan finds nothing to change
+#   rank-report  append the pass's one ranking sentence to the root bead
+formula = "model-rank"
+description = "Re-rank Marble's free-model combo from the provider catalogs"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[[steps]]
+id = "catalog"
+title = "Catalog: the gateway's model map, cached with a TTL"
+description = "assets/steps/model-catalog.py: per-provider TTL, per-record checked stamps, and a provider outage keeps that provider's models."
+metadata = { "gc.run_target" = "runner", "marble.step" = "model-catalog" }
+
+# A gateway that does not answer is retried, not failed immediately: the
+# dashboard restarts with the pass's other work and answers a minute later.
+[steps.retry]
+max_attempts = 3
+on_exhausted = "hard_fail"
+
+[[steps]]
+id = "rank"
+title = "Rank: strength first, unvouched models last"
+description = "assets/steps/model-rank.py: human pin, then cited evidence, then classified tiers, then the catalog's unvouched models in catalog order. Closes the classify step when nothing needs a tier."
+needs = ["catalog"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "model-rank" }
+
+[[steps]]
+id = "classify"
+title = "Classify: tier the models the ranking cannot vouch for"
+needs = ["rank"]
+metadata = { "gc.run_target" = "maintainer" }
+description = """
+Tier the free model ids the ranking cannot vouch for. The pass is `gc.root_bead_id` on
+this bead, and its files are in `/srv/marble/passes/<pass>/`. Read:
+
+- `models/candidates.json`: `candidates` is the exact list you may tier, and nothing
+  else. `head` is the current head model; `counts` says how many the ranking already
+  ranks and how many are unranked;
+- `models/ranking.json`: the rendered ranking, with each model's `score`, `source`,
+  `catalog` flag and `note` (or `reason`), so you can see what is already known;
+- `models/catalog.json`: each provider's models as the gateway reported them, with
+  `ok` and `checked`.
+
+The tier scale is in `marble/city/assets/model-rank.json` under `tiers.scale`
+(tier 1 strongest, tier 5 weakest, each with the score floor that defines it). Work
+only from what the catalog and the ranking show: you have no browser, and a made-up
+score is worse than no score. A candidate whose strength you cannot place goes in
+tier 5 with a reason that says so, which keeps it in the combo behind the ranked
+models instead of dropping a working free model.
+
+Write `models/classified.json`:
+
+    {"models": {"<provider>/<model>": {"tier": "1", "reason": "one line of evidence"}}}
+
+Rules: the object has exactly the candidate ids (a missing or extra id is refused), a
+tier is a string `"1"` to `"5"`, and every reason is one line of at least eight
+characters that names the evidence (a leaderboard placement, a provider limit, a
+reported capability). Never write a secret, a credential, an API key or a URL that
+carries one: the beads and this prompt are read by other agents. Write nothing else,
+and close this bead with `gc.outcome=pass` when `models/classified.json` is written.
+"""
+
+# Native refuse: the check validates models/classified.json against the pass's own
+# candidate list and the tier scale, and writes models/classify-feedback.md for the
+# next attempt (assets/checks/classify-tiers.py). Exit 1 is a "not yet" verdict, so
+# the orchestrator runs the step again while max_attempts lasts; 75 and 78 spend no
+# attempt.
+[steps.check]
+max_attempts = 2
+
+[steps.check.check]
+mode = "exec"
+path = "assets/checks/classify-tiers.py"
+timeout = "60s"
+
+[[steps]]
+id = "record-tiers"
+title = "Record the tiers and re-rank in this pass"
+description = "assets/steps/record-tiers.py: the only writer of tiers.json; refuses an id that is not one of this pass's candidates, then re-renders the ranking."
+needs = ["classify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "record-tiers" }
+
+[[steps]]
+id = "apply"
+title = "Apply: the ranking becomes the combo, and changes nothing twice"
+description = "assets/steps/apply-ranking.py: omniroute-free.py --apply --ranking, then a plan that must find nothing to change and a --check that must agree."
+needs = ["record-tiers"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "apply-ranking" }
+
+[steps.retry]
+max_attempts = 2
+on_exhausted = "hard_fail"
+
+[[steps]]
+id = "rank-report"
+title = "Report: one sentence about the ranking on the root bead"
+description = "assets/steps/rank-report.py: the head model, how many were re-ranked, and how many are unranked."
+needs = ["apply"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "rank-report" }
