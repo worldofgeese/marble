@@ -14,10 +14,10 @@ the change is the clone's commits that origin/main lacks. This step:
    slip a commit in);
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
    ~/openclaw-config, runs the drift check, installs the bundle, removes the
-   installed units that the bundle no longer holds (`quadlet-drift.py --prune`)
-   and restarts the change's units that still exist when openclaw.quadlets
-   changed, copies host units when
-   systemd/user changed, and applies the city config when marble/city changed;
+   installed units that the bundle no longer holds (`quadlet-drift.py --prune`),
+   copies host units when systemd/user changed, restarts the change's units
+   that still exist when openclaw.quadlets or systemd/user changed, and applies
+   the city config when marble/city changed;
 3. runs the change's check on the host, and the change's units must be active,
    or, for a oneshot unit such as a quadlet .build unit, have succeeded;
 4. undoes a change whose check fails: reverts its commits, pushes and deploys
@@ -128,10 +128,33 @@ def guard_violations(diff_range, files):
     return problems
 
 
-def deploy(paths, units):
-    """Fast-forward the live checkout and install what the commits touched."""
+def host_units(paths):
+    """The change's systemd user units that the host copies into place."""
+    return sorted(p for p in paths if p.startswith("systemd/user/"))
+
+
+def restart_units(paths, units):
+    """The units to restart after a deploy.
+
+    Today's rule: the change's units, but only when the change touched the
+    Quadlet bundle or a systemd user unit. A bind-mounted config file, a script
+    or a doc is pulled into the live checkout, yet the service that reads it is
+    left running, so the check tests the old process (ticket
+    home-manager-832c.5.2 changes this).
+    """
+    if units and ("openclaw.quadlets" in paths or host_units(paths)):
+        return list(units)
+    return []
+
+
+def host_script(paths, units):
+    """The bash script that fast-forwards the live checkout and installs what
+    the commits touched. Exit codes: 10 fast-forward, 11 drift, 12 install,
+    13 restart."""
+    paths = list(paths)  # read twice below: restart_units sees every path
     quadlets = "openclaw.quadlets" in paths
-    host_units = sorted(p for p in paths if p.startswith("systemd/user/"))
+    copies = host_units(paths)
+    restart = restart_units(paths, units)
     script = ["set -u", "cd ~/openclaw-config",
               "./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?",
               "git pull -q --ff-only || exit 10"]
@@ -140,20 +163,33 @@ def deploy(paths, units):
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
                    "./quadlet-drift.py --prune </dev/null >/dev/null || exit 12",
                    "systemctl --user daemon-reload || exit 12"]
-    for p in host_units:
+    for p in copies:
         script += [f"cp {p} ~/.config/systemd/user/ || exit 12"]
-    if host_units:
+    if copies:
         script += ["systemctl --user daemon-reload || exit 12"]
-    if units and (quadlets or host_units):
+    if restart:
         # Restart only the units that still exist: an undo that reverts an added
         # unit removes it, so it has nothing to restart (issue #232). A unit that
         # is missing after a forward deploy fails the change's check instead.
-        script += ["set --", "for u in " + " ".join(map(shlex.quote, units)) + "; do",
+        script += ["set --", "for u in " + " ".join(map(shlex.quote, restart)) + "; do",
                    '  [ "$(systemctl --user show -P LoadState -- "$u")" = not-found ] || set -- "$@" "$u"',
                    "done",
                    '[ $# -eq 0 ] || systemctl --user restart -- "$@" || exit 13']
     script += ["rm -f /tmp/marble-drift.$$"]
-    proc = host("\n".join(script), timeout=300)
+    return "\n".join(script)
+
+
+def check_script(command, units):
+    """The host command: the change's own check, then its units must be up."""
+    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
+    if units:
+        script += f" && bash -c {shlex.quote(UNITS_UP)} units " + " ".join(map(shlex.quote, units))
+    return script
+
+
+def deploy(paths, units):
+    """Fast-forward the live checkout and install what the commits touched."""
+    proc = host(host_script(paths, units), timeout=300)
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
     if proc.returncode == 10:
         notice("a deploy stopped: the fast-forward failed",
@@ -173,10 +209,7 @@ def deploy(paths, units):
 
 
 def check(command, units):
-    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
-    if units:
-        script += f" && bash -c {shlex.quote(UNITS_UP)} units " + " ".join(map(shlex.quote, units))
-    proc = host(script, timeout=CHECK_TIMEOUT + 30)
+    proc = host(check_script(command, units), timeout=CHECK_TIMEOUT + 30)
     return proc.returncode == 0, clip((proc.stdout + proc.stderr).decode(errors="replace"), 300, tail=True)
 
 

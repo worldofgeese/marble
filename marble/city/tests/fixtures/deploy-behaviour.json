@@ -1,0 +1,81 @@
+{
+  "_meta": {
+    "base_commit": "3e8d241",
+    "captured": "before the prefactor: deploy.deploy()/deploy.check() with host() stubbed, guard_violations() with git() stubbed",
+    "consumer": "marble/city/tests/test_deploy.py"
+  },
+  "cases": {
+    "bind-mount-config-change": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    },
+    "city-only-change": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    },
+    "docs-only-change": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    },
+    "quadlet-change": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\n[ $d -eq 0 ] || { cat /tmp/marble-drift.$$; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12\nset --\nfor u in radicale.service calino.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    },
+    "quadlet-change-no-units": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\n[ $d -eq 0 ] || { cat /tmp/marble-drift.$$; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    },
+    "systemd-user-change": {
+      "calls": [
+        "set -u\ncd ~/openclaw-config\n./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?\ngit pull -q --ff-only || exit 10\ncp systemd/user/openclaw-foo.service ~/.config/systemd/user/ || exit 12\nsystemctl --user daemon-reload || exit 12\nset --\nfor u in openclaw-foo.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13\nrm -f /tmp/marble-drift.$$"
+      ],
+      "error": null
+    }
+  },
+  "check": {
+    "bind-mount-config-change": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units radicale.service"
+    ],
+    "city-only-change": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units marble.service"
+    ],
+    "docs-only-change": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null"
+    ],
+    "quadlet-change": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units radicale.service calino.service"
+    ],
+    "quadlet-change-no-units": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null"
+    ],
+    "systemd-user-change": [
+      "timeout 120 bash -c 'test -f /tmp/x && systemctl --user is-active --quiet radicale' </dev/null && bash -c 'for u in \"$@\"; do\n  if [ \"$(systemctl --user show -P Type -- \"$u\")\" = oneshot ]; then\n    [ \"$(systemctl --user show -P Result -- \"$u\")\" = success ] &&\n      [ \"$(systemctl --user show -P ExecMainExitTimestampMonotonic -- \"$u\")\" != 0 ]\n  else\n    systemctl --user is-active --quiet -- \"$u\"\n  fi || { echo \"$u is $(systemctl --user show -P ActiveState -- \"$u\"), result $(systemctl --user show -P Result -- \"$u\")\"; exit 1; }\ndone' units openclaw-foo.service"
+    ]
+  },
+  "guards": {
+    "always-allowed": [],
+    "clean": [],
+    "deleted-test": [
+      "deletes the test marble/city/tests/test_deploy.py"
+    ],
+    "deleted-watchdog": [
+      "deletes the watchdog's marble/marble-watchdog.py"
+    ],
+    "file-outside-change": [
+      "other/thing.txt is not one of the change's files"
+    ],
+    "removed-health-check": [
+      "removes a health check from openclaw.quadlets"
+    ]
+  }
+}
