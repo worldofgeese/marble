@@ -1,0 +1,20 @@
+{
+  "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here.",
+  "gateway": "http://omniroute:20128",
+  "inference": "http://omniroute:20129",
+  "combo": {
+    "name": "marble-free",
+    "strategy": "priority"
+  },
+  "connections": [
+    {
+      "provider": "nvidia",
+      "name": "NVIDIA API catalog",
+      "url": "https://integrate.api.nvidia.com/v1",
+      "secret": "nvidia_api_key"
+    }
+  ],
+  "direct_only": {
+    "opencode": "OpenCode Zen is not a provider in the gateway's registry, so it cannot be a connection; pick-model.py calls it directly (ADR-0003 section 1)."
+  }
+}

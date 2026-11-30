@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""The marble-free combo follows the marble model allowlist (bead 832c.10.3).
+
+OmniRoute is the gateway marble reaches for chat, and the key it holds is
+restricted to `combo/marble-free` with an empty `allowedModels` list, so the
+combo is the only thing that key can reach. The combo's models are derived at
+run time from `PROVIDERS` in `assets/steps/pick-model.py` — the one model
+allowlist in the tree — and the checks below pin that derivation, the drift
+guard that fires when the allowlist grows, the applier's idempotence, and the
+free-only cost check, so a hand-edited combo cannot quietly appear.
+
+No API, no key, no container: the gateway state is built in memory and the
+credentials are placeholders that never leave the test.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+sys.path.insert(0, str(ASSETS))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+
+spec = importlib.util.spec_from_file_location("omniroute_free", ASSETS / "omniroute-free.py")
+omniroute_free = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(omniroute_free)
+
+DEFS = ASSETS / "omniroute-free.json"
+PLACEHOLDER = "placeholder-not-a-credential"
+
+
+def load_defs():
+    return omniroute_free.read_defs(DEFS)
+
+
+def temp_allowlist(entries):
+    """Write a throwaway pick-model.py carrying the given (provider, models) rows."""
+    handle = tempfile.NamedTemporaryFile("w", suffix=".py", delete=False)
+    with handle:
+        handle.write("PROVIDERS = [\n")
+        for provider, models in entries:
+            handle.write(f"    ({provider!r}, {provider!r}, True, {models!r}),\n")
+        handle.write("]\n")
+    return Path(handle.name)
+
+
+class FakeGateway:
+    """In-memory stand-in for the dashboard API."""
+
+    def __init__(self, state=None):
+        self.state = state or {"connections": [], "combo": None}
+        self.writes = []
+
+    def call(self, method, path, body=None, timeout=None):
+        self.writes.append((method, path, body))
+        body = dict(body or {})
+        if method == "POST" and path == "/api/providers":
+            self.state["connections"].append({
+                "id": body["provider"], "provider": body["provider"],
+                "name": body["name"], "url": body["url"]})
+        elif method == "PATCH" and path.startswith("/api/providers/"):
+            for conn in self.state["connections"]:
+                if conn["id"] == path.rsplit("/", 1)[1]:
+                    conn.update({k: v for k, v in body.items() if k != "apiKey"})
+        elif method == "POST" and path == "/api/combos":
+            self.state["combo"] = {"id": body["name"], "name": body["name"],
+                                   "strategy": body.get("strategy"),
+                                   "models": [{"model": ref} for ref in body["models"]]}
+        elif method == "PUT" and path.startswith("/api/combos/"):
+            self.state["combo"].update(models=[{"model": ref} for ref in body["models"]],
+                                       strategy=body.get("strategy"))
+        return {}
+
+
+class AllowlistDerivation(unittest.TestCase):
+    def test_combo_models_are_exactly_the_allowlist_models(self):
+        entries = omniroute_free.read_providers()
+        allowed = [ref for _provider, models in entries if models for ref in models]
+        self.assertEqual(omniroute_free.combo_models(entries, load_defs()), allowed)
+
+    def test_every_connected_provider_serves_an_allowlist_model(self):
+        entries = dict(omniroute_free.read_providers())
+        for conn in load_defs()["connections"]:
+            self.assertIn(conn["provider"], entries)
+            self.assertTrue(entries[conn["provider"]],
+                            f"{conn['provider']} is connected but allows no models")
+
+    def test_new_allowlist_provider_without_a_connection_is_rejected(self):
+        live = list(omniroute_free.read_providers())
+        path = temp_allowlist(live + [("groq", ["groq/llama-3.3-70b"])])
+        entries = omniroute_free.read_providers(path)
+        path.unlink()
+        self.assertEqual(len(entries), len(live) + 1)
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(entries, load_defs())
+
+    def test_allowlist_provider_without_models_needs_direct_only(self):
+        path = temp_allowlist([("opencode", None)])
+        entries = omniroute_free.read_providers(path)
+        path.unlink()
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(entries, load_defs())
+
+    def test_connection_outside_the_allowlist_is_rejected(self):
+        defs = load_defs()
+        defs["connections"].append({"provider": "groq", "url": "https://example.invalid/v1"})
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(omniroute_free.read_providers(), defs)
+
+    def test_model_reference_must_carry_its_provider_prefix(self):
+        defs = load_defs()
+        path = temp_allowlist([("nvidia", ["minimaxai/minimax-m3.1-flash"])])
+        entries = omniroute_free.read_providers(path)
+        path.unlink()
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_models(entries, defs)
+
+
+class Planner(unittest.TestCase):
+    def setUp(self):
+        self.defs = load_defs()
+        self.models = omniroute_free.combo_models(omniroute_free.read_providers(), self.defs)
+
+    def test_plan_on_an_empty_gateway_creates_one_connection_and_the_combo(self):
+        plan = omniroute_free.plan_changes(self.defs, self.models,
+                                           {"connections": [], "combo": None})
+        self.assertEqual([conn["provider"] for conn in plan["create"]],
+                         [conn["provider"] for conn in self.defs["connections"]])
+        self.assertEqual(plan["combo"]["action"], "create")
+        self.assertEqual(plan["combo"]["models"], self.models)
+
+    def test_plan_after_apply_is_a_no_op(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                     secret=lambda name: PLACEHOLDER)
+        second = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        self.assertEqual(second["create"], [])
+        self.assertEqual(second["update"], [])
+        self.assertEqual(second["combo"]["action"], "unchanged")
+        self.assertEqual(second["unchanged"],
+                         [conn["provider"] for conn in self.defs["connections"]])
+
+    def test_apply_second_time_writes_nothing(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                     secret=lambda name: PLACEHOLDER)
+        written = len(gateway.writes)
+        second = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(second, self.defs, gateway.call,
+                                     secret=lambda name: PLACEHOLDER)
+        self.assertEqual(len(gateway.writes), written)
+
+    def test_a_changed_combo_is_updated_in_place(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                     secret=lambda name: PLACEHOLDER)
+        gateway.state["combo"]["models"] = [{"model": "nvidia/gpt-oss-120b"}]
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        self.assertEqual(plan["combo"]["action"], "update")
+        omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                     secret=lambda name: PLACEHOLDER)
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]),
+                         self.models)
+
+    def test_a_stray_live_connection_is_reported(self):
+        state = {"connections": [{"id": "x", "provider": "groq", "name": "Groq"}],
+                 "combo": None}
+        plan = omniroute_free.plan_changes(self.defs, self.models, state)
+        self.assertEqual(plan["extra"], ["groq"])
+
+    def test_the_plan_carries_no_credential(self):
+        plan = omniroute_free.plan_changes(self.defs, self.models,
+                                           {"connections": [], "combo": None})
+        self.assertNotIn(PLACEHOLDER, json.dumps(plan))
+        self.assertNotIn("apiKey", json.dumps(plan))
+
+    def test_the_secret_value_reaches_the_gateway_and_nothing_else(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            omniroute_free.apply_changes(plan, self.defs, gateway.call,
+                                         secret=lambda name: PLACEHOLDER)
+        bodies = json.dumps([body for _method, _path, body in gateway.writes])
+        self.assertIn(PLACEHOLDER, bodies)
+        self.assertNotIn(PLACEHOLDER, output.getvalue())
+
+
+class Definitions(unittest.TestCase):
+    def test_definitions_name_secrets_not_values(self):
+        raw = DEFS.read_text()
+        self.assertNotIn("apiKey", raw)
+        self.assertNotIn("Bearer", raw)
+        for conn in load_defs()["connections"]:
+            self.assertLessEqual(set(conn), omniroute_free.CONNECTION_KEYS)
+            if "secret" in conn:
+                self.assertRegex(conn["secret"], r"^[a-z0-9_]+$")
+
+    def test_the_guard_reads_only_run_secrets(self):
+        self.assertEqual(omniroute_free.SECRETS, Path("/run/secrets"))
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "nvidia_api_key").write_text(PLACEHOLDER + "\n")
+            self.assertEqual(omniroute_free.read_secret("nvidia_api_key", Path(root)),
+                             PLACEHOLDER)
+            with self.assertRaises(omniroute_free.Unreachable):
+                omniroute_free.read_secret("missing_secret", Path(root))
+
+    def test_the_definitions_file_parses_and_declares_direct_only(self):
+        defs = load_defs()
+        connected = {conn["provider"] for conn in defs["connections"]}
+        for provider, models in omniroute_free.read_providers():
+            self.assertTrue(models is not None or provider in defs["direct_only"])
+            self.assertFalse(models is not None and provider in defs["direct_only"])
+            self.assertTrue(models is None or provider in connected)
+
+
+class FreeOnly(unittest.TestCase):
+    def setUp(self):
+        self.entries = omniroute_free.read_providers()
+        self.defs = load_defs()
+
+    def catalog(self, cost=None):
+        catalog = {}
+        for provider, models in self.entries:
+            for ref in models or []:
+                model = ref.split("/", 1)[1]
+                entry = {"id": model, "name": model}
+                if cost is not None:
+                    entry["cost"] = cost
+                catalog.setdefault(provider, {"models": []})["models"].append(entry)
+        return catalog
+
+    def test_a_zero_cost_catalog_passes(self):
+        violations, notes = omniroute_free.check_free_only(
+            self.entries, self.defs, self.catalog({"input": 0, "output": 0}))
+        self.assertEqual(violations, [])
+        self.assertEqual(notes, [])
+
+    def test_a_missing_catalog_is_a_note_not_a_pass(self):
+        violations, notes = omniroute_free.check_free_only(self.entries, self.defs, {})
+        self.assertEqual(violations, [])
+        self.assertTrue(all("no cost metadata" in note for note in notes))
+
+    def test_a_paid_model_is_rejected(self):
+        violations, _notes = omniroute_free.check_free_only(
+            self.entries, self.defs, self.catalog({"input": 0, "output": 0.6}))
+        self.assertEqual(len(violations), 2)
+        self.assertTrue(all("non-zero cost" in violation for violation in violations))
+
+    def test_a_priced_prompt_token_is_rejected(self):
+        violations, _notes = omniroute_free.check_free_only(
+            self.entries, self.defs, self.catalog({"prompt": "0.00000004",
+                                                   "completion": "0"}))
+        self.assertTrue(violations)
+
+    def test_an_undeclared_live_connection_is_rejected(self):
+        state = {"connections": [{"provider": "openrouter"}], "combo": None}
+        violations, _notes = omniroute_free.check_free_only(
+            self.entries, self.defs, self.catalog({"input": 0}), state=state)
+        self.assertTrue(any("openrouter" in violation for violation in violations))
+
+    def test_a_connection_outside_the_allowlist_is_rejected(self):
+        self.defs["connections"].append({"provider": "groq", "url": "https://x/v1"})
+        violations, _notes = omniroute_free.check_free_only(
+            self.entries, self.defs, self.catalog({"input": 0}))
+        self.assertTrue(any("groq" in violation for violation in violations))
+
+
+class GuardProof(unittest.TestCase):
+    def fake_request(self, combo, listing, forbidden, served, completion_status=200):
+        def request(url, method="GET", body=None, headers=None, timeout=None, opener=None):
+            if url.endswith("/v1/models"):
+                if not headers:
+                    return 401, None
+                return 200, {"data": [{"id": ref} for ref in listing]}
+            model = (body or {}).get("model")
+            if model == omniroute_free.FORBIDDEN_MODEL:
+                return forbidden, None
+            if model in (combo, f"combo/{combo}"):
+                return completion_status, {"model": served}
+            return 500, None
+        return request
+
+    def test_the_combo_listing_is_accepted(self):
+        combo = "marble-free"
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        fake = self.fake_request(combo, [combo], 403, models[0])
+        with mock.patch.object(omniroute_free, "request", fake):
+            proof = omniroute_free.guard_proof("http://omniroute:20129", PLACEHOLDER,
+                                               combo, models)
+        self.assertTrue(proof["ok"], proof)
+        self.assertEqual(proof["unauthenticatedStatus"], 401)
+        self.assertEqual(proof["forbiddenStatus"], 403)
+        self.assertNotIn(PLACEHOLDER, json.dumps(proof))
+
+    def test_an_off_allowlist_listing_fails_the_proof(self):
+        combo = "marble-free"
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        fake = self.fake_request(combo, [combo, "gpt-4o"], 403, models[0])
+        with mock.patch.object(omniroute_free, "request", fake):
+            proof = omniroute_free.guard_proof("http://omniroute:20129", PLACEHOLDER,
+                                               combo, models)
+        self.assertFalse(proof["ok"])
+        self.assertFalse(proof["onlyAllowlisted"])
+
+    def test_a_wrong_forbidden_status_fails_the_proof(self):
+        combo = "marble-free"
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        fake = self.fake_request(combo, [combo], 200, models[0])
+        with mock.patch.object(omniroute_free, "request", fake):
+            proof = omniroute_free.guard_proof("http://omniroute:20129", PLACEHOLDER,
+                                               combo, models)
+        self.assertFalse(proof["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

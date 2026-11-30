@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""The marble-free OmniRoute combo, derived from the marble model allowlist.
+
+`PROVIDERS` in `steps/pick-model.py` is the only model allowlist in this tree
+(ADR-0003: only models whose provider catalog reports no non-zero input/output
+cost, no payment method, no sign-up).  This helper derives the gateway's
+`marble-free` routing combo from that allowlist at run time, so the combo
+cannot drift from the allowlist by hand and there is no second model list to
+maintain, and it keeps the provider connections that serve those models:
+
+    omniroute-free.py             plan the gateway changes; write nothing
+    omniroute-free.py --apply     create missing connections, upsert the combo
+    omniroute-free.py --verify    read the state back and prove the guard
+    omniroute-free.py --check-free-only [--catalog FILE]
+                                  reject any connection or combo model that is
+                                  off the allowlist or reports a non-zero cost
+
+A PROVIDERS entry with an explicit model list becomes combo models verbatim;
+those ids already carry their `provider/model` prefix.  An entry with no model
+list (OpenCode Zen) cannot be expressed as gateway models, so the definitions
+file must name it under `direct_only` and not connect it: growing PROVIDERS
+fails this helper until the provider is either connected or declared
+direct-only.  That is the drift guard, and it is why the test suite can assert
+the combo follows the allowlist without pinning a copy of it.
+
+A connection names the Podman secret that holds its key, never the value.  The
+value is read from /run/secrets, passed to the gateway once, and never printed,
+logged, or written to the tree; the gateway stores it encrypted under
+API_KEY_SECRET.  The marble container's restricted key is what makes the combo
+the only reachable route (`allowedModels` empty, `allowedCombos` this combo),
+`OMNIROUTE_EMERGENCY_FALLBACK` stays false, and `--check-free-only` is the
+check that refuses a paid model.
+
+Exit codes: 0 planned/applied/verified/clean, 1 rejected (drift, cost, guard),
+2 usage, 3 no credential or gateway unreachable, 4 pending.
+"""
+import ast
+import json
+import sys
+import urllib.error
+import urllib.request
+from http.cookiejar import CookieJar
+from pathlib import Path
+
+ASSETS = Path(__file__).resolve().parent
+DEFS_FILE = ASSETS / "omniroute-free.json"
+PICK_MODEL = ASSETS / "steps" / "pick-model.py"
+SECRETS = Path("/run/secrets")
+PASSWORD_SECRET = "omniroute_initial_password"
+INFERENCE_SECRET = "factory_omniroute_api_key"
+FORBIDDEN_MODEL = "gpt-4o"  # off-allowlist probe for the restricted key
+PROBE_PROMPT = "Reply with the single word ok."
+READ_TIMEOUT = 60
+SHORT_TIMEOUT = 20
+PENDING_EXIT = 4
+COST_KEYS = ("input", "output", "prompt", "completion")
+CONNECTION_KEYS = {"provider", "name", "url", "secret"}
+# The gateway answers with a masked apiKey; nothing secret is ever printed.
+PUBLIC_CONNECTION = ("id", "provider", "name", "url", "isActive", "testStatus",
+                     "priority", "lastTested", "createdAt")
+
+
+class Drift(Exception):
+    """The definitions and the model allowlist disagree."""
+
+
+class Unreachable(Exception):
+    """The gateway could not be reached."""
+
+
+class Rejected(Exception):
+    """The gateway answered with an error status."""
+
+
+def read_providers(path=PICK_MODEL):
+    """Return the PROVIDERS entries as (id, models or None) tuples."""
+    try:
+        tree = ast.parse(Path(path).read_text())
+    except SyntaxError as e:
+        raise Drift(f"{path} does not parse: {e}") from e
+    node = None
+    for item in tree.body:
+        if isinstance(item, ast.Assign) and any(
+                getattr(target, "id", None) == "PROVIDERS" for target in item.targets):
+            node = item
+            break
+    if node is None:
+        raise Drift(f"{path} has no PROVIDERS assignment")
+    try:
+        raw = ast.literal_eval(node.value)
+    except ValueError as e:
+        raise Drift(f"PROVIDERS is not a literal: {e}") from e
+    if not isinstance(raw, list) or not raw:
+        raise Drift("PROVIDERS is not a non-empty list")
+    entries = []
+    for row in raw:
+        if not isinstance(row, tuple) or len(row) != 4:
+            raise Drift(f"PROVIDERS row is not a 4-tuple: {row!r}")
+        provider, _label, _keyless, models = row
+        if not isinstance(provider, str) or not provider:
+            raise Drift(f"PROVIDERS row has no provider id: {row!r}")
+        if models is not None and not (isinstance(models, list) and
+                                       all(isinstance(m, str) and m for m in models)):
+            raise Drift(f"PROVIDERS row for {provider} has no model list")
+        entries.append((provider, models))
+    return entries
+
+
+def read_defs(path=DEFS_FILE):
+    """Load and shape-check the definitions file."""
+    defs = json.loads(Path(path).read_text())
+    if not isinstance(defs, dict):
+        raise Drift(f"{path} is not an object")
+    for field in ("gateway", "inference", "combo", "connections"):
+        if field not in defs:
+            raise Drift(f"{path} has no {field}")
+    combo = defs["combo"]
+    if not isinstance(combo, dict) or not isinstance(combo.get("name"), str):
+        raise Drift(f"{path} has no combo name")
+    if not isinstance(defs["connections"], list):
+        raise Drift(f"{path} connections is not a list")
+    for conn in defs["connections"]:
+        if not isinstance(conn, dict) or not {"provider", "url"} <= set(conn):
+            raise Drift(f"connection is not an object with provider and url: {conn!r}")
+        extra = set(conn) - CONNECTION_KEYS
+        if extra:
+            raise Drift(f"connection {conn['provider']} carries unsupported keys: "
+                        f"{sorted(extra)}")
+        if "secret" in conn and not isinstance(conn["secret"], str):
+            raise Drift(f"connection {conn['provider']} has a non-string secret name")
+    direct_only = defs.get("direct_only") or {}
+    if not isinstance(direct_only, dict):
+        raise Drift(f"{path} direct_only is not an object")
+    return defs
+
+
+def combo_models(entries, defs):
+    """Derive the combo's model references from the allowlist, or raise Drift."""
+    connections = {conn["provider"]: conn for conn in defs["connections"]}
+    direct_only = defs.get("direct_only") or {}
+    allowed = {provider for provider, _models in entries}
+    undeclared = sorted(set(connections) - allowed)
+    if undeclared:
+        raise Drift(f"connections PROVIDERS does not allow: {', '.join(undeclared)}")
+    models = []
+    for provider, listing in entries:
+        if listing is None:
+            if provider not in direct_only:
+                raise Drift(f"PROVIDERS entry {provider!r} has no model list and is not "
+                            "declared under direct_only; connect it or say why it is direct")
+            if provider in connections:
+                raise Drift(f"{provider!r} is declared direct_only and connected")
+            continue
+        if provider not in connections:
+            raise Drift(f"PROVIDERS models for {provider!r} have no connection definition")
+        for model in listing:
+            if not model.startswith(provider + "/"):
+                raise Drift(f"{model!r} is not a {provider}/... model reference")
+            if model not in models:
+                models.append(model)
+    if not models:
+        raise Drift("the allowlist yields no gateway models")
+    return models
+
+
+def combo_model_refs(combo):
+    """Normalize a stored combo's models to plain provider/model references."""
+    refs = []
+    for model in combo.get("models") or []:
+        if isinstance(model, str):
+            refs.append(model)
+        elif isinstance(model, dict):
+            ref = model.get("model") or model.get("id")
+            if isinstance(ref, str):
+                refs.append(ref)
+    return refs
+
+
+def plan_changes(defs, models, state):
+    """Diff the definitions against the live gateway state; write nothing."""
+    live = {conn.get("provider"): conn for conn in state.get("connections") or []}
+    create, update, unchanged = [], [], []
+    for conn in defs["connections"]:
+        want = {"provider": conn["provider"],
+                "name": conn.get("name") or conn["provider"],
+                "url": conn["url"]}
+        have = live.get(conn["provider"])
+        if have is None:
+            create.append(want)
+            continue
+        drift = []
+        stored_url = str(have.get("url") or "").rstrip("/")
+        if stored_url and stored_url != want["url"].rstrip("/"):
+            drift.append("url")
+        if (have.get("name") or "") not in ("", want["name"]):
+            drift.append("name")
+        if drift:
+            update.append(dict(want, id=have.get("id") or conn["provider"], drift=drift))
+        else:
+            unchanged.append(conn["provider"])
+    declared = {conn["provider"] for conn in defs["connections"]}
+    extra = sorted(provider for provider in live if provider not in declared)
+    name = defs["combo"]["name"]
+    strategy = defs["combo"].get("strategy") or "priority"
+    combo = state.get("combo")
+    if combo is None:
+        combo_change = {"action": "create", "name": name, "models": list(models),
+                        "strategy": strategy}
+    elif combo_model_refs(combo) != list(models) or (combo.get("strategy") or "priority") != strategy:
+        combo_change = {"action": "update", "id": combo.get("id") or name, "name": name,
+                        "models": list(models), "strategy": strategy}
+    else:
+        combo_change = {"action": "unchanged", "id": combo.get("id") or name,
+                        "name": name, "models": list(models), "strategy": strategy}
+    return {"create": create, "update": update, "unchanged": unchanged,
+            "extra": extra, "combo": combo_change}
+
+
+def read_secret(name, root=SECRETS):
+    """Read one credential the deployment mounted. The value is never printed."""
+    path = Path(root) / name
+    try:
+        value = path.read_text().strip()
+    except OSError as e:
+        raise Unreachable(f"no credential in {path}: {e}") from e
+    if not value:
+        raise Unreachable(f"credential in {path} is empty")
+    return value
+
+
+def apply_changes(plan, defs, call, secret=read_secret):
+    """Create the missing connections and upsert the combo; return what changed."""
+    secrets = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
+    changes = []
+    for want in plan["create"]:
+        body = dict(want)
+        name = secrets.get(want["provider"])
+        if name:
+            body["apiKey"] = secret(name)
+        call("POST", "/api/providers", body)
+        changes.append({"action": "created", "provider": want["provider"]})
+    for want in plan["update"]:
+        call("PATCH", f"/api/providers/{want['id']}",
+             {"name": want["name"], "url": want["url"]})
+        changes.append({"action": "updated", "provider": want["provider"]})
+    combo = plan["combo"]
+    body = {"models": combo["models"], "strategy": combo["strategy"]}
+    if combo["action"] == "create":
+        call("POST", "/api/combos", dict(body, name=combo["name"]))
+        changes.append({"action": "created", "combo": combo["name"]})
+    elif combo["action"] == "update":
+        call("PUT", f"/api/combos/{combo['id']}", body)
+        changes.append({"action": "updated", "combo": combo["name"]})
+    return changes
+
+
+def request(url, method="GET", body=None, headers=None, timeout=READ_TIMEOUT,
+            opener=None):
+    """One HTTP call that returns (status, payload) instead of raising on 4xx/5xx."""
+    data = None if body is None else json.dumps(body).encode()
+    merged = {"Content-Type": "application/json", "Accept": "application/json"}
+    merged.update(headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=merged)
+    send = opener.open if opener is not None else urllib.request.urlopen
+    try:
+        with send(req, timeout=timeout) as response:
+            status, raw = response.status, response.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise Unreachable(f"{method} {url} failed: {e}") from e
+    text = raw.decode("utf-8", "replace") if raw else ""
+    try:
+        payload = json.loads(text) if text else None
+    except ValueError:
+        payload = {"raw": text[:200]}
+    return status, payload
+
+
+class Api:
+    """The dashboard API on the dashboard port, authenticated with a session cookie."""
+
+    def __init__(self, base, password, timeout=READ_TIMEOUT):
+        self.base = base.rstrip("/")
+        self.password = password
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+
+    def login(self):
+        status, payload = request(f"{self.base}/api/auth/login", "POST",
+                                  {"password": self.password},
+                                  timeout=SHORT_TIMEOUT, opener=self.opener)
+        if status != 200:
+            raise Rejected(f"login answered {status}: {str(payload)[:200]}")
+
+    def call(self, method, path, body=None, timeout=None):
+        status, payload = request(f"{self.base}{path}", method, body,
+                                  timeout=timeout or self.timeout, opener=self.opener)
+        if status < 200 or status >= 300:
+            raise Rejected(f"{method} {path} answered {status}: {str(payload)[:200]}")
+        return payload
+
+
+def read_state(api, defs):
+    """Fetch the connections and the target combo."""
+    connections = api.call("GET", "/api/providers").get("connections") or []
+    combos = api.call("GET", "/api/combos").get("combos") or []
+    name = defs["combo"]["name"]
+    combo = next((item for item in combos
+                  if isinstance(item, dict) and item.get("name") == name), None)
+    live = {"connections": [{field: conn[field] for field in PUBLIC_CONNECTION
+                             if field in conn}
+                            for conn in connections if isinstance(conn, dict)],
+            "combo": None}
+    if combo is not None:
+        live["combo"] = {"id": combo.get("id"), "name": combo.get("name"),
+                         "strategy": combo.get("strategy"),
+                         "models": combo_model_refs(combo)}
+    return live
+
+
+def cost_index(catalog):
+    """Index (provider, model) -> cost mapping from a catalog or pricing payload."""
+    index = {}
+    if not isinstance(catalog, dict):
+        return index
+    for provider, entry in catalog.items():
+        if provider.startswith("_") or not isinstance(entry, dict):
+            continue
+        for model in entry.get("models") or []:
+            if not isinstance(model, dict) or not isinstance(model.get("id"), str):
+                continue
+            cost = model.get("cost") or model.get("pricing")
+            if isinstance(cost, dict):
+                index[(provider, model["id"])] = cost
+    return index
+
+
+def _positive(value):
+    try:
+        return float(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def check_free_only(entries, defs, catalog, state=None):
+    """Return (violations, notes): off-allowlist or non-zero-cost members."""
+    violations, notes = [], []
+    allowed = {provider for provider, _models in entries}
+    declared = set()
+    for conn in defs["connections"]:
+        declared.add(conn["provider"])
+        if conn["provider"] not in allowed:
+            violations.append(f"connection {conn['provider']!r} is not in PROVIDERS")
+    for live in (state or {}).get("connections") or []:
+        provider = live.get("provider")
+        if provider not in declared:
+            violations.append(f"live connection {provider!r} is not in "
+                              f"{DEFS_FILE.name}")
+    try:
+        models = combo_models(entries, defs)
+    except Drift as e:
+        return violations + [str(e)], notes
+    index = cost_index(catalog)
+    for ref in models:
+        provider, _, model = ref.partition("/")
+        cost = index.get((provider, model))
+        if cost is None:
+            notes.append(f"{ref}: no cost metadata from the gateway; allowed only "
+                         "because PROVIDERS lists it")
+            continue
+        paid = {key: cost[key] for key in COST_KEYS if _positive(cost.get(key))}
+        if paid:
+            violations.append(f"{ref}: non-zero cost {paid}")
+    return violations, notes
+
+
+def guard_proof(inference, key, combo, models):
+    """Prove the restricted key reaches only this combo; return statuses, not keys."""
+    base = inference.rstrip("/")
+    # The listing route reads a bearer token, chat reads x-api-key; send both so the
+    # proof does not depend on which route accepts which header.
+    auth = {"x-api-key": key, "authorization": f"Bearer {key}"}
+    proof = {"combo": combo}
+    status, listing = request(f"{base}/v1/models", headers=auth, timeout=SHORT_TIMEOUT)
+    proof["modelsStatus"] = status
+    data = (listing or {}).get("data") if isinstance(listing, dict) else None
+    listed = [row.get("id") for row in data or []
+              if isinstance(row, dict) and isinstance(row.get("id"), str)]
+    proof["models"] = listed
+    reachable = {combo, f"combo/{combo}"} | set(models)
+    proof["onlyAllowlisted"] = bool(listed) and set(listed) <= reachable
+    status, payload = request(f"{base}/v1/models", timeout=SHORT_TIMEOUT)
+    proof["unauthenticatedStatus"] = status
+    message = {"model": FORBIDDEN_MODEL, "max_tokens": 4,
+               "messages": [{"role": "user", "content": "ping"}]}
+    status, _ = request(f"{base}/v1/chat/completions", "POST", message, auth,
+                        SHORT_TIMEOUT)
+    proof["forbiddenStatus"] = status
+    completion = {"model": f"combo/{combo}", "max_tokens": 8,
+                  "messages": [{"role": "user", "content": PROBE_PROMPT}]}
+    status, payload = request(f"{base}/v1/chat/completions", "POST", completion, auth)
+    proof["completionStatus"] = status
+    served = payload.get("model") if isinstance(payload, dict) else None
+    proof["completionModel"] = served if isinstance(served, str) else None
+    proof["ok"] = (proof["modelsStatus"] == 200 and proof["onlyAllowlisted"]
+                   and proof["unauthenticatedStatus"] == 401
+                   and proof["forbiddenStatus"] == 403
+                   and proof["completionStatus"] == 200)
+    return proof
+
+
+def main():
+    args = sys.argv[1:]
+    defs_path, catalog_path = DEFS_FILE, None
+    apply, verify, check, gateway = False, False, False, None
+    while args:
+        arg = args.pop(0)
+        if arg == "--apply":
+            apply = True
+        elif arg == "--verify":
+            verify = True
+        elif arg == "--check-free-only":
+            check = True
+        elif arg == "--file" and args:
+            defs_path = Path(args.pop(0))
+        elif arg == "--catalog" and args:
+            catalog_path = Path(args.pop(0))
+        elif arg == "--gateway" and args:
+            gateway = args.pop(0)
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+    if apply and check:
+        print("omniroute-free: --apply and --check-free-only do not combine",
+              file=sys.stderr)
+        return 2
+    try:
+        defs = read_defs(defs_path)
+        entries = read_providers(PICK_MODEL)
+        models = combo_models(entries, defs)
+    except (Drift, OSError, ValueError) as e:
+        print(f"omniroute-free: {e}", file=sys.stderr)
+        return 1
+    if catalog_path is not None:
+        try:
+            catalog = json.loads(Path(catalog_path).read_text())
+        except (OSError, ValueError) as e:
+            print(f"omniroute-free: cannot read {catalog_path}: {e}", file=sys.stderr)
+            return 2
+        violations, notes = check_free_only(entries, defs, catalog)
+        report = {"ok": not violations, "violations": violations, "notes": notes,
+                  "catalog": str(catalog_path)}
+        print(json.dumps(report, sort_keys=True))
+        return 0 if not violations else 1
+    try:
+        password = read_secret(PASSWORD_SECRET)
+        api = Api(gateway or defs["gateway"], password)
+        api.login()
+        state = read_state(api, defs)
+        plan = plan_changes(defs, models, state)
+        result = {"applied": False, "models": models, "plan": plan}
+        if check:
+            violations, notes = check_free_only(
+                entries, defs, api.call("GET", "/api/pricing/models", timeout=SHORT_TIMEOUT),
+                state=state)
+            result = {"ok": not violations, "violations": violations, "notes": notes,
+                      "plan": plan}
+            print(json.dumps(result, sort_keys=True))
+            return 0 if not violations else 1
+        if apply:
+            result["changes"] = apply_changes(plan, defs, api.call)
+            result["applied"] = True
+            remaining = plan_changes(defs, models, read_state(api, defs))
+            result["remaining"] = {"create": remaining["create"],
+                                   "update": remaining["update"],
+                                   "combo": remaining["combo"]["action"]}
+        if verify:
+            state = read_state(api, defs)
+            result["state"] = state
+            tests = {}
+            for conn in state["connections"]:
+                provider = conn.get("provider")
+                ident = conn.get("id") or provider
+                status, payload = request(
+                    f"{api.base}/api/providers/{ident}/test", "POST", {},
+                    timeout=SHORT_TIMEOUT, opener=api.opener)
+                tests[provider] = {"status": status,
+                                   "ok": status == 200 and
+                                         (payload or {}).get("success") is not False}
+            result["connectionsTested"] = tests
+            if Path(SECRETS, INFERENCE_SECRET).exists():
+                result["guard"] = guard_proof(defs["inference"],
+                                              read_secret(INFERENCE_SECRET),
+                                              defs["combo"]["name"], models)
+            else:
+                result["guard"] = {"ok": False,
+                                   "reason": f"no {INFERENCE_SECRET} in {SECRETS}"}
+        print(json.dumps(result, sort_keys=True))
+        if verify:
+            return 0 if result.get("guard", {}).get("ok") and \
+                all(item["ok"] for item in result["connectionsTested"].values()) else 1
+        return 0
+    except Unreachable as e:
+        print(f"omniroute-free: {e}", file=sys.stderr)
+        return 3
+    except Rejected as e:
+        print(f"omniroute-free: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
