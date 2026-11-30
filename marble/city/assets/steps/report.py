@@ -9,7 +9,8 @@ changed nothing sends nothing. A request (marble.request on the root, issue
 the request's issue and closes it only after successful completion. It lists one line per change (class, what
 changed, commit link, settle result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
-opened for new log patterns, and every limit the factory widened, and it links
+opened for new log patterns, the beads the pass filed about the factory
+(ADR-0006), and every limit the factory widened, and it links
 the pass's run page. When the OmniRoute gateway served the pass, it also names
 the upstream that answered, from the pick's model-proof.json. Each change's
 plan prints under its line, wrapped and capped, so Tao reads the reason without
@@ -24,6 +25,7 @@ issue #228) counts as neither too. Its request stays open and runs again, and
 its Report, if it sends one, says where the model stopped.
 """
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -39,6 +41,10 @@ import holds as holdlib  # noqa: E402
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
+# ADR-0006: a request Marble files against the factory carries this label and its
+# own pass id in the body; the Report names what the pass filed from the bead
+# store, so the line is derived rather than asserted.
+SELF_LABEL = "marble-self"
 # A plan prints under its change, wrapped and cut after this many lines, so one
 # long plan cannot crowd out the rest of the Report.
 PLAN_LINES = 6
@@ -209,6 +215,29 @@ def answer_request(number, lines, fails):
     except Exception as e:  # the request stays open and runs again
         return f"cannot answer request #{number}: {e}"[:200]
     return None
+
+
+def self_filed_line(pass_id, lister=None):
+    """The Report's line for the beads this pass filed against the factory.
+
+    ADR-0006: Marble may file freely, and what it filed is legible -- the
+    `marble-self` label and the pass id in the body. The count is read from the
+    bead store the pass wrote to, not from a step's own claim, so a pass that
+    filed nothing prints nothing and a pass that filed three prints three ids.
+    """
+    lister = lister or bd_json
+    try:
+        filed = lister("list", "--all", "--label", SELF_LABEL, "--limit", "0")
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    # The pass id as a whole token: `ma-7j7c` is not a filing of pass `ma-7j7cp`.
+    named = re.compile(rf"(?<![\w-]){re.escape(pass_id)}(?![\w-])")
+    ids = sorted({b.get("id") for b in filed
+                  if isinstance(b, dict) and b.get("id")
+                  and named.search(b.get("description") or "")})
+    if not ids:
+        return None
+    return f"Self-filed requests: {len(ids)} ({', '.join(ids)})."
 
 
 def holds_lines(pass_dir):
@@ -389,6 +418,7 @@ def main():
         opened = json.loads((PASS_DIR / "survey" / "opened.json").read_text())
     except (OSError, ValueError):
         opened = []
+    self_filed = self_filed_line(PASS)
     fails = failing(root_meta, steps)
     recovered = quota_recovery_line(root_meta)
     request = root_meta.get("marble.request")
@@ -420,6 +450,8 @@ def main():
                      + "."]
         if opened:
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
+        if self_filed:
+            body += ["", self_filed]
         held = holds_lines(PASS_DIR)
         if held:
             body += [""] + held

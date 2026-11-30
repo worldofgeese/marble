@@ -34,6 +34,18 @@ claimed bead. Read it with `bd show <bead id>`: the description is the task, and
   paid model, plan or provider, and never buy anything; never rebuild into an image tag that
   a live unit uses. Another agent's uncommitted files in `~/openclaw-config` on the host
   are its claim: leave those files and their units alone.
+- You may file a bead about the factory itself (ADR-0006). Do this when your step or
+  your reading shows something worth a pass of its own: a guard that did not fire, a
+  hold that should lift, a limit that binds, an ADR the code no longer matches. File
+  it with `bd create`, the label `marble-self`, and a body that is legible without
+  this conversation: the pass id (`gc.root_bead_id`), the evidence (the commands you
+  ran, the paths and what you saw) and what you propose to change. There is no cap, no
+  allowlist and no approval: file what you judge worth filing. Never edit your own
+  evidence to hide a failure; append a correction and say what changed. A change that
+  touches a guard, a hold, a limit or an ADR says so in its plan and in its Report
+  line. If you cannot decide (a migration with data risk, a deletion, a credential
+  only the owner holds), file the bead, say so in the Report, and finish the step
+  instead of waiting.
 - Images float. Every image that is not a database follows a moving tag: `AutoUpdate=registry`
   for a registry image, and `AutoUpdate=local` plus the weekly rebuild for an image built
   here. Never plan an exact tag, and never bump one: there is no "pinned-tag bump" class.

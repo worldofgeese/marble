@@ -486,7 +486,9 @@ class TestMainIntegration(unittest.TestCase):
                     "close_reason": "health check failed",
                     "notes": ""
                 }
-            ]
+            ],
+            # bd_json("list", ..., --label marble-self) - self-filed requests
+            []
         ]
         mock_forgejo.return_value = {"id": 123}
         
@@ -544,7 +546,9 @@ class TestMainIntegration(unittest.TestCase):
                     "close_reason": "deployed successfully",
                     "notes": "deployed successfully"
                 }
-            ]
+            ],
+            # bd_json("list", ..., --label marble-self) - self-filed requests
+            []
         ]
         mock_forgejo.return_value = {"id": 123}
         
@@ -623,7 +627,7 @@ class TestPlansInReport(unittest.TestCase):
             steps = [{"metadata": {"marble.step": "deploy", "marble.result": result,
                                    "marble.change": "c1", "marble.title": "Quiet the timer"},
                       "notes": notes, "close_reason": notes}]
-            with patch.object(report, "bd_json", side_effect=[[root], steps]), \
+            with patch.object(report, "bd_json", side_effect=[[root], steps, []]), \
                  patch.object(report, "mail") as mail, \
                  patch.object(report, "done"), \
                  patch.object(report, "previous_failed", return_value=False), \
@@ -689,6 +693,49 @@ class TestQuotaRecoveryLine(unittest.TestCase):
     def test_a_pass_with_no_recovery_prints_nothing(self):
         self.assertIsNone(report.quota_recovery_line({}))
         self.assertIsNone(report.quota_recovery_line({"marble.model_recovery": "not json"}))
+
+
+class TestSelfFiled(unittest.TestCase):
+    """ADR-0006: the label is pinned and the Report names what the pass filed."""
+
+    def test_the_label_is_pinned(self):
+        self.assertEqual(report.SELF_LABEL, "marble-self")
+
+    def test_the_line_names_the_count_and_the_ids(self):
+        beads = [
+            {"id": "home-manager-a1",
+             "description": "Pass ma-1: the deploy guard did not refuse. Evidence: `gc order show`. "
+                            "Change: make the guard read the removed check."},
+            {"id": "home-manager-b2",
+             "description": "Filed in pass ma-1 from the settle step. Evidence: the log tail."},
+            {"id": "home-manager-c3",
+             "description": "Filed in pass ma-9, a different pass: not this pass's line."},
+        ]
+        line = report.self_filed_line("ma-1", lister=lambda *args: beads)
+        self.assertEqual(line, "Self-filed requests: 2 (home-manager-a1, home-manager-b2).")
+
+    def test_a_pass_that_filed_nothing_prints_nothing(self):
+        self.assertIsNone(report.self_filed_line("ma-1", lister=lambda *args: []))
+
+    def test_a_filing_without_the_pass_id_is_not_counted(self):
+        beads = [{"id": "home-manager-a1", "description": "no pass id in this body"}]
+        self.assertIsNone(report.self_filed_line("ma-1", lister=lambda *args: beads))
+
+    def test_a_longer_pass_id_is_not_a_match(self):
+        beads = [{"id": "home-manager-a1", "description": "Filed in pass ma-12."}]
+        self.assertIsNone(report.self_filed_line("ma-1", lister=lambda *args: beads))
+
+    def test_a_bead_store_failure_prints_nothing(self):
+        def boom(*args):
+            raise subprocess.CalledProcessError(1, "bd")
+
+        self.assertIsNone(report.self_filed_line("ma-1", lister=boom))
+
+    def test_the_maintainer_prompt_names_the_label_and_the_record(self):
+        prompt = (Path(__file__).resolve().parents[1] / "agents" / "maintainer"
+                  / "prompt.template.md").read_text()
+        self.assertIn(report.SELF_LABEL, prompt)
+        self.assertIn("gc.root_bead_id", prompt)
 
 
 if __name__ == "__main__":
