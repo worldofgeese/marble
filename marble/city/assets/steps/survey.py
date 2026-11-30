@@ -16,8 +16,11 @@ key=value field that is not an option (`level=warning`) still counts.
 
 Each new pattern gets one Forgejo issue labelled log-pattern, which holds
 the pattern but never a raw log line; a pattern that already has an issue,
-open or closed, gets none. Captures older than the newest ten are deleted;
-every pass keeps its pattern list (survey/patterns.json).
+open or closed, gets none. An issue the survey opened is closed after 7
+consecutive passes without the pattern, and reopened (never duplicated) when
+the pattern returns; only issues whose body carries the pattern marker are
+touched. Captures older than the newest ten are deleted; every pass keeps its
+pattern list (survey/patterns.json).
 """
 import collections
 import hashlib
@@ -35,6 +38,9 @@ from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLE
 
 LABEL = "log-pattern"
 KEEP_CAPTURES = 10
+# Consecutive passes that ran the survey without matching a pattern, after
+# which the survey closes the issue it opened for that pattern.
+STALE_AFTER = 7
 # Part of every pattern id. A change to the matching or stripping below gives
 # the patterns it affects new ids (and new issues); bumping VERSION would re-key
 # every pattern and duplicate every issue.
@@ -158,6 +164,141 @@ def prune(passes_dir):
         shutil.rmtree(old, ignore_errors=True)
 
 
+def pass_history(passes_dir, current):
+    """Every pass that ran the survey, newest first, with the pattern ids it saw.
+
+    The first entry is this pass, from the capture in memory, so a rerun does
+    not read its own file twice. Earlier passes are ordered by the mtime of
+    their patterns.json, which every pass that surveys writes. A pass whose
+    file cannot be read is skipped: it is not evidence that a pattern was
+    absent.
+    """
+    history = [{"pass": PASS, "file": str(PASS_DIR / "survey" / "patterns.json"),
+                "ids": {p["id"] for p in current}}]
+    earlier = []
+    for path in passes_dir.glob("*/survey/patterns.json"):
+        if path.parent.parent.name == PASS_DIR.name:
+            continue
+        try:
+            ids = {e["id"] for e in json.loads(path.read_text())
+                   if isinstance(e, dict) and e.get("id")}
+            at = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        earlier.append((at, path, ids))
+    earlier.sort(key=lambda item: item[0], reverse=True)
+    history += [{"pass": path.parent.parent.name, "file": str(path), "ids": ids}
+                for _, path, ids in earlier]
+    return history
+
+
+def silent_since(history, pid):
+    """The last pass that saw the pattern, and the passes since (newest first),
+    or None when no pass in the kept history saw it."""
+    for index, run in enumerate(history):
+        if pid in run["ids"]:
+            return run, history[:index]
+    return None
+
+
+def stale_actions(issues, patterns, history):
+    """Close or reopen the survey's own log-pattern issues.
+
+    The caller lists the issues by the log-pattern label. An issue is the
+    survey's own when its body also carries the pattern marker; without the
+    marker a person may have labelled it, so it is left alone and reported.
+    """
+    current = {p["id"]: p for p in patterns}
+    actions, skipped = [], []
+    for issue in issues:
+        if issue.get("pull_request"):
+            continue
+        pid = next(iter(MARKER.findall(issue.get("body") or "")), None)
+        if pid is None:
+            skipped.append({"issue": issue["number"],
+                            "reason": "no marble-pattern marker"})
+            continue
+        if pid in current:
+            if issue.get("state") == "closed":
+                actions.append({"action": "reopen", "issue": issue["number"], "id": pid,
+                                "pass": PASS, "lines": current[pid]["lines"],
+                                "file": history[0]["file"]})
+            continue
+        if issue.get("state") != "open":
+            continue
+        seen = silent_since(history, pid)
+        if seen is None:
+            skipped.append({"issue": issue["number"],
+                            "reason": "no kept pass ever saw this pattern"})
+            continue
+        last, since = seen
+        if len(since) < STALE_AFTER:
+            continue
+        actions.append({"action": "close", "issue": issue["number"], "id": pid,
+                        "last_pass": last["pass"], "last_file": last["file"],
+                        "silent": len(since),
+                        "passes": [r["pass"] for r in reversed(since)]})
+    return actions, skipped
+
+
+def close_comment(a):
+    n = a["silent"]
+    passes = ", ".join(f"`{p}`" for p in a["passes"])
+    return (f"Marble's survey has not seen this log pattern for {n} "
+            f"pass{'' if n == 1 else 'es'}. The last pass that saw it was "
+            f"`{a['last_pass']}`, in `{a['last_file']}`. Every pass since then "
+            f"scanned the logs and found no match: {passes}. Closing this issue; "
+            "the survey reopens it if the pattern returns.")
+
+
+def reopen_comment(a):
+    n = a["lines"]
+    return (f"Marble's survey saw this log pattern again in pass `{a['pass']}` "
+            f"({n} line{'' if n == 1 else 's'}, `{a['file']}`). Reopening this issue.")
+
+
+def apply_actions(actions):
+    """Comment, then change the issue state. A dry run only reports the intent."""
+    acted, errors = [], []
+    for a in actions:
+        body = close_comment(a) if a["action"] == "close" else reopen_comment(a)
+        a["body"] = body
+        if DRY_RUN:
+            a["result"] = "dry-run"
+            acted.append(a)
+            continue
+        try:
+            forgejo("POST", f"/repos/{REPO}/issues/{a['issue']}/comments", {"body": body})
+            forgejo("PATCH", f"/repos/{REPO}/issues/{a['issue']}",
+                    {"state": "closed" if a["action"] == "close" else "open"})
+        except (HTTPError, URLError, OSError) as e:
+            errors.append({"issue": a["issue"], "action": a["action"], "error": str(e)})
+            continue
+        a["result"] = "done"
+        acted.append(a)
+    return acted, errors
+
+
+def write_stale(acted, skipped, errors):
+    """The pass's close/reopen decisions, for the report and for a rerun's audit."""
+    records = []
+    for a in acted:
+        record = {"action": a["action"], "issue": a["issue"], "id": a["id"],
+                  "result": a["result"]}
+        if a["action"] == "close":
+            record.update(last_pass=a["last_pass"], last_file=a["last_file"],
+                          silent=a["silent"], passes=a["passes"])
+        else:
+            record.update({"pass": a["pass"], "lines": a["lines"],
+                           "file": a["file"]})
+        records.append(record)
+    out = PASS_DIR / "survey" / "stale.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"pass": PASS, "dry_run": DRY_RUN,
+                               "actions": records, "skipped": skipped,
+                               "errors": errors}, indent=1) + "\n")
+
+
 def fence(text):
     run = max((len(m) for m in re.findall(r"`+", text)), default=0)
     return "`" * max(3, run + 1)
@@ -193,7 +334,10 @@ def main():
         if label is None:
             raise RuntimeError(f"the label {LABEL} is missing in {REPO}")
         known = {}
-        for issue in forgejo_all(f"/repos/{REPO}/issues?state=all&type=issues&labels={LABEL}"):
+        listed = [i for i in forgejo_all(
+            f"/repos/{REPO}/issues?state=all&type=issues&labels={LABEL}")
+            if not i.get("pull_request")]
+        for issue in listed:
             for pid in MARKER.findall(issue.get("body") or ""):
                 known.setdefault(pid, issue["number"])
     except (HTTPError, URLError, RuntimeError, OSError) as e:
@@ -222,6 +366,21 @@ def main():
     (PASS_DIR / "survey" / "opened.json").write_text(
         json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
+    closed, reopened, skipped, errors = [], [], [], []
+    try:
+        history = pass_history(PASS_DIR.parent, patterns)
+        actions, skipped = stale_actions(listed, patterns, history)
+        acted, errors = apply_actions(actions)
+        write_stale(acted, skipped, errors)
+        closed = [a for a in acted if a["action"] == "close"]
+        reopened = [a for a in acted if a["action"] == "reopen"]
+    except (HTTPError, URLError, OSError) as e:
+        errors = [{"action": "review", "error": str(e)}]
+        try:
+            write_stale([], [], errors)
+        except OSError:
+            pass
+
     size = sum(f.stat().st_size for f in logs_dir.glob("*.log"))
     summary = [
         f"Captured the logs of {len(containers)} containers ({size / 1e6:.1f} MB) "
@@ -232,9 +391,24 @@ def main():
     if opened:
         summary.append("Opened: " + ", ".join(
             f"{FORGEJO_WEB}/{REPO}/issues/{n}" if isinstance(n, int) else n for n in opened))
+    if closed or reopened:
+        summary.append(f"Closed {len(closed)} stale pattern issue(s), reopened "
+                       f"{len(reopened)} returned pattern issue(s).")
+        if DRY_RUN:
+            summary += [f"Dry run: would {a['action']} #{a['issue']}: {a['body']}"
+                        for a in closed + reopened]
+        else:
+            for verb, group in (("Closed", closed), ("Reopened", reopened)):
+                if group:
+                    summary.append(verb + ": " + ", ".join(
+                        f"{FORGEJO_WEB}/{REPO}/issues/{a['issue']}" for a in group))
+    summary += [f"Left issue #{s['issue']} open: {s['reason']}." for s in skipped]
+    summary += [f"Could not {e['action']} #{e.get('issue', '?')}: {e['error']}" for e in errors]
     summary += [f"Warning: {w}" for w in warnings]
     metadata = {"marble.containers": len(containers), "marble.problem_lines": sum(lines.values()),
-                "marble.patterns": len(patterns), "marble.new_patterns": len(opened)}
+                "marble.patterns": len(patterns), "marble.new_patterns": len(opened),
+                "marble.closed_patterns": len(closed),
+                "marble.reopened_patterns": len(reopened)}
     if failed is not None:
         summary.append(f"Stopped opening issues after {len(opened)}: {failed}")
         done("fail", "\n".join(summary), metadata)
