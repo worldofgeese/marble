@@ -7,9 +7,10 @@ changes nothing.
   containers whose image has a newer digest. It gets 150 s; a registry that
   rate-limits it (Docker Hub allows 100 pulls every 6 hours) shows up as a
   failed lookup, and the rest of the report still runs.
-- Pinned tags: for a registry image whose tag holds a version (`v2.5.0`,
-  `18-alpine`), the newer tags of the same shape (skopeo list-tags on the
-  host).
+- Exact tags: for a registry image whose tag holds a version (`v2.5.0`,
+  `18-alpine`) instead of floating, the newer tags of the same shape (skopeo
+  list-tags on the host). Each one the report names is a move to a floating tag
+  or a recorded hold.
 - Local builds: the commits on each build source since its image was built
   (the bundle's .build units and Blot's upstream), and, for the factory's own
   image, the newer releases of every tool marble/Containerfile pins.
@@ -157,11 +158,11 @@ def docker_hub(image):
     return "/" not in name or name.startswith("docker.io/")
 
 
-def floating_lookup_cap(hub_units, hub_pinned_repos):
+def floating_lookup_cap(hub_units, hub_exact_tag_repos):
     """The candidate manifests one pass may read. Two passes of this size must
     fit Docker Hub's 6 h allowance together with their gathers; exhausting it
     would make `podman auto-update` itself fail and report nothing."""
-    spent_by_two_gathers = 2 * (hub_units + hub_pinned_repos)
+    spent_by_two_gathers = 2 * (hub_units + hub_exact_tag_repos)
     return max(0, min(FLOATING_LOOKUP_MAX,
                       (DOCKER_HUB_PULLS_PER_6H - REGISTRY_READ_MARGIN
                        - spent_by_two_gathers) // 2))
@@ -419,7 +420,7 @@ def running_digest(repo, local):
     return None
 
 
-def floating_updates(pending, containers, images, sources, pinned_repos=()):
+def floating_updates(pending, containers, images, sources, exact_tag_repos=()):
     """One freshness entry per pending AutoUpdate=registry unit, with the
     running and candidate versions, the candidate digest and release notes."""
     def norm(ref):
@@ -455,7 +456,7 @@ def floating_updates(pending, containers, images, sources, pinned_repos=()):
     # that cannot afford every lookup does not starve the same tail each time.
     needed.sort(key=lambda image: cached_at(cache, image))
     cap = floating_lookup_cap(sum(1 for image in wanted if docker_hub(image)),
-                              sum(1 for repo in pinned_repos if docker_hub(repo)))
+                              sum(1 for repo in exact_tag_repos if docker_hub(repo)))
     held_back = needed[cap:]
     needed = needed[:cap]
     if held_back:
@@ -661,8 +662,8 @@ def main():
     pending = [u for u in autoupdate if u.get("Updated") == "pending"]
     failed_checks = [u for u in autoupdate if u.get("Updated") == "failed"]
 
-    # Pinned tags: registry images whose tag carries a version.
-    pinned = {}
+    # Exact tags: registry images whose tag carries a version instead of floating.
+    exact_tags = {}
     for c in containers:
         image = c["Image"]
         if image.startswith("localhost/") or "/" not in image:
@@ -671,10 +672,10 @@ def main():
         if tag in CHANNEL_TAGS or not re.search(r"\d", tag):
             continue
         info = images.get(c["ImageID"]) or {}
-        pinned.setdefault(image, {"image": image, "repo": name, "tag": tag, "containers": [],
-                                  "labels": (info.get("Config") or {}).get("Labels") or {}})
-        pinned[image]["containers"].append(c["Names"][0])
-    repos = sorted({p["repo"] for p in pinned.values()})
+        exact_tags.setdefault(image, {"image": image, "repo": name, "tag": tag, "containers": [],
+                                     "labels": (info.get("Config") or {}).get("Labels") or {}})
+        exact_tags[image]["containers"].append(c["Names"][0])
+    repos = sorted({p["repo"] for p in exact_tags.values()})
     tags = {}
     if repos:
         listed = host(LIST_TAGS.replace('"$@"', " ".join(f"'{r}'" for r in repos)), timeout=200)
@@ -686,7 +687,7 @@ def main():
             except (ValueError, KeyError, TypeError):
                 errors.append(f"tags of {repo}: {lf.get(f'{stem}.err', '').strip()[-200:] or 'no answer'}")
     releases = []
-    for p in pinned.values():
+    for p in exact_tags.values():
         p["newer"] = newer(p["tag"], tags.get(p["repo"], []))
         p["latest"] = p["newer"][-1] if p["newer"] else None
         repo = github_repo(p["repo"], p["labels"])
@@ -736,7 +737,7 @@ def main():
     report = {"pass": _common.PASS, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "pending_digests": pending, "failed_checks": failed_checks,
               "floating": floating,
-              "pinned": sorted(pinned.values(), key=lambda p: p["image"]),
+              "exact_tags": sorted(exact_tags.values(), key=lambda p: p["image"]),
               "local_builds": local, "unsourced_local_images": unsourced,
               "marble_tools": tools, "errors": errors}
     out = PASS_DIR / "freshness"
@@ -752,10 +753,11 @@ def main():
                        + ", ".join(u.get("ContainerName") or u["Unit"] for u in failed_checks) + "."
                        if failed_checks else ""))
              if autoupdate else "Registry images: not checked. See the failed lookups."]
-    behind = [p for p in pinned.values() if p["latest"]]
-    lines.append(f"Pinned tags: {len(behind)} of {len(pinned)} have newer tags"
+    behind = [p for p in exact_tags.values() if p["latest"]]
+    lines.append(f"Exact tags: {len(behind)} of {len(exact_tags)} have newer releases"
                  + (": " + "; ".join(f"{p['image']} → {p['latest']} ({len(p['newer'])} newer)"
-                                     for p in behind) if behind else "") + ".")
+                                     for p in behind)
+                    + ". Move each to a floating tag or record a hold." if behind else "."))
     if not floating:
         floating_line = "none pending." if autoupdate else "not checked. See the failed lookups."
     else:

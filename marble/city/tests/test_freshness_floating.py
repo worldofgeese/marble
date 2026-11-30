@@ -88,6 +88,7 @@ class FloatingFreshness(unittest.TestCase):
         self.containers = []
         self.images = {}
         self.lookups = {}
+        self.tags = {}
         self.scripts = []
         self.timeouts = []
         self.inspect_answer = None
@@ -111,7 +112,13 @@ class FloatingFreshness(unittest.TestCase):
                 "images.json": json.dumps(list(self.images.values())).encode(),
             }))
         if "skopeo list-tags" in script:
-            return completed(tarbytes({}))
+            files = {}
+            repos = [r for r in freshness.re.findall(r"'([^']+)'", script)
+                     if r in self.tags]
+            for i, repo in enumerate(repos, start=1):
+                files[f"{i}.repo"] = repo.encode()
+                files[f"{i}.json"] = json.dumps({"Tags": self.tags[repo]}).encode()
+            return completed(tarbytes(files))
         if "skopeo inspect" in script:
             self.scripts.append(script)
             self.timeouts.append(timeout)
@@ -257,6 +264,21 @@ class FloatingFreshness(unittest.TestCase):
         f = report["floating"][0]
         self.assertEqual((f["running"], f["candidate"]), ("1.2.3", "1.2.3"))
         self.assertEqual(f["notes"], "unknown")
+
+    def test_exact_tags_use_the_policy_word_and_field(self):
+        """A versioned tag is reported as an exact tag, with the action to take."""
+        self.images["sha256:abc"] = local("sha256:abc", "docker.io/example/tool", {}, "sha256:1111")
+        self.containers = [container("tool", "docker.io/example/tool:1.2.3", "sha256:abc")]
+        self.tags["docker.io/example/tool"] = ["1.2.3", "1.2.4"]
+        report = self.run_step()
+
+        self.assertEqual([t["image"] for t in report["exact_tags"]],
+                         ["docker.io/example/tool:1.2.3"])
+        self.assertEqual(report["exact_tags"][0]["latest"], "1.2.4")
+        self.assertNotIn("pinned", json.dumps(report).lower())
+        self.assertNotIn("Pinned", self.summary)
+        self.assertIn("Exact tags: 1 of 1 have newer releases", self.summary)
+        self.assertIn("Move each to a floating tag or record a hold", self.summary)
 
     def test_changelog_substitutes_for_a_releases_feed(self):
         """RFC: a source map entry can name a changelog instead of a feed."""
