@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""The settle check of one change (spec: Forgejo issue #27, "Deploying a
-change"; ticket home-manager-832c.5.4).
+"""The health check of one change (spec: Forgejo issue #27, "Deploying a
+change"; tickets home-manager-832c.5.4 and .5.5).
 
 Gas City runs this after the settle step's iteration closes, inside the city,
-with no arguments and no step identity in its environment. The settle step's
+with no arguments and no step identity in its environment. The step's
 iteration wrote what to check to `state/settle-request.json` first: the change,
 its pass, the units the deploy restarted and how each may be acted on, and the
-change's own check command. Like the step scripts, it reaches systemd and podman
+change's own check command. The settle step writes it with `kind` settle; the
+undo step writes it with `kind` undo and its own `feedback` file name, so both
+judge a restarted set of units with this one script. Like the step scripts, it reaches systemd and podman
 on the host through `ssh host` (assets/steps/_common.py's host()), because the
 city has neither. The script:
 
@@ -19,10 +21,11 @@ city has neither. The script:
 
 Exit 0: every unit is healthy. Exit 1: not yet — this is a verdict, so Gas City
 runs another attempt while the step's budget lasts, and the reasons are written
-to `<pass dir>/<change>-check-feedback.md` for the next attempt to read. Exit
-75: the host, systemd or podman did not answer, so there is no verdict and no
-attempt is spent. Exit 78: a tool or the request file is missing, so no attempt
-is spent and the step waits for an operator.
+to the feedback file in the pass dir (`<change>-check-feedback.md`, or the
+request's `feedback` name) for the next attempt to read. Exit 75: the host,
+systemd or podman did not answer, so there is no verdict and no attempt is
+spent. Exit 78: a tool or the request file is missing, so no attempt is spent
+and the step waits for an operator.
 """
 import json
 import shlex
@@ -175,17 +178,23 @@ def command_verdict(command, runner=None):
 
 
 def feedback_path(request):
-    """Where this verdict is written for the next attempt to read."""
+    """Where this verdict is written for the next attempt to read.
+
+    The undo step names its own file, so an undo's verdict never overwrites the
+    settle verdict that made the undo necessary.
+    """
     pass_dir = Path(request.get("pass_dir") or f"/srv/marble/passes/{request.get('pass', 'manual')}")
-    return pass_dir / f"{request.get('change', 'change')}-check-feedback.md"
+    name = request.get("feedback") or f"{request.get('change', 'change')}-check-feedback.md"
+    return pass_dir / name
 
 
 def feedback(request, rows, verdicts):
     """The markdown the next attempt reads: what is not up yet, and why."""
-    lines = [f"# Settle check for {request.get('change')}: not healthy yet", "",
+    kind = request.get("kind") or "settle"
+    lines = [f"# {kind.capitalize()} check for {request.get('change')}: not healthy yet", "",
              f"Pass {request.get('pass')}, change {request.get('change')}, "
              f"checked {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}.", "",
-             "The settle step runs this check again while its attempts last, so a unit that is",
+             f"The {kind} step runs this check again while its attempts last, so a unit that is",
              "still starting needs no action. Something that stays listed here is broken.", ""]
     if rows:
         lines += ["## Units", "", "| Unit | State |", "|---|---|"]
@@ -217,8 +226,11 @@ def main():
         print(f"the settle request {REQUEST} is missing or unreadable: {clip(e, 200)}", file=sys.stderr)
         return EX_CONFIG
 
+    kind = request.get("kind") or "settle"
     if request.get("deploy") != "applied":
-        print(f"nothing to settle: the deploy applied nothing ({request.get('deploy') or 'missing'})")
+        why = ("the change is healthy, so it is not undone" if kind == "undo"
+               else "the deploy applied nothing")
+        print(f"nothing to {kind}: {why} ({request.get('deploy') or 'missing'})")
         return EX_OK
 
     units = request.get("units") or []

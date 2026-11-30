@@ -75,9 +75,11 @@ def bd_json(*args):
     return data if isinstance(data, list) else [data]
 
 
-def mail(subject, body, loud):
+def mail(subject, body, loud, key=None):
+    """Send one Notice. key overrides the pass-wide dedup key: a pass may send
+    more than one loud Notice (a failed undo names its own change)."""
     subprocess.run(["gc", "mail", "send", "human", "-s", ("" if loud else "[silent] ") + f"Marble: {subject}",
-                    "-m", body, "--dedup", f"marble-report-{PASS}-{'loud' if loud else 'silent'}"],
+                    "-m", body, "--dedup", key or f"marble-report-{PASS}-{'loud' if loud else 'silent'}"],
                    cwd=CITY, capture_output=True, timeout=60, check=True)
 
 
@@ -120,6 +122,46 @@ def settle_note(outcomes):
     if "fail" in outcomes:
         return " Settle: the units did not come up."
     return " Settle: healthy."
+
+
+def undo_evidence(cid):
+    """What the undo step recorded for this change, or {} when it did not run."""
+    try:
+        return json.loads((PASS_DIR / f"{cid}-undo.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def undo_note(beads, record):
+    """(the undo's part of the change's line, whether it broke the old version).
+
+    The undo step's own beads say whether the restored units came up: its
+    control bead fails when the check's attempts run out. The evidence file
+    says what was restored, which the beads do not carry.
+    """
+    status = next(((b.get("metadata") or {}).get("marble.undo") for b in beads
+                   if (b.get("metadata") or {}).get("marble.undo")), "")
+    if status == "undo-failed":
+        reason = clip(record.get("reason") or "", 200)
+        return (" Undone, but putting the old version back failed"
+                + (f": {reason}." if reason else "."), True)
+    if status != "undone":
+        return "", False
+    revert = (record.get("revert") or "")[:9]
+    where = f" in {revert}" if revert else ""
+    broken = next((b for b in beads if (b.get("metadata") or {}).get("gc.outcome") == "fail"), None)
+    if broken:
+        reason = clip(broken.get("close_reason") or "", 200)
+        return (f" Undone{where}, but the old version is still broken"
+                + (f": {reason}." if reason else "."), True)
+    return f" Undone{where}, and the old version is healthy.", False
+
+
+def undo_notice(cid, title, note):
+    """The loud Notice a broken undo sends: the change, what came back, and where."""
+    mail("a change was undone and is still broken",
+         f"Pass {PASS}: {title}.{note} {RUN_PAGE}", loud=True,
+         key=f"marble-undo-broken-{PASS}-{cid}")
 
 
 def previous_failed():
@@ -267,11 +309,19 @@ def request_failures(steps, fails):
             meta = step.get("metadata") or {}
             if meta.get("marble.step") == "deploy":
                 deploys.setdefault(meta.get("marble.change"), []).append(meta.get("marble.result"))
+        undone = set()
+        for step in steps:
+            meta = step.get("metadata") or {}
+            if meta.get("marble.step") == "undo" and meta.get("marble.undo") in ("undone", "undo-failed"):
+                undone.add(meta.get("marble.change"))
         for change in changes:
+            title = change.get("title") or change["change_id"]
             results = deploys.get(change["change_id"], [])
             if results != ["applied"]:
-                failures.append(f"{change.get('title') or change['change_id']}: "
+                failures.append(f"{title}: "
                                 f"deployment not confirmed ({', '.join(str(r) for r in results) or 'missing'})")
+            elif change["change_id"] in undone:
+                failures.append(f"{title}: deployment not confirmed (undone)")
     return failures
 
 
@@ -282,19 +332,29 @@ def main():
     deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") in ("deploy", "factory-upgrade")),
                      key=lambda s: (s.get("metadata") or {}).get("marble.change", ""))
     lines, changed = [], False
-    settles = {}
+    settles, undoes = {}, {}
     for s in steps:
         m = s.get("metadata") or {}
         if m.get("marble.step") == "settle":
             settles.setdefault(m.get("marble.change"), []).append(m.get("gc.outcome"))
+        elif m.get("marble.step") == "undo":
+            undoes.setdefault(m.get("marble.change"), []).append(s)
+    records = {cid: undo_evidence(cid) for cid in undoes}
     plan_of = change_plans()
+    broken_undoes = []
     for s in deploys:
         m = s.get("metadata") or {}
         res = m.get("marble.result")
         line = None
         if res in ("applied", "undone", "undo-failed"):
             changed = True
-            note = settle_note(settles.get(m.get("marble.change"))) if res == "applied" else ""
+            cid = m.get("marble.change")
+            note = ""
+            if res == "applied":
+                note, broken = undo_note(undoes.get(cid, []), records.get(cid, {}))
+                if broken:
+                    broken_undoes.append((cid, m.get("marble.title") or cid, note))
+                note = note or settle_note(settles.get(cid))
             line = f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}{note}"
         elif res == "queued":
             changed = True
@@ -348,6 +408,9 @@ def main():
              "\n".join(body), loud=False)
         sent.append("Report")
     was_failing = previous_failed()
+    for cid, title, note in broken_undoes:
+        undo_notice(cid, title, note)
+        sent.append(f"undo Notice for {cid}")
     if fails and not was_failing:
         mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         sent.append("failing Notice")

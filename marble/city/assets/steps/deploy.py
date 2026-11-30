@@ -391,19 +391,30 @@ def _why(action, unit, hits, note):
     return f"{action} {unit}: {why} ({note})" if why else f"{action} {unit} ({note})"
 
 
-def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None):
+def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None,
+                restart=None, kinds=None):
     """The bash script that fast-forwards the live checkout and installs what
     the commits touched. Exit codes: 10 fast-forward, 11 drift, 12 install,
-    13 restart or start."""
+    13 restart or start.
+
+    restart and kinds are the deploy's own record of what it restarted and how
+    each unit may be acted on. The undo step hands them back, so putting the old
+    version back acts on the same units the forward deploy did, even though the
+    reverted tree no longer defines a unit the change added.
+    """
     paths = list(paths)  # read twice below: restart_units sees every path
     root = Path(stack_root or WORKTREE)
     qdir = Path(quadlet_dir or root)
     udir = Path(unit_dir or root / "systemd" / "user")
     quadlets = BUNDLE in paths
     copies = host_units(paths)
-    restart = restart_units(paths, units, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
+    if restart is None:
+        restart = restart_units(paths, units, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
+    else:
+        restart = sorted(restart)
     reasons = _reading_map(paths, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
-    kinds = unit_kinds(restart, quadlet_dir=qdir, unit_dir=udir)
+    read = unit_kinds(restart, quadlet_dir=qdir, unit_dir=udir)
+    kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
     script = ["set -u", "cd ~/openclaw-config",
               "./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?",
               "git pull -q --ff-only || exit 10"]

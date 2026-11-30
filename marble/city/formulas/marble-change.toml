@@ -10,7 +10,7 @@
 # pair of braces around the value.
 formula = "marble-change"
 type = "expansion"
-description = "One change: apply, deploy, and settle its units"
+description = "One change: apply, deploy, settle its units, and undo it when the check fails"
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -91,6 +91,27 @@ metadata = { "gc.run_target" = "runner", "marble.step" = "settle", "marble.chang
 
 [template.check]
 max_attempts = 10
+
+[template.check.check]
+mode = "exec"
+path = "assets/checks/health.py"
+timeout = "60s"
+
+# The undo step is what a failed settle leads to (ticket home-manager-832c.5.5):
+# it reverts the change's commits on main, puts the old version back with the
+# same restart set, and hands the restored units to the same health script,
+# over its own bounded attempts. `needs` waits for the settle step to close and
+# not to pass, so a failed settle still runs the undo; a passed settle closes
+# the undo skipped, and the check passes without spending an attempt.
+[[template]]
+id = "{target}.undo"
+title = "Undo {change_id}: prove the old version healthy again"
+description = "assets/steps/undo.py, then assets/checks/health.py: revert the change, put the old version back, check it."
+needs = ["{target}.settle"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "undo", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+[template.check]
+max_attempts = 5
 
 [template.check.check]
 mode = "exec"

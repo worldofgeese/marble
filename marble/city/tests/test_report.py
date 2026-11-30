@@ -302,6 +302,85 @@ class TestRequestFailures(unittest.TestCase):
         self.assertIn("verify: successful completion not confirmed", fails)
 
 
+class TestUndo(unittest.TestCase):
+    """The Report says plainly whether a change was undone, and healthy again."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        holder = patch.object(report, "PASS_DIR", self.dir)
+        holder.start()
+        self.addCleanup(holder.stop)
+
+    def evidence(self, **record):
+        (self.dir / "c1-undo.json").write_text(json.dumps(record))
+
+    def plan(self):
+        (self.dir / "plan.json").write_text(
+            json.dumps({"dropped": [], "changes": [{"change_id": "c1", "title": "a fix"}]}))
+
+    def test_the_evidence_the_undo_step_wrote_is_read(self):
+        self.evidence(status="undone", revert="abc1234567")
+        self.assertEqual(report.undo_evidence("c1")["revert"], "abc1234567")
+
+    def test_a_change_the_undo_did_not_touch_has_no_record(self):
+        self.assertEqual(report.undo_evidence("c1"), {})
+
+    def test_an_undone_change_with_healthy_units_says_so(self):
+        note, broken = report.undo_note(
+            [{"metadata": {"marble.undo": "undone", "gc.outcome": "pass"}}],
+            {"status": "undone", "revert": "abc1234567890"})
+        self.assertEqual(note, " Undone in abc123456, and the old version is healthy.")
+        self.assertFalse(broken)
+
+    def test_an_undone_change_whose_check_failed_says_it_is_broken(self):
+        note, broken = report.undo_note(
+            [{"metadata": {"marble.undo": "undone", "gc.outcome": "pass"}},
+             {"metadata": {"gc.outcome": "fail"},
+              "close_reason": "the check ran out of attempts"}],
+            {"status": "undone", "revert": "abc1234567890"})
+        self.assertIn("still broken: the check ran out of attempts", note)
+        self.assertTrue(broken)
+
+    def test_an_undo_that_could_not_put_the_old_version_back_says_why(self):
+        note, broken = report.undo_note([{"metadata": {"marble.undo": "undo-failed"}}],
+                                        {"status": "undo-failed", "reason": "git push failed"})
+        self.assertEqual(note, " Undone, but putting the old version back failed: git push failed.")
+        self.assertTrue(broken)
+
+    def test_a_change_with_no_undo_bead_adds_nothing(self):
+        self.assertEqual(report.undo_note([], {}), ("", False))
+
+    def test_a_broken_undo_sends_a_loud_notice_with_its_own_window(self):
+        with patch.object(report, "mail") as mail:
+            report.undo_notice("c1", "a fix",
+                               " Undone in abc, but the old version is still broken.")
+        args, kwargs = mail.call_args
+        self.assertEqual(args[0], "a change was undone and is still broken")
+        self.assertIn("Pass", args[1])
+        self.assertIn("a fix.", args[1])
+        self.assertIn("still broken", args[1])
+        self.assertTrue(kwargs["loud"])
+        self.assertEqual(kwargs["key"], f"marble-undo-broken-{report.PASS}-c1")
+
+    def test_an_undone_change_is_not_a_confirmed_deployment(self):
+        self.plan()
+        steps = [{"metadata": {"marble.step": "deploy", "marble.change": "c1",
+                               "marble.result": "applied"}},
+                 {"metadata": {"marble.step": "undo", "marble.change": "c1",
+                               "marble.undo": "undone"}}]
+        self.assertIn("a fix: deployment not confirmed (undone)",
+                      report.request_failures(steps, []))
+
+    def test_a_deploy_that_ended_undone_is_not_confirmed(self):
+        self.plan()
+        steps = [{"metadata": {"marble.step": "deploy", "marble.change": "c1",
+                               "marble.result": "undone"}}]
+        self.assertIn("a fix: deployment not confirmed (undone)",
+                      report.request_failures(steps, []))
+
+
 class TestLimitsWidened(unittest.TestCase):
     """The Report's "Limits widened" line is derived, not a constant (ADR-0006)."""
 

@@ -303,6 +303,28 @@ class MainTest(unittest.TestCase):
         self.assertIn("nothing to settle", out)
         self.assertEqual(len(calls), 1)
 
+    def test_an_undo_check_writes_its_own_feedback_file(self):
+        code, out, _, _ = self.run_main(
+            self.applied(kind="undo", feedback="c1-undo-check-feedback.md"),
+            {PROBE: HEALTHY_PROBE, SHOW: (0, props(active="failed", sub="failed"), "")})
+        self.assertEqual(code, health.EX_NOT_YET)
+        self.assertIn("not healthy yet", out)
+        text = (self.dir / "c1-undo-check-feedback.md").read_text()
+        self.assertIn("# Undo check for c1: not healthy yet", text)
+        self.assertIn("The undo step runs this check again", text)
+
+    def test_an_undo_with_nothing_to_undo_says_so(self):
+        code, out, _, _ = self.run_main(
+            self.applied(kind="undo", feedback="c1-undo-check-feedback.md", deploy="skipped"),
+            {PROBE: HEALTHY_PROBE})
+        self.assertEqual(code, health.EX_OK)
+        self.assertIn("nothing to undo", out)
+
+    def test_a_request_without_a_kind_reads_as_a_settle_request(self):
+        code, out, _, _ = self.run_main(self.applied(deploy="skipped"), {PROBE: HEALTHY_PROBE})
+        self.assertEqual(code, health.EX_OK)
+        self.assertIn("nothing to settle", out)
+
     def test_the_script_is_executable(self):
         self.assertTrue(os.access(CHECKS / "health.py", os.X_OK))
 
