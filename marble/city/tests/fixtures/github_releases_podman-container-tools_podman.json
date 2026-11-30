@@ -1,0 +1,74 @@
+[
+ {
+  "tag_name": "v6.2.1",
+  "name": "v6.2.1",
+  "published_at": "2026-11-24T17:00:07Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v6.2.1",
+  "body": "### Bugfixes\n- Fixed a bug where ConfigMaps and Secrets mounted as executable were not being able to be executed immediately on pod launch when using `podman kube play`.\n- Fixed a bug where the Docker compatible image inspect responses returning an empty author for images with an author set.\n- Fixed a bug where the podman service did not use the correct server configured temporary directory for remote image builds ([#20839](https://github.com/podman-container-tools/podman/issues/20839)).\n- Fixed a bug where `--userns=nomap` sets the wrong supplementary group ([#30261](https://github.com/podman-container-tools/podman/issues/30261)).\n- Fixed a bug where the Docker compatible network inspect and list endpoints are failing when a network has no gateway.\n- Fixed a bug where `podman pod clone` would fail when it has no infra container ([#30340](https://github.com/podman-container-tools/podman/issues/30340)).\n- Fixed a bug where `podman-remote manifest push --compression-level` had no effect.\n- Fixed a bug where read-only containers using secrets could fail to start ([#30301](https://github.com/podman-container-tools/podman/issues/30301)).\n- Fixed a bug where `podman-remote manifest add --artifact` would fail when no storage driver was configured in storage.conf on the server ([#30280](https://github.com/podman-container-tools/podman/issues/30280)).\n- Fixed a bug where the podman machine state with the WSL provider was not parsed not correctly ([#30273](https://github.com/podman-con",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v5.8.11",
+  "name": "v5.8.11",
+  "published_at": "2026-11-24T16:38:17Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v5.8.11",
+  "body": "### Bugfixes\n- Fixed a bug where read-only containers using secrets could fail to start ([#30301](https://github.com/podman-container-tools/podman/issues/30301)).\n- Fixed a bug where `podman exec` could fail to set oom_score_adj as rootless user ([#30245](https://github.com/podman-container-tools/podman/issues/30245)).\n- Fixed a bug where the `podman machine start` command could create a VM that cannot be connected to on Windows if the host was shut down or restarted when the VM was running ([#29971](https://github.com/podman-container-tools/podman/issues/29971)).\n\n",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v6.2.0",
+  "name": "v6.2.0",
+  "published_at": "2026-11-10T20:01:54Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v6.2.0",
+  "body": "### Security\n- Addresses CVE-2026-121885, untrusted image labels could be used to trick podman auto-update into restarting incorrect systemd units [GHSA-55rm-rwr7-q2wr](https://github.com/podman-container-tools/podman/security/advisories/GHSA-55rm-rwr7-q2wr).\n- Addresses CVE-2026-111361, malicious containers images could be able to bypass Digest and Signature validation [GHSA-pggw-qqjf-6cxw](https://github.com/podman-container-tools/container-libs/security/advisories/GHSA-pggw-qqjf-6cxw).\n- Addresses CVE-2026-123876, default seccomp profile socket deny rule could be bypass by a malicious container.\n\n### Features\n- The `podman push` command now supports a new option, `--platform`, which selects and pushes a single platform-specific manifest instead of the entire list.\n- The `podman kube play` command now supports a new option, `--validate`, which determines how unrecognized YAML fields are handled ([#18332](https://github.com/podman-container-tools/podman/issues/18332)).\n- The `podman kube play` command now supports a new option, `--label`, to set labels on created containers, pods, volumes, and secrets ([#26450](https://github.com/podman-container-tools/podman/issues/26450)).\n- The `podman kube play` command can now create multiple pods if more than 1 replica is requested by a deployment using the new `--multiple-pods` option ([#26769](https://github.com/podman-container-tools/podman/issues/26769)).\n- The `podman kube play --build` command now supports building images from su",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v5.8.10",
+  "name": "v5.8.10",
+  "published_at": "2026-11-10T19:52:42Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v5.8.10",
+  "body": "### Security\n- Addresses CVE-2026-121885, untrusted image labels could be used to trick podman auto-update into restarting incorrect systemd units [GHSA-55rm-rwr7-q2wr](https://github.com/podman-container-tools/podman/security/advisories/GHSA-55rm-rwr7-q2wr).\n- Addresses CVE-2026-111361, malicious containers images could be able to bypass Digest and Signature validation [GHSA-pggw-qqjf-6cxw](https://github.com/podman-container-tools/container-libs/security/advisories/GHSA-pggw-qqjf-6cxw).\n- Addresses CVE-2026-123876, default seccomp profile socket deny rule could be bypass by a malicious container.\n\n",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v6.2.0-rc1",
+  "name": "v6.2.0-RC1",
+  "published_at": "2026-10-26T13:09:42Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v6.2.0-rc1",
+  "body": "### Features\n- The `podman push` command now supports a new option, `--platform`, which selects and pushes a single platform-specific manifest instead of the entire list.\n- The `podman kube play` command now supports a new option, `--validate`, which determines how unrecognized YAML fields are handled ([#18332](https://github.com/podman-container-tools/podman/issues/18332)).\n- The `podman kube play` command now supports a new option, `--label`, to set labels on created containers, pods, volumes, and secrets ([#26450](https://github.com/podman-container-tools/podman/issues/26450)).\n- The `podman kube play` command can now create multiple pods if more than 1 replica is requested by a deployment using the new `--multiple-pods` option ([#26769](https://github.com/podman-container-tools/podman/issues/26769)).\n- The `podman kube play --build` command now supports building images from subdirectories of the main context directory ([#28148](https://github.com/podman-container-tools/podman/issues/28418)).\n- Quadlet `.container` files now support a new key, `Umask`, to set the default umask for the created container ([#25278](https://github.com/podman-container-tools/podman/issues/25278)).\n- All Quadlet files now support a new key, `SetMountsDependency`, configuring whether the generated unit will use `RequiresMountsFor`, `WantsMountsFor`, or no dependency at all on required source paths ([#29946](https://github.com/podman-container-tools/podman/issues/29946)).\n- The `podman farm list` ",
+  "draft": false,
+  "prerelease": true
+ },
+ {
+  "tag_name": "v6.1.4",
+  "name": "v6.1.4",
+  "published_at": "2026-10-12T20:59:46Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v6.1.4",
+  "body": "### Bugfixes\n- Fixed an issue where Podman would not function when run under WSL 3 ([#29749](https://github.com/podman-container-tools/podman/issues/29749)).\n\n### Misc\n- Updated gvproxy to v0.9.0, resolving CVE-2026-107935\n- Updated Buildah to v1.45.2\n- Updated Storage to v1.64.2\n\n",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v5.8.9",
+  "name": "v5.8.9",
+  "published_at": "2026-10-12T20:35:03Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v5.8.9",
+  "body": "### Bugfixes\n- Fixed an issue where Podman would not function when run under WSL 3 ([#29749](https://github.com/podman-container-tools/podman/issues/29749)).\n- Fixed a bug with `podman machine` VMs on Mac where machines could be left in an inconsistent state if the `podman machine start` command was interrupted by a signal.\n\n### Misc\n- Updated gvproxy to v0.9.0, resolving CVE-2026-107935\n- Updated Buildah to v1.43.5\n- Updated Storage to v1.62.2\n\n",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v6.1.3",
+  "name": "v6.1.3",
+  "published_at": "2026-09-29T15:34:46Z",
+  "html_url": "https://github.com/podman-container-tools/podman/releases/tag/v6.1.3",
+  "body": "### Security\n- This release addresses [CVE-2026-94603](https://github.com/podman-container-tools/podman/security/advisories/GHSA-2cvf-wqm6-wr9g), where a `podman run` on a checkpoint image (any image with the `io.podman.annotations.checkpoint.runtime.name` annotation) could disable all sandboxing, including sandboxing specified by the user, when the container was created.\n\n### Breaking Changes\n- Removed support for checkpoint images in `podman run` due to serious security concerns with the different security models of running images and running checkpoints. Checkpoints ignore user-specified security configuration and are very difficult to run safely.\n\n",
+  "draft": false,
+  "prerelease": false
+ }
+]

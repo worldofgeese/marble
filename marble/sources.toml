@@ -1,0 +1,24 @@
+# Release feeds for floating images whose OCI labels name no repository.
+#
+# freshness.py reads org.opencontainers.image.version and .source from the
+# running and candidate image config and asks the source's releases API for
+# the notes between the two versions. When a label is missing, or names a
+# build URL instead of a repository, its entry here answers instead:
+#
+#   source        github.com/<owner>/<repo>, codeberg.org/<owner>/<repo> or
+#                 https://<forgejo-host>/<owner>/<repo> for a Forgejo releases API
+#   changelog     a URL whose first 2 KB substitute for a releases feed
+#   version_label a non-standard version label, used after
+#                 org.opencontainers.image.version is missing
+#
+# Keys are the repository part of the image reference, exactly as Podman
+# prints it.
+
+["quay.io/podman/stable"]
+source = "github.com/podman-container-tools/podman"
+
+["docker.io/alpine/socat"]
+source = "github.com/alpine-docker/socat"
+
+["docker.io/tailscale/tailscale"]
+source = "github.com/tailscale/tailscale"

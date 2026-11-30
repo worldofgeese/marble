@@ -1,0 +1,74 @@
+[
+ {
+  "tag_name": "v14.371.0",
+  "name": "v14.371.0",
+  "published_at": "2026-11-30T04:22:47Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.371.0",
+  "body": "## 14.371.0 (2026-11-30)\n\n## What's Changed\n* chore(deps): update lint config base to v6.0.2 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1630\n* fix(renovate): detect Foundry releases from the download listing by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1637\n* build(deps): bump the uv-all group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1635\n* chore(deps): update foundryvtt to v14.371.0 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1638\n* build(deps): bump proxy-agent from 8.0.2 to 8.0.3 in the npm-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1634\n* chore(deps): update lint config base to v6.0.4 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1632\n* chore: restore the Release-As directive for Foundry 14.371.0 by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1639\n\n\n**Full Changelog**: https://github.com/felddy/foundryvtt-docker/compare/v14.370.1...v14.371.0\n\n<!-- container-digest:felddy/foundryvtt -->\n**Container image** `ghcr.io/felddy/foundryvtt`\n\n```text\nghcr.io/felddy/foundryvtt@sha256:e3bc0f6e4b23ab0c1fac4926441b85afd3834268ec62dc643435241891d44cb8\n```\n\nVerify: `gh attestation verify oci://ghcr.io/felddy/foundryvtt@sha256:e3bc0f6e4b23ab0c1fac4926441b85afd3834268ec62dc643435241891d44cb8 --repo felddy/foundryvtt-docker --signer-repo felddy/reusable-work",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.370.1",
+  "name": "v14.370.1",
+  "published_at": "2026-11-20T23:56:38Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.370.1",
+  "body": "## 14.370.1 (2026-11-20)\n\n## What's Changed\n* fix(label-automerge): trigger on pull_request instead of pull_request_target by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1617\n* chore(lint): sync pre-commit config with the central base by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1620\n* build(deps-dev): bump hypothesis from 6.170.13 to 6.170.14 in the uv-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1619\n* feat(lint): pin the central lint base and retire Config Sync by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1621\n* chore(deps): track reusable-workflows v6 by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1627\n* build(deps): bump basic-ftp from 6.2.3 to 6.2.6 by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1628\n* chore(deps): update node.js to v24.22.3 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1623\n* chore(deps): update npm to v12.2.3 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1626\n* chore(deps): update lint config base to v6 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1629\n* build(deps): bump the uv-all group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1625\n\n\n**Full Changelog**: https://github.com/felddy/foundryvtt-docker/compare/v14.370.0...v14.370.1\n\n<!-- container-digest:felddy/foundryvtt",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.370.0",
+  "name": "v14.370.0",
+  "published_at": "2026-11-05T13:27:55Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.370.0",
+  "body": "## 14.370.0 (2026-11-05)\r\n\r\n## What's Changed\r\n* build(deps): bump undici from 7.30.0 to 7.30.1 by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1590\r\n* build(deps): bump the github-actions-all group with 6 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1593\r\n* build(deps-dev): bump the uv-all group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1592\r\n* build(deps): bump renovatebot/github-action from 46.3.9 to 46.3.10 in the github-actions-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1597\r\n* feat(housekeeping): convert to reusable-workflows `v5` trigger stubs by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1599\r\n* fix(renovate): drop the stub's concurrency block to break the deadlock by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1600\r\n* feat(housekeeping): generate the pre-commit config from the central base by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1601\r\n* build(deps-dev): bump hypothesis from 6.170.9 to 6.170.11 in the uv-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1602\r\n* chore(lint): sync pre-commit config with the central base by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1603\r\n* chore(lint): sync pre-commit config with the central base by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1607\r\n* fix(reno",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.369.1",
+  "name": "v14.369.1",
+  "published_at": "2026-10-24T02:24:29Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.369.1",
+  "body": "## 14.369.1 (2026-10-24)\n\n## What's Changed\n* fix(entrypoint): sanitize hostname used in download file names by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1566\n* Migrate CI to reusable-workflows v5 by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1568\n* build(deps): bump the github-actions-all group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1567\n* fix(deps): upgrade certifi and virtualenv to patched versions by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1572\n* build(deps): bump reusable-workflows to v5.0.0 GA by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1573\n* build(deps): bump the github-actions-all group with 2 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1570\n* build(deps): track reusable-workflows via the floating v5 tag by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1574\n* fix(deps): pin Node.js to patched 24.22.1 by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1576\n* chore: remove unused trivy.yml by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1577\n* feat(release): automate releases with release-please by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1580\n* fix(release): reserve major and minor for upstream Foundry by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1582\n* build(deps): bump certifi from 2026.10.19 to 2026.10.23 by @depen",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.369.0",
+  "name": "v14.369.0",
+  "published_at": "2026-10-16T01:23:11Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.369.0",
+  "body": "This container supports Foundry VTT stable release `14.369`\r\n \r\nSee:\r\n- https://foundryvtt.com/releases/14.369\r\n \r\n> [!NOTE]\r\n> While this is categorized as a stable release there is always a possibility of unexpected bugs or compatibility issues. As with any time you update the core software, be sure to perform a complete backup of your user data to minimize any risk of data loss.\r\n\r\n## What's Changed\r\n* Preserve environment values containing spaces in the launcher carry list by @Moon-Knight13 in https://github.com/felddy/foundryvtt-docker/pull/1468\r\n* Clone of #1468 with secret privileges by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1522\r\n* Wait for the child process to exit before ending PID 1 on SIGTERM by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1523\r\n* Reset the backoff failure count when failures are far apart by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1524\r\n* Never source an HTTP error body as a patch script by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1525\r\n* Skip authentication when the cache satisfies the request by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1527\r\n* Harden four small startup edge cases by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1526\r\n* Read the effective server config in the health check by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1529\r\n* Use a version-unique name for in-progress downloads by @felddy in https://github.c",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.368.0",
+  "name": "v14.368.0",
+  "published_at": "2026-09-20T00:16:10Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.368.0",
+  "body": "This container supports Foundry VTT stable release `14.368`\r\n \r\nSee:\r\n- https://foundryvtt.com/releases/14.368\r\n \r\n> [!NOTE]\r\n> While this is categorized as a stable release there is always a possibility of unexpected bugs or compatibility issues. As with any time you update the core software, be sure to perform a complete backup of your user data to minimize any risk of data loss.\r\n\r\n## What's Changed\r\n* build(deps-dev): bump hypothesis from 6.165.9 to 6.165.10 in the uv-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1507\r\n* build(deps): bump the github-actions-all group with 4 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1508\r\n* build(deps): bump the github-actions-all group across 1 directory with 5 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1512\r\n* build(deps-dev): bump @types/node from 26.2.0 to 26.4.0 in the npm-all group across 1 directory by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1511\r\n* build(deps-dev): bump coverage from 7.15.4 to 7.16.0 in the uv-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1513\r\n* build(deps): bump step-security/harden-runner from 2.21.0 to 2.21.1 in the github-actions-all group by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1515\r\n* build(deps): bump the uv-all group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/felddy/fou",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.367.0",
+  "name": "v14.367.0",
+  "published_at": "2026-08-19T15:42:17Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.367.0",
+  "body": "This container supports Foundry VTT stable release `14.367`\r\n \r\nSee:\r\n- https://foundryvtt.com/releases/14.367\r\n \r\n> [!NOTE]\r\n> As with any time you update the core software, be sure to perform a complete backup of your user data to minimize any risk of data loss.\r\n\r\n## What's Changed\r\n* build(deps-dev): bump the uv-all group with 2 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1505\r\n* chore(deps): update foundryvtt to v14.367.0 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1506\r\n\r\n\r\n**Full Changelog**: https://github.com/felddy/foundryvtt-docker/compare/v14.366.0...v14.367.0",
+  "draft": false,
+  "prerelease": false
+ },
+ {
+  "tag_name": "v14.366.0",
+  "name": "v14.366.0",
+  "published_at": "2026-08-18T02:01:48Z",
+  "html_url": "https://github.com/felddy/foundryvtt-docker/releases/tag/v14.366.0",
+  "body": "This container supports Foundry VTT stable release `14.366`\r\n \r\nSee:\r\n- https://foundryvtt.com/releases/14.366\r\n \r\n> [!NOTE]\r\n> As with any time you update the core software, be sure to perform a complete backup of your user data to minimize any risk of data loss.\r\n\r\n## What's Changed\r\n* build(deps): bump ip-address from 10.2.0 to 10.4.0 by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1495\r\n* fix: apply Debian security updates in a patched-base stage by @felddy in https://github.com/felddy/foundryvtt-docker/pull/1504\r\n* build(deps): bump undici from 7.28.0 to 7.29.0 by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1496\r\n* build(deps-dev): bump @types/node from 26.1.1 to 26.2.0 in the npm-all group across 1 directory by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1493\r\n* build(deps): bump the github-actions-all group across 1 directory with 10 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1498\r\n* build(deps-dev): bump the uv-all group across 1 directory with 3 updates by @dependabot[bot] in https://github.com/felddy/foundryvtt-docker/pull/1497\r\n* chore(deps): update foundryvtt to v14.366.0 by @felddy-renovate[bot] in https://github.com/felddy/foundryvtt-docker/pull/1503\r\n\r\n\r\n**Full Changelog**: https://github.com/felddy/foundryvtt-docker/compare/v14.365.0...v14.366.0",
+  "draft": false,
+  "prerelease": false
+ }
+]
