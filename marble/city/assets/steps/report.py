@@ -33,6 +33,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, sentences  # noqa: E402
 import limits  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
+import holds as holdlib  # noqa: E402
+
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
@@ -206,6 +209,20 @@ def answer_request(number, lines, fails):
     except Exception as e:  # the request stays open and runs again
         return f"cannot answer request #{number}: {e}"[:200]
     return None
+
+
+def holds_lines(pass_dir):
+    """The pass's holds: one line each, and the count that can lift (ticket
+    home-manager-832c.6.3). Freshness read and judged them; this only reports."""
+    try:
+        data = json.loads((Path(pass_dir) / "freshness" / "freshness.json").read_text())
+    except (OSError, ValueError):
+        return []
+    held = data.get("holds") if isinstance(data, dict) else None
+    held = [h for h in (held or []) if isinstance(h, dict)]
+    if not held:
+        return []
+    return [holdlib.render(h) for h in held] + [holdlib.summary(held)]
 
 
 def served_line(pass_dir):
@@ -403,6 +420,9 @@ def main():
                      + "."]
         if opened:
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
+        held = holds_lines(PASS_DIR)
+        if held:
+            body += [""] + held
         body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR)
         mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)

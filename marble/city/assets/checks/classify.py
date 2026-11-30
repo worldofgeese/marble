@@ -45,6 +45,13 @@ form, docs/adr/0003 "free inference only"):
 - `marble/Containerfile` is the factory's image: only class factory touches it;
 - AutoUpdate= is removed only by class hold, with its `# marble-hold:` comment
   and an issue URL;
+- a hold's `# marble-hold:` line is the form assets/checks/holds.py parses: the
+  unit it holds, `<N`, the issue URL, `reason="..."`, `lift=issue` or
+  `lift=release:X.Y.Z`, `created=YYYY-MM-DD` and `bead=<id>`. A line without the
+  fields is accepted only when the checkout already carries it, so a plan may
+  lift the Containerfile's legacy hold but may not write a new one;
+- the unit a hold names is a key in units.json, unless the hold is a factory
+  tool (marble/Containerfile, class factory);
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value.
 
@@ -60,6 +67,9 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import holds as holdlib  # noqa: E402
 
 EX_OK, EX_REFUSED, EX_TEMPFAIL, EX_CONFIG = 0, 1, 75, 78
 MAX_CHANGES = 3
@@ -218,6 +228,40 @@ def hold_missing(change):
     return missing
 
 
+def hold_problems(change, units, repo):
+    """The problems in the `# marble-hold:` lines a hold's plan writes.
+
+    A lift removes a line, and the checkout may already carry it in the older
+    Containerfile form, so a line the repository already has passes without the
+    fields. A new line must have them: that is what makes a hold a record and
+    not a pin someone forgot.
+    """
+    text = text_of(change)
+    problems_found = []
+    existing = holdlib.known_lines(repo) if repo is not None else set()
+    factory = FACTORY_IMAGE in [str(f).lstrip("./") for f in (change.get("files") or [])]
+    for line in text.splitlines():
+        if holdlib.MARK not in line:
+            continue
+        hold = holdlib.parse_line(line)
+        if hold is None:
+            continue
+        label = f"`{holdlib.clip_line(hold['text'])}" + "`"
+        if not hold["ok"]:
+            problems_found.append(f"{label} is not a hold line: {hold['error']}")
+            continue
+        if hold["unit"] not in units and not factory:
+            problems_found.append(
+                f"{label} names `{hold['unit']}`, which is not a unit in units.json. A hold "
+                "names the unit it holds, so its name is in that map.")
+        missing = holdlib.problems(hold, allow_legacy=hold["text"] in existing)
+        if missing:
+            problems_found.append(
+                f"{label} needs {', '.join(missing)}. A hold line is " + holdlib.FORM
+                + ", on the line above the Image= it holds.")
+    return problems_found
+
+
 def secret_findings(text):
     """What looks like a plaintext secret in this text. Never returns a value."""
     found = []
@@ -277,6 +321,7 @@ def change_problems(n, change, units, repo):
             problems.append(f"{label}: a hold needs {', '.join(missing)}. The comment goes on the "
                             "line above the Image= it holds, and names the reason, the lift "
                             "condition and the issue URL.")
+        problems += hold_problems(change, units, repo)
     if cls in ("migration", "deletion"):
         problems.append(f"{label}: a {cls} needs the marble-migration workflow (Phase 4), which "
                         "is not built yet. Plan no migration and no deletion.")

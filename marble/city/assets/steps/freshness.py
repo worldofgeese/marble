@@ -46,6 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, HTTPError, URLError, done, github, host  # noqa: E402
 import _common  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
+import holds  # noqa: E402
+
 CLONE = Path("/srv/marble/openclaw-config")
 BLOT = ("davidmerfield/blot", "master")  # blot/build.sh builds upstream master
 GATHER = r"""
@@ -675,7 +678,17 @@ def main():
         exact_tags.setdefault(image, {"image": image, "repo": name, "tag": tag, "containers": [],
                                      "labels": (info.get("Config") or {}).get("Labels") or {}})
         exact_tags[image]["containers"].append(c["Names"][0])
-    repos = sorted({p["repo"] for p in exact_tags.values()})
+
+    # Holds: the one pin outside a database, and its lift condition (ticket
+    # home-manager-832c.6.3). The unit map says which unit and image a hold
+    # names; the checkout carries the comment above the Image= it holds. A
+    # release lift needs that image's tags, so its repository joins the list
+    # below even when the unit floats.
+    held = holds.read(PASS_DIR / "units.json", CLONE)
+    if held and not (PASS_DIR / "units.json").exists():
+        errors.append("holds: no units.json, so no hold's unit was checked against the map")
+    repos = sorted({p["repo"] for p in exact_tags.values()}
+                   | set(holds.repos_needed(held)))
     tags = {}
     if repos:
         listed = host(LIST_TAGS.replace('"$@"', " ".join(f"'{r}'" for r in repos)), timeout=200)
@@ -695,6 +708,10 @@ def main():
             p["skipped"] = skipped_releases(repo, p["tag"], p["latest"])
             releases += p["skipped"]
         del p["labels"]
+    # A hold lifts when its issue closes or its release exists. Every lookup is
+    # read-only, and a failure is unknown, never met: an API that is down never
+    # lifts a hold.
+    holds.evaluate_all(held, issues=holds.lookup_issues(held), tags=tags)
 
     # Local builds.
     local = []
@@ -738,6 +755,7 @@ def main():
               "pending_digests": pending, "failed_checks": failed_checks,
               "floating": floating,
               "exact_tags": sorted(exact_tags.values(), key=lambda p: p["image"]),
+              "holds": held,
               "local_builds": local, "unsourced_local_images": unsourced,
               "marble_tools": tools, "errors": errors}
     out = PASS_DIR / "freshness"
@@ -758,6 +776,15 @@ def main():
                  + (": " + "; ".join(f"{p['image']} → {p['latest']} ({len(p['newer'])} newer)"
                                      for p in behind)
                     + ". Move each to a floating tag or record a hold." if behind else "."))
+    if held:
+        met = [h for h in held if h.get("condition") == "met"]
+        lines.append(holds.summary(held)
+                     + (" Ready to lift: " + "; ".join(f"{h['unit']} ({holds.lift_text(h)})"
+                                                       for h in met) + "." if met else "")
+                     + " " + "; ".join(f"{h['unit']} held below {h['cap']}: "
+                                       f"{h.get('reason') or 'no reason recorded'}"
+                                       f" (lift {h.get('lift') or 'issue'}, {h.get('condition')})"
+                                       for h in held) + ".")
     if not floating:
         floating_line = "none pending." if autoupdate else "not checked. See the failed lookups."
     else:
@@ -788,6 +815,8 @@ def main():
                 "marble.floating_updates": len(floating),
                 "marble.floating_notes_unknown": sum(
                     1 for f in floating if f["notes"] not in ("ok", "changelog", "none")),
+                "marble.holds": len(held),
+                "marble.holds_liftable": sum(1 for h in held if h.get("condition") == "met"),
                 "marble.freshness_errors": len(errors) + len(failed_checks)}
     done("pass", "\n".join(lines), metadata)
 
