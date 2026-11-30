@@ -19,7 +19,13 @@ supports_acp = false
 [orders]
 # mol-dog-stale-db (bd pack) is a formula order that wakes a model session every
 # 4 hours. Models run only in maintenance passes and requests.
-skip = ["mol-dog-stale-db"]
+# binding-snapshot (core pack) runs `gc storage snapshot --binding`, which the
+# pinned gc 1.5.1 does not have ("unknown flag: --binding", exit 1, every 6h).
+# The core pack follows upstream main, so the order arrives ahead of the binary.
+# The city has no storage binding, so it would be inert anyway. Lift this skip
+# when the factory runs the newest Gas City with the packs at the same commit
+# (bead home-manager-832c.9.1).
+skip = ["mol-dog-stale-db", "binding-snapshot"]
 
 [defaults]
 [defaults.rig]
