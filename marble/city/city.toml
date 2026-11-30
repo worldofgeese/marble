@@ -27,6 +27,25 @@ supports_acp = false
 # (bead home-manager-832c.9.1).
 skip = ["mol-dog-stale-db", "binding-snapshot"]
 
+# Retention (bead home-manager-832c.11.3). `gc doctor` fails the log at a
+# hardcoded 100 MB, but rotation defaults to 256 MiB, so the log crossed the
+# warning line before it ever rotated: 64 MiB is below the check and leaves
+# about four days of headroom at the measured ~15 MB/day, with 14 days of
+# archives kept. These values are read when the controller opens the log, so a
+# city restart activates a change here; `gc reload` does not.
+[events.rotation]
+max_size_bytes = 67108864
+archive_retain_age = "336h"
+
+# Every order run leaves an order-tracking bead behind (~311/hour across 28
+# orders at the 1 m/2 m/5 m cooldowns). At the 7 d default that is 52,300 closed
+# beads after a week, and the sweep that prunes them took ~57 s a run, so its
+# own 1 m order fell behind and the doctor warned above 501 beads. 30 m keeps
+# about 300 (the sweep always keeps the newest 10 per order, ~280 of those);
+# run history that matters is in events.jsonl, kept for 14 days above.
+[beads.policies.order_tracking]
+delete_after_close = "30m"
+
 [defaults]
 [defaults.rig]
 [defaults.rig.imports]
