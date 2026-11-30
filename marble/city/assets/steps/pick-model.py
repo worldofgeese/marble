@@ -33,7 +33,10 @@ The pick goes to /srv/marble/model, which OpenCode reads as `model` and
 `small_model` (marble/city/opencode.json), so the pass's model steps run on
 it. The city sets no `option_defaults` model, so Gas City passes no --model.
 The pick closes the maintainer's open sessions first: a session started for
-an earlier pass keeps the model it started with. The pick also goes to the
+an earlier pass keeps the model it started with. The stall order asks this
+module for `next_free_model()` when a running session is stuck on a long quota
+retry, so the order and the pick choose from the same PROVIDERS list and the
+same quota blocks (bead home-manager-832c.10.6). The pick also goes to the
 root bead as marble.model. When it differs from the previous pass's model,
 one silent Notice tells Tao the model and the provider. The formula var `gone`
 names models to treat as gone, comma-separated, for rehearsals. A pass that
@@ -76,8 +79,12 @@ PROBE_TITLE = "marble-probe"  # count.py: a titled session costs no title reques
 QUOTA = re.compile(r"usage limit|usage exceeded|rate limit|quota", re.I)
 # A long limit, not an ordinary short rate limit: OpenCode's free tier, and the
 # OpenAI-compatible shapes the gateway and the NVIDIA catalog use.
-QUOTA_LONG = re.compile(r"\bfree usage limit reached\b|\binsufficient_quota\b"
+QUOTA_LONG = re.compile(r"\bfree usage (?:limit reached|exceeded)\b|\binsufficient_quota\b"
                         r"|\bexceeded your current quota\b", re.I)
+# A provider that names the hour it will retry is telling us the limit is long,
+# not that the request hit a short rate limit. The stall order matches the same
+# shape in a session's peek output.
+LONG_RETRY = re.compile(r"\bretry(?:ing)? in (?:an? )?\d+\s*(?:h|hrs?|hours?)\b", re.I)
 # A gateway with nothing free left answers with its own shape. That is a short
 # outage of the combo, never a long block: the next pass retries the gateway.
 GATEWAY_DRY = re.compile(
@@ -228,7 +235,7 @@ def probe(model):
         message = str(data.get("message", ""))
         detail = f"{err.get('name')} {code or ''}: {clip(message, 160)}".strip()
         sid = session_id(event)
-        if QUOTA_LONG.search(message):
+        if QUOTA_LONG.search(message) or LONG_RETRY.search(message):
             return "quota", detail, sid
         if GATEWAY_DRY.search(message):
             return "temporary", detail, sid
@@ -302,6 +309,33 @@ def candidates(gone, tried):
     return out
 
 
+def blocked_providers(quotas):
+    """Providers whose one free limit covers every model they list.
+
+    One quota block on such a provider blocks the rest of its ids too, so both
+    the pick and the stall order skip it (issue #211).
+    """
+    return {p for p, _, shared, _ in PROVIDERS
+            if shared and any(k.startswith(p + "/") for k in quotas)}
+
+
+def next_free_model(quotas, gone=()):
+    """The candidate the pick would try next, without probing it.
+
+    The stall order calls this when a running session is stuck on a long quota
+    retry: the answer is the model to restart that session on. A blocked id, a
+    gone id, and every model of a provider whose one free limit is used up are
+    never the answer. (None, None, tried) means every provider is exhausted:
+    the pass ends `no-free-model`, and nothing is paid for (ADR-0003).
+    """
+    skip = blocked_providers(quotas)
+    tried = []
+    for model, provider, _meta in candidates(set(gone) | set(quotas), tried):
+        if provider not in skip:
+            return model, provider, tried
+    return None, None, tried
+
+
 def gateway_base(provider):
     """The base URL OpenCode uses for a provider, read from the config it reads.
 
@@ -372,8 +406,7 @@ def main():
             if g.strip()}
     quotas = load_quotas()
     gone |= set(quotas)
-    skip = {p for p, _, shared, _ in PROVIDERS
-            if shared and any(k.startswith(p + "/") for k in quotas)}
+    skip = blocked_providers(quotas)
     # OpenCode can't read its config while the model file is missing.
     if not MODEL_FILE.exists():
         MODEL_FILE.write_text(PREFERRED + "\n")
@@ -383,21 +416,32 @@ def main():
     labels = {p: label for p, label, _, _ in PROVIDERS}
 
     def finish(outcome, summary, metadata=None, extra=None):
-        root = dict(extra or {})
+        # The pass's root bead carries the model and any failure: run-step.py
+        # gates the rest of the pass on marble.failure there, and report.py and
+        # the watchdog read marble.model and marble.failure there too.
+        root = {k: v for k, v in (metadata or {}).items()
+                if k in ("marble.model", "marble.failure")}
+        root.update(extra or {})
         root[QUOTA_META_KEY] = json.dumps(quotas, sort_keys=True, separators=(",", ":"))
         done(outcome, summary, metadata, root_metadata=root)
 
-    if not found:
+    def no_free_model(tried_lines):
         if before != "none":
             notice("no free model is left",
                    f"No provider lists a free model that the factory may use, so pass {PASS} "
                    "ended and changed nothing. When a free model appears, passes start again "
-                   "by themselves. What the pick found: " + sentences(tried))
-        finish("fail", "No free model is left. " + sentences(tried or ["Every list is empty"])
+                   "by themselves. What the pick found: " + sentences(tried_lines))
+        finish("fail", "No free model is left. " + sentences(tried_lines or ["Every list is empty"])
                        + " The pass ends and changes nothing.",
                {"marble.model": "none", "marble.failure": "no-free-model"})
 
-    picked, temporary = None, False
+    if not found:
+        no_free_model(tried)
+
+    for provider in skip:
+        tried.append(f"{labels[provider]} has a model blocked for a day, "
+                     "so the pick skips the rest of it")
+    picked, temporary, probed = None, False, False
     for model, provider, meta in found:
         if provider in skip:
             continue
@@ -405,6 +449,7 @@ def main():
             tried.append(f"{model}: not probed, the step has no time left")
             temporary = True
             break
+        probed = True
         result, detail, sid = probe(model)
         if result == "ok":
             picked = (model, provider, meta)
@@ -422,6 +467,8 @@ def main():
             finish("fail", "Every candidate failed. " + sentences(tried) + " The pass ends and "
                            "changes nothing. The next pass tries again.",
                    {"marble.failure": "model-temporary"})
+        if not probed:  # every listed model is blocked: no free model, no paid one
+            no_free_model(tried)
         finish("fail", "Every candidate rejected the probe. " + sentences(tried),
                {"marble.failure": "model-rejected"})
 

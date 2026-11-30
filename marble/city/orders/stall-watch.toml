@@ -1,9 +1,10 @@
 # Marble's stall watch (spec: Forgejo issue #27, "Models"; built in issue #228):
-# every 2 minutes, nudge a model step whose model has written nothing for 6
-# minutes, and after 2 nudges end the pass's model work with nothing changed.
-# A script with no model.
+# every 2 minutes, move a model step whose model is stuck on a long quota retry
+# to the next free model, nudge a model step whose model has written nothing for
+# 6 minutes, and after 2 nudges end the pass's model work with nothing changed
+# (bead home-manager-832c.10.6). A script with no model.
 [order]
-description = "Nudge or end a model step whose model stopped answering"
+description = "Move a quota-stalled model step, else nudge or end a silent one"
 trigger = "cooldown"
 interval = "2m"
 exec = "assets/stall-watch.py"

@@ -28,6 +28,7 @@ def _allowed(provider):
 
 
 NVIDIA = _allowed("nvidia")[0]
+NVIDIA_OTHER = _allowed("nvidia")[1]
 GATEWAY_PROVIDER = "omniroute"
 GATEWAY = _allowed(GATEWAY_PROVIDER)[0]
 SERVED = "nvidia/nemotron-3-ultra-550b-a55b"
@@ -144,6 +145,35 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(kind, "temporary")
         self.assertIn("no free model available", detail)
         self.assertEqual(session, "ses_dry")
+
+    def test_free_usage_exceeded_is_a_long_quota(self):
+        event = {"type": "error", "sessionID": "ses_exceeded",
+                 "error": {"name": "AI_APICallError",
+                           "data": {"statusCode": 429,
+                                    "message": "Free usage exceeded. Try again later."}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, detail, session = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+        self.assertIn("Free usage exceeded", detail)
+        self.assertEqual(session, "ses_exceeded")
+
+    def test_a_retry_counted_in_hours_is_a_long_quota(self):
+        event = {"type": "error", "sessionID": "ses_hours",
+                 "error": {"name": "APIError",
+                           "data": {"statusCode": 429,
+                                    "message": "Rate limit reached. Retrying in 22h."}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, _, _ = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "quota")
+
+    def test_a_retry_counted_in_seconds_is_not_a_long_quota(self):
+        event = {"type": "error", "sessionID": "ses_seconds",
+                 "error": {"name": "APIError",
+                           "data": {"statusCode": 429,
+                                    "message": "Rate limit reached. Retrying in 5s."}}}
+        with mock.patch.object(pick, "run", return_value=completed(stdout=json.dumps(event))):
+            kind, _, _ = pick.probe(DEEPSEEK)
+        self.assertEqual(kind, "temporary")
 
     def test_generic_503_is_temporary_not_quota(self):
         event = {"type": "error", "sessionID": "ses_503",
@@ -309,7 +339,22 @@ class MainCase(unittest.TestCase):
         self.assertEqual(payload["error_text"], OBSERVED_QUOTA_TEXT)
         self.assertEqual(payload["source_session"], "ses_observed")
 
-    def test_prior_deepseek_block_skips_all_opencode_and_picks_nvidia(self):
+    def test_every_provider_exhausted_ends_no_free_model_without_probing(self):
+        blocked = {DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),
+                   NVIDIA: entry(later(6)), NVIDIA_OTHER: entry(later(6))}
+        result = self.run_step(
+            models={"opencode": free(DEEPSEEK, ZEN_OTHER), "omniroute": free(GATEWAY),
+                    "nvidia": free(NVIDIA, NVIDIA_OTHER)},
+            beads=[bead(blocked, "ma-old")])
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.root_metadata["marble.failure"], "no-free-model")
+        self.assertEqual(result.root_metadata["marble.model"], "none")
+        self.assertEqual(self.probed, [])
+        self.assertIsNone(self.used)
+        self.assertEqual(self.quota_map(result), blocked)
+        self.assertEqual([subject for subject, _ in self.notices], ["no free model is left"])
+
+    def test_a_prior_deepseek_block_skips_all_opencode_and_picks_nvidia(self):
         prior = {DEEPSEEK: entry(later(6))}
         result = self.run_step(
             probes={NVIDIA: ("ok", "answered the probe", None)},
@@ -444,6 +489,46 @@ class MainCase(unittest.TestCase):
 
 def clip_text(text):
     return pick.clip(text, 160)
+
+
+class NextFreeModelTest(unittest.TestCase):
+    """The stall order's choice comes from the same PROVIDERS and quota blocks."""
+
+    def setUp(self):
+        self.models = {"opencode": free(DEEPSEEK, ZEN_OTHER),
+                       "omniroute": free(GATEWAY),
+                       "nvidia": free(NVIDIA, NVIDIA_OTHER)}
+
+    def pick_next(self, quotas, gone=()):
+        with mock.patch.object(pick, "free_models",
+                               side_effect=lambda provider: self.models.get(provider, {})):
+            return pick.next_free_model(quotas, gone)
+
+    def test_a_blocked_shared_provider_moves_to_the_gateway(self):
+        model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6))})
+        self.assertEqual((model, provider), (GATEWAY, GATEWAY_PROVIDER))
+
+    def test_a_blocked_gateway_is_skipped(self):
+        model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6)),
+                                             GATEWAY: entry(later(6))})
+        self.assertEqual((model, provider), (NVIDIA, "nvidia"))
+
+    def test_a_blocked_nvidia_id_moves_to_its_next_id(self):
+        model, _, _ = self.pick_next({DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),
+                                      NVIDIA: entry(later(6))})
+        self.assertEqual(model, NVIDIA_OTHER)
+
+    def test_every_provider_exhausted_is_none_never_a_paid_id(self):
+        blocked = {DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),
+                   NVIDIA: entry(later(6)), NVIDIA_OTHER: entry(later(6))}
+        model, provider, tried = self.pick_next(blocked)
+        self.assertIsNone(model)
+        self.assertIsNone(provider)
+        self.assertNotIn("openai/", json.dumps(tried))
+
+    def test_a_gone_id_is_never_the_answer(self):
+        model, _, _ = self.pick_next({}, gone={DEEPSEEK})
+        self.assertEqual(model, ZEN_OTHER)
 
 
 if __name__ == "__main__":

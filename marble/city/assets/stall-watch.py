@@ -29,8 +29,24 @@ watch ends the pass's model work with nothing changed:
 The other steps of the pass then run as usual (verify, report, count). The
 report leaves a request open, so that it runs again, and the watchdog doesn't
 count the pass as one that worked. The next pass picks its model again.
+
+A quota stall is different, and it is handled before any nudge (bead
+home-manager-832c.10.6). While a provider counts down a long free limit the
+model writes nothing, and a nudge cannot reach it, so a quiet step whose peeks
+show a long quota retry is moved instead of ended: the watch records the 24
+hour block on the pass's root bead in the same shape the pick reads, asks
+pick-model.py for the next free candidate (one PROVIDERS list for both), writes
+it to /srv/marble/model and closes the stuck session, so the reconciler starts
+a new session on that model. The step stays in progress and its next session
+finishes it, as it did for pass ma-7j7cp. The bead and
+<pass>/quota-recovery.json keep what was stuck, which model was blocked and
+what replaced it, so a restarted container reads the same conclusion from the
+bead. When every provider is exhausted the pass ends no-free-model and no paid
+model is ever chosen (ADR-0003 decision 3).
 """
+import importlib.util
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -57,6 +73,20 @@ CLONE = Path("/srv/marble/openclaw-config")
 PROBE_TITLE = "marble-probe"  # the pick's probe sessions are not the maintainer's
 NUDGE = ("The model gave no answer for {minutes} minutes. Continue the step {bead} on your hook. "
          "When you finish, close the bead as its description says.")
+MODEL_FILE = Path("/srv/marble/model")  # the pick writes it; OpenCode reads it
+# A long quota retry as the maintainer's pane shows it. The provider names hours,
+# so a short rate limit (seconds) still belongs to the nudge path.
+QUOTA_PEEK = re.compile(
+    r"free usage (?:limit reached|exceeded)"
+    r"|\binsufficient_quota\b|\bexceeded your current quota\b"
+    r"|\bretry(?:ing)? in (?:an? )?\d+\s*(?:h|hrs?|hours?)\b", re.I)
+# Act on a stuck retry before the 6 minute nudge clock: the model never writes
+# again while the provider counts hours down, so a nudge cannot help it.
+QUOTA_QUIET = timedelta(minutes=3)
+QUOTA_META_KEY = "marble.model_quota"
+RECOVERY_META_KEY = "marble.model_recovery"
+RECOVERED_AT_KEY = "marble.quota_recovered_at"
+RECOVERY_FILE = "quota-recovery.json"
 
 
 def parse(ts):
@@ -157,6 +187,157 @@ def end_model_work(step, root, name, now, stalled=None):
     return note
 
 
+def model_in_use():
+    """The model the running sessions started with: the pick writes this file."""
+    try:
+        return MODEL_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+def peek_quota(session_id):
+    """The line in a maintainer session's pane that names a long quota retry."""
+    try:
+        text = run("gc", "session", "peek", session_id, "--lines", "200")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    for line in str(text or "").splitlines():
+        if QUOTA_PEEK.search(line):
+            return " ".join(line.split())[:200]
+    return None
+
+
+def quota_stuck():
+    """(session id, peek line) of the first session stuck on a long quota retry.
+
+    The pane is the only place the retry is visible: a provider counting hours
+    down has written no assistant part, so the quiet clock alone would nudge a
+    model that cannot answer.
+    """
+    for sid in sessions():
+        line = peek_quota(sid)
+        if line:
+            return sid, line
+    return None
+
+
+def pick_module():
+    """pick-model.py as a module: one PROVIDERS list, one quota shape."""
+    steps = CITY / "assets" / "steps"
+    if str(steps) not in sys.path:
+        sys.path.insert(0, str(steps))
+    module = sys.modules.get("marble_pick_model")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("marble_pick_model", steps / "pick-model.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["marble_pick_model"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def record_recovery(root, recovery):
+    """Append the recovery to <pass>/quota-recovery.json, for the pass's files."""
+    try:
+        pass_dir = PASSES / root
+        pass_dir.mkdir(parents=True, exist_ok=True)
+        path = pass_dir / RECOVERY_FILE
+        history = json.loads(path.read_text()) if path.exists() else []
+        if not isinstance(history, list):
+            history = []
+        history.append(recovery)
+        path.write_text(json.dumps(history, indent=1, sort_keys=True) + "\n")
+    except (OSError, ValueError):
+        pass  # evidence only; the pass's root bead carries the same facts
+
+
+def recover_quota(step, root, name, now, session_id, line):
+    """Move a session stuck on a long quota retry to the next free model.
+
+    The block is recorded once on the pass's root bead in the 24 hour shape the
+    pick reads, the next free candidate from pick-model.py's PROVIDERS is
+    written to /srv/marble/model, and the stuck session is closed so the
+    reconciler starts a new session on that model. The step stays in progress:
+    its next session finishes it, as a new session did for pass ma-7j7cp. The
+    root bead and <pass>/quota-recovery.json keep what was stuck, which model
+    was blocked and what replaced it, so a restarted container reads the same
+    conclusion from the bead. When every provider is exhausted the pass ends
+    no-free-model: no paid model is ever chosen (ADR-0003 decision 3).
+    """
+    shown = json.loads(run("bd", "show", root, "--json"))
+    shown = shown[0] if isinstance(shown, list) else shown
+    meta = shown.get("metadata") or {}
+    # The file is what the running sessions read; the root bead outlives it, so a
+    # container restart still knows which model is blocked.
+    blocked = model_in_use() or str(meta.get("marble.model") or "")
+    prior = meta.get(RECOVERY_META_KEY)
+    if isinstance(prior, str):
+        try:
+            prior = json.loads(prior)
+        except ValueError:
+            prior = None
+    if (isinstance(prior, dict) and prior.get("step") == step["id"]
+            and prior.get("session") == session_id):
+        # The same stuck session, seen again by a restarted container: the bead
+        # already says what moved. A new session on a new model is a new stall.
+        return f"already moved off {prior.get('model')}; {root} records it"
+    pick = pick_module()
+    provider = blocked.split("/", 1)[0] if "/" in blocked else ""
+    quotas = pick.load_quotas()
+    until = None
+    if blocked and provider:
+        entry = pick.record_quota(provider, blocked, f"QuotaRetry: {line}", session_id)
+        quotas[pick.quota_key(provider, blocked)] = entry
+        until = entry.get("until")
+    replacement, _provider, tried = pick.next_free_model(quotas)
+    recovery = {"at": now.isoformat(timespec="seconds"), "step": step["id"],
+                "session": session_id, "model": blocked, "until": until,
+                "replacement": replacement, "line": line, "tried": tried}
+    if replacement:
+        try:
+            pick.use(replacement)  # writes /srv/marble/model, closes the stuck session
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+            recovery["error"] = str(e)[:200]
+            for sid in sessions():
+                run("gc", "session", "close", sid)
+    else:
+        for sid in sessions():
+            run("gc", "session", "close", sid)
+    record_recovery(root, recovery)
+    blocked_note = (f"{blocked} is blocked until {until}." if until
+                    else "The model it ran is unknown: no model file and no root marble.model.")
+    if replacement:
+        note = (f"{now:%H:%M} UTC: {name} was stuck on a long quota retry ({line}). "
+                f"{blocked_note} Passes moved to {replacement} and the "
+                "stuck session was closed, so a new session starts on it. "
+                "What the recovery skipped: " + " ".join(tried))
+    else:
+        note = (f"{now:%H:%M} UTC: {name} was stuck on a long quota retry ({line}). "
+                f"{blocked_note} No free model is left, so the pass "
+                "does no more model work. What the recovery skipped: " + " ".join(tried))
+    args = ["bd", "update", root,
+            "--set-metadata", f"{RECOVERY_META_KEY}={json.dumps(recovery, sort_keys=True, separators=(',', ':'))}",
+            "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}"]
+    if until:  # never overwrite a block map with an empty one
+        args[2:2] = ["--set-metadata",
+                     f"{QUOTA_META_KEY}={json.dumps(quotas, sort_keys=True, separators=(',', ':'))}"]
+    args += (["--set-metadata", f"marble.model={replacement}"] if replacement
+             else ["--set-metadata", "marble.failure=no-free-model"])
+    args += ["--append-notes", note]
+    run(*args)
+    run("bd", "update", step["id"], "--set-metadata", "marble.nudges=0",
+        "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}")
+    if not replacement:  # the pass's model work ends here, and its request retries
+        end_model_work(step, root, name, now)
+    try:
+        run("gc", "mail", "send", "human", "-s",
+            f"[silent] Marble: pass {root} " + ("moved off a quota-blocked model" if replacement
+                                                else "has no free model left"),
+            "-m", note, "--dedup", f"marble-quota-{root}-{(blocked or 'unknown').replace('/', '-')}")
+    except subprocess.CalledProcessError:
+        pass  # the bead and the pass dir already say it
+    return note
+
+
 def main():
     now = datetime.now(timezone.utc)
     steps = []
@@ -189,16 +370,26 @@ def main():
         wrote = last_write(started)
         # A nudge counts until the model writes again.
         nudges = int(meta.get("marble.nudges") or 0) if nudged and not (wrote and wrote > nudged) else 0
-        quiet_since = max(t for t in (started, wrote, nudged) if t)
+        # A finished quota recovery starts the quiet clock again: the new
+        # session needs time to start before it can write.
+        recovered = parse(meta[RECOVERED_AT_KEY]) if meta.get(RECOVERED_AT_KEY) else None
+        quiet_since = max(t for t in (started, wrote, nudged, recovered) if t)
+        quiet = now - quiet_since
         stalled = (shown.get("metadata") or {}).get("marble.stalled")
         if stalled:  # a model step that came ready after the end of the pass's model work
             acted.append(f"{step['id']}: " + end_model_work(step, root, name, now, stalled))
-        elif now - quiet_since < QUIET:
+        elif quiet < QUOTA_QUIET:
             continue
-        elif nudges < NUDGES:
-            acted.append(f"{step['id']} ({name} of {root}): " + nudge(step, nudges + 1, now))
         else:
-            acted.append(f"{step['id']}: " + end_model_work(step, root, name, now))
+            stuck = quota_stuck()
+            if stuck:  # the provider is counting hours down: move, do not nudge
+                acted.append(f"{step['id']}: " + recover_quota(step, root, name, now, *stuck))
+            elif quiet < QUIET:
+                continue
+            elif nudges < NUDGES:
+                acted.append(f"{step['id']} ({name} of {root}): " + nudge(step, nudges + 1, now))
+            else:
+                acted.append(f"{step['id']}: " + end_model_work(step, root, name, now))
     for line in acted:
         print(f"stall-watch: {line}")
     return 0

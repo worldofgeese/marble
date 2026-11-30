@@ -587,5 +587,28 @@ class TestPlansInReport(unittest.TestCase):
 
 
 
+class TestQuotaRecoveryLine(unittest.TestCase):
+    """A pass that moved off a quota-blocked model says so, in one line."""
+
+    def test_a_moved_pass_names_the_blocked_model_and_the_replacement(self):
+        line = report.quota_recovery_line({"marble.model_recovery": json.dumps(
+            {"model": "opencode/deepseek-v4.1-flash-free", "until": "2026-11-29T02:45:00Z",
+             "replacement": "omniroute/marble-free"})})
+        self.assertEqual(line, "Moved off a quota-blocked model: opencode/deepseek-v4.1-flash-free "
+                               "was blocked until 2026-11-29T02:45:00Z, so the pass restarted on "
+                               "omniroute/marble-free and the stuck session was closed.")
+
+    def test_a_pass_with_no_free_model_left_says_so(self):
+        line = report.quota_recovery_line({"marble.model_recovery": json.dumps(
+            {"model": "opencode/deepseek-v4.1-flash-free", "until": "2026-11-29T02:45:00Z",
+             "replacement": None})})
+        self.assertIn("no free model was left", line)
+        self.assertNotIn("restarted on", line)
+
+    def test_a_pass_with_no_recovery_prints_nothing(self):
+        self.assertIsNone(report.quota_recovery_line({}))
+        self.assertIsNone(report.quota_recovery_line({"marble.model_recovery": "not json"}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

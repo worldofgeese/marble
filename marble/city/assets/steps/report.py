@@ -214,6 +214,30 @@ def limits_lines(pass_dir):
     return lines
 
 
+def quota_recovery_line(root_meta):
+    """The Report's line saying a pass moved off a quota-blocked model.
+
+    stall-watch.py records the recovery on the pass's root bead when a running
+    session is stuck on a long quota retry (bead home-manager-832c.10.6): what
+    was stuck, which model was blocked and what replaced it. A pass with no
+    recovery prints nothing.
+    """
+    raw = root_meta.get("marble.model_recovery")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict) or not raw.get("model"):
+        return None
+    blocked, replacement, until = raw.get("model"), raw.get("replacement"), raw.get("until")
+    if replacement:
+        return (f"Moved off a quota-blocked model: {blocked} was blocked until {until}, "
+                f"so the pass restarted on {replacement} and the stuck session was closed.")
+    return (f"Moved off a quota-blocked model: {blocked} was blocked until {until}, and no free "
+            "model was left, so the pass did no more model work.")
+
+
 def request_failures(steps, fails):
     """Include changes that were dropped or rolled back, not just failed steps."""
     failures = list(fails)
@@ -289,6 +313,7 @@ def main():
     except (OSError, ValueError):
         opened = []
     fails = failing(root_meta, steps)
+    recovered = quota_recovery_line(root_meta)
     request = root_meta.get("marble.request")
     stalled = root_meta.get("marble.stalled")
     if request and stalled:  # no answer: the request runs again
@@ -309,6 +334,8 @@ def main():
             body += ["", served]
         if stalled:
             body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
+        if recovered:
+            body += ["", recovered]
         if claims["files"] or claims["units"]:
             body += ["", "Left alone as another agent's claim: "
                      + " and ".join(filter(None, [("files " if claims["files"] else "") + ", ".join(claims["files"]),
@@ -332,6 +359,8 @@ def main():
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
     if request:
         summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
+    if recovered:
+        summary += " " + recovered
     done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
          {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no"})
 
