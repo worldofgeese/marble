@@ -11,17 +11,20 @@ The worktree's bead identity is `marble.worktree_bead` on the prepare step;
 the formula binds it to the expansion's apply step, whose bead id is also how
 the deploy step finds the receipt.
 """
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import done  # noqa: E402
+from _common import PASS_DIR, done  # noqa: E402
+import limits  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
 BASE_REF = "origin/main"
+CITY = Path(__file__).resolve().parents[2]
 
 
 def git(*args):
@@ -31,7 +34,27 @@ def git(*args):
     return proc.stdout.strip()
 
 
+def record_limits():
+    """Record the limits this pass runs under, before any change can deploy one.
+
+    The Report compares them with the declared defaults (ADR-0006 decision 6).
+    The first prepare of a pass writes the file and later ones leave it alone,
+    so the values are the pass's starting point, not a later state. A snapshot
+    that cannot be written must not fail the change: the Report then reads the
+    live city config and says which limits it could not compare.
+    """
+    path = PASS_DIR / "limits.json"
+    if path.exists():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(limits.snapshot(CITY), indent=1, sort_keys=True) + "\n")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+
+
 def main():
+    record_limits()
     bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
             or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
     try:

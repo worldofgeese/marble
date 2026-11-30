@@ -17,6 +17,7 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("report", Path(__file__).resolve().parents[1] / "assets" / "steps" / "report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
+import limits  # noqa: E402
 
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
 
@@ -301,9 +302,71 @@ class TestRequestFailures(unittest.TestCase):
         self.assertIn("verify: successful completion not confirmed", fails)
 
 
+class TestLimitsWidened(unittest.TestCase):
+    """The Report's "Limits widened" line is derived, not a constant (ADR-0006)."""
+
+    def lines(self, values):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "limits.json").write_text(json.dumps(values))
+            return report.limits_lines(Path(tmp))
+
+    def test_a_widened_knob_is_listed(self):
+        lines = self.lines({"orders.max_dispatches_per_tick": 8,
+                            "events.rotation.max_size_bytes": 67108864})
+        self.assertEqual(lines[0], "Limits widened:")
+        self.assertIn("- orders.max_dispatches_per_tick: 4 → 8", lines)
+        # A log that rotates earlier is narrower, not a widening.
+        self.assertNotIn("events.rotation.max_size_bytes", "\n".join(lines))
+
+    def test_nothing_widened_says_none(self):
+        lines = self.lines({"orders.max_dispatches_per_tick": 4,
+                            "events.rotation.max_size_bytes": 268435456,
+                            "beads.policies.order_tracking.delete_after_close": "168h"})
+        self.assertEqual(lines, ["Limits widened: none."])
+
+    def test_a_knob_without_a_declared_default_is_not_guessed(self):
+        lines = self.lines({"orders.max_dispatches_per_tick": 4,
+                            "orders.stall-watch.interval": "2m"})
+        self.assertIn("Limits widened: none.", lines)
+        self.assertIn("Not compared (no declared default): order intervals and timeouts.", lines)
+
+    def test_a_missing_snapshot_reads_the_live_city(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            city = Path(tmp) / "city"
+            (city / "orders").mkdir(parents=True)
+            (city / "formulas").mkdir()
+            (city / "city.toml").write_text("[orders]\nmax_dispatches_per_tick = 8\n")
+            with patch.object(report, "CITY", str(city)):
+                lines = report.limits_lines(Path(tmp) / "pass")
+        self.assertIn("- orders.max_dispatches_per_tick: 4 → 8", lines)
+
+    def test_an_unreadable_city_says_it_cannot_derive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(report, "CITY", str(Path(tmp) / "missing")):
+                lines = report.limits_lines(Path(tmp) / "pass")
+        self.assertTrue(lines[0].startswith("Limits widened: cannot derive"), lines)
+
+    def test_the_snapshot_reads_order_and_formula_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            city = Path(tmp) / "city"
+            (city / "orders").mkdir(parents=True)
+            (city / "formulas").mkdir()
+            (city / "city.toml").write_text("[orders]\n")
+            (city / "orders" / "stall-watch.toml").write_text(
+                '[order]\ntrigger = "cooldown"\ninterval = "2m"\ntimeout = "120s"\n')
+            (city / "formulas" / "marble-change.toml").write_text(
+                '[[template]]\n[template.check]\nmax_attempts = 10\n'
+                '[template.check.check]\nmode = "exec"\ntimeout = "60s"\n')
+            values = limits.snapshot(city)
+        self.assertEqual(values["orders.stall-watch.interval"], "2m")
+        self.assertEqual(values["formulas.marble-change.template[0].check.max_attempts"], 10)
+        self.assertEqual(values["formulas.marble-change.template[0].check.timeout"], "60s")
+
+
 class TestMainIntegration(unittest.TestCase):
     """Integration tests calling report.main() with mocks."""
 
+    @patch.object(report, "limits_lines", return_value=["Limits widened: none."])
     @patch.object(report, "bd_json")
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
@@ -317,7 +380,7 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
-    def test_no_works_again_when_current_has_undone(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json):
+    def test_no_works_again_when_current_has_undone(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has undone deploy and previous failed, no works-again notice is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root
@@ -359,6 +422,7 @@ class TestMainIntegration(unittest.TestCase):
         root_metadata = done_call[0][3] if len(done_call[0]) >= 4 else done_call[1].get("root_metadata", {})
         self.assertEqual(root_metadata.get("marble.failing"), "yes")
 
+    @patch.object(report, "limits_lines", return_value=["Limits widened: none."])
     @patch.object(report, "bd_json")
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
@@ -372,7 +436,7 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
-    def test_works_again_when_current_has_applied(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json):
+    def test_works_again_when_current_has_applied(self, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has applied deploy and previous failed, works-again is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root

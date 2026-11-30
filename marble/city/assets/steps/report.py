@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, sentences  # noqa: E402
+import limits  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -163,6 +164,36 @@ def answer_request(number, lines, fails):
     return None
 
 
+def limits_lines(pass_dir):
+    """The Report's "Limits widened" lines, derived rather than asserted.
+
+    The prepare step records the limits the pass runs under in limits.json,
+    before a change could deploy a wider one. A pass that planned no change
+    records none, so the live city config is read instead. Either way the
+    values are the ones the steps actually used, and a knob with no declared
+    default is named as not compared instead of guessed (ADR-0006 decision 6).
+    """
+    try:
+        recorded = json.loads((pass_dir / "limits.json").read_text())
+    except (OSError, ValueError):
+        recorded = None
+    if isinstance(recorded, dict) and "error" not in recorded:
+        values = recorded
+    else:
+        try:
+            values = limits.snapshot(CITY)
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            return [f"Limits widened: cannot derive ({clip(str(e), 120)})."]
+    widenings, uncompared = limits.widened(values)
+    lines = ["Limits widened:"] + [f"- {knob}: {declared} → {effective}"
+                                  for knob, declared, effective in widenings]
+    if not widenings:
+        lines = ["Limits widened: none."]
+    if uncompared:
+        lines.append(f"Not compared (no declared default): {limits.describe(uncompared)}.")
+    return lines
+
+
 def request_failures(steps, fails):
     """Include changes that were dropped or rolled back, not just failed steps."""
     failures = list(fails)
@@ -262,7 +293,7 @@ def main():
                      + "."]
         if opened:
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
-        body += ["", "Upstream issues and PRs: none. Limits widened: none."]
+        body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR)
         mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")
