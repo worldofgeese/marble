@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""The read-only grammar of mother's forced command (ADR-0005, bead 832c.12.1).
+
+`marble/city/assets/host-shell.sh` is the `command=` half of Marble's mother
+credential. These tests run it with a fake `SSH_ORIGINAL_COMMAND` and a PATH of
+stub programs, so they pin the grammar itself: which commands run, which are
+refused with 96, and that a refusal leaves a log line. They do not touch mother
+and need no key.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+WRAPPER = Path(__file__).resolve().parents[1] / "assets" / "host-shell.sh"
+BASH = shutil.which("bash") or "/bin/bash"
+
+
+class HostShellGrammar(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        self.log = root / "marble-remote.log"
+        self.home = root / "home"
+        self.home.mkdir()
+        # One stub per grammar verb: prints its argv and succeeds.
+        for name in ("df", "free", "uptime", "uname", "systemctl",
+                     "journalctl", "podman", "cat"):
+            stub = self.bin / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*"\n')
+            stub.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_wrapper(self, command):
+        env = {
+            "PATH": f"{self.bin}:{os.path.dirname(BASH)}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "MARBLE_REMOTE_LOG": str(self.log),
+        }
+        if command is not None:
+            env["SSH_ORIGINAL_COMMAND"] = command
+        return subprocess.run([str(WRAPPER)], env=env,
+                              capture_output=True, text=True, timeout=10)
+
+    def lines(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def reset_log(self):
+        if self.log.exists():
+            self.log.unlink()
+
+    def assert_allowed(self, command, expected):
+        self.reset_log()
+        done = self.run_wrapper(command)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(expected, done.stdout)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertIn(command, self.lines()[0])
+        self.assertNotIn("refused", self.lines()[0])
+
+    def assert_refused(self, command, reason):
+        self.reset_log()
+        done = self.run_wrapper(command)
+        self.assertEqual(done.returncode, 96, done.stdout + done.stderr)
+        self.assertIn("refused", done.stderr)
+        self.assertIn(reason, done.stderr)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertIn("refused", self.lines()[0])
+
+    def test_allowed_grammar(self):
+        cases = [
+            ("df -h", "df -h"),
+            ("df -k /", "df -k /"),
+            ("free -m", "free -m"),
+            ("uptime", "uptime"),
+            ("uname -srm", "uname -srm"),
+            ("systemctl is-active container-station", "systemctl is-active"),
+            ("journalctl -u container-station -n 50 --no-pager", "journalctl"),
+            ("journalctl --no-pager -n 50 -u container-station", "journalctl"),
+            ("podman ps", "podman ps"),
+            ("podman ps -a", "podman ps -a"),
+            ("cat /etc/os-release", "cat /etc/os-release"),
+            ("cat /proc/loadavg", "cat /proc/loadavg"),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.assert_allowed(command, expected)
+
+    def test_log_line_shape(self):
+        self.run_wrapper("uptime")
+        ts, user, command = self.lines()[0].split(" ", 2)
+        self.assertRegex(ts, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertTrue(user)
+        self.assertEqual(command, "uptime")
+
+    def test_refused_grammar(self):
+        cases = [
+            (None, "interactive shell"),
+            ("", "interactive shell"),
+            ("rm -rf /tmp/x", "not in the read-only grammar"),
+            ("sudo systemctl restart container-station", "not in the read-only grammar"),
+            ("systemctl restart container-station", "no restart"),
+            ("systemctl --user is-active x", "no --user"),
+            ("systemctl is-active a b", "is-active <unit>"),
+            ("journalctl -u x --no-pager", "-n <1-500>"),
+            ("journalctl -u x -n 0 --no-pager", "-n <1-500>"),
+            ("journalctl -u x -n 501 --no-pager", "-n <1-500>"),
+            ("journalctl -u x -n 10", "--no-pager"),
+            ("podman restart marble", "podman is limited"),
+            ("cat /etc/shadow", "/etc/os-release-class"),
+            ("cat /etc/passwd", "/etc/os-release-class"),
+            ("df relative/path", "df takes"),
+            ("uptime now", "uptime takes no arguments"),
+            ("df; rm -rf /", "shell metacharacters"),
+            ("uptime | cat", "shell metacharacters"),
+            ("cat /etc/os-release > /tmp/x", "shell metacharacters"),
+            ("echo $(id)", "shell metacharacters"),
+        ]
+        for command, reason in cases:
+            with self.subTest(command=command):
+                self.assert_refused(command, reason)
+
+    def test_refusal_never_runs_the_program(self):
+        marker = Path(self.tmp.name) / "ran"
+        stub = self.bin / "rm"
+        stub.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        stub.chmod(0o755)
+        done = self.run_wrapper("rm -rf /tmp/x")
+        self.assertEqual(done.returncode, 96)
+        self.assertFalse(marker.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,3 +11,20 @@ Host loving-kypris host
     UserKnownHostsFile /etc/ssh/marble_known_hosts
     StrictHostKeyChecking yes
     ServerAliveInterval 30
+
+# mother (Synology DSM) is read-only (ADR-0005; bead home-manager-832c.12.1):
+# its authorized_keys entry pins this key to one `from=` pair and forces
+# marble/city/assets/host-shell.sh, which logs to ~/marble-remote.log and admits
+# only df, free, uptime, uname, `systemctl is-active`, bounded journalctl, podman
+# ps and /etc/os-release-class reads. The key lives on the work volume because a
+# new Secret= mount cannot join a running container; 0600, owned by the marble
+# uid. There is no Paphos host entry: Paphos is reached through the Forgejo API.
+Host mother
+    HostName mother.hound-celsius.ts.net
+    Port 2235
+    User taohansen
+    IdentityFile /srv/marble/state/ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
