@@ -27,6 +27,15 @@ the change is the clone's commits that origin/main lacks. This step:
    they came up. Nothing is checked here, so a unit that needs longer than a
    restart to be ready is not a failure.
 
+Before it pushes, the backup gate (assets/backup_gate.py, ticket
+home-manager-832c.8.3) refuses a change that would create a migrate-on-start
+app's container again while no successful Zerobyte receipt is newer than the
+last change to that unit's definition on main. The verdict, with the job, its
+volume and its receipt time, goes to <pass>/backup-gate.json and into this
+step's summary; a refusal fails the step with gc.failure_reason
+backup_gate_refused, and a Zerobyte that cannot be read fails it with
+backup_gate_unavailable, which is infrastructure and not a missing backup.
+
 The result is in the step's metadata (marble.result: applied, skipped or
 failed), which the report step reads. A fast-forward that fails is a loud
 Notice. Undoing a change that fails its check is the undo step's job (ticket
@@ -41,7 +50,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
+import backup_gate  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
@@ -508,10 +519,51 @@ def deploy(paths, units, sha=None):
     return None
 
 
-def result(outcome, res, change, summary, **extra):
+def gate_backups(paths, restart):
+    """The backup gate's report when this deploy creates a migrate-on-start app
+    again, or None when it creates none of them.
+
+    The unit's definition is its Quadlet section or its systemd file: a change to
+    either makes the deploy create the container again, so the data must have
+    been copied after the last time that happened on main. Reading the jobs is
+    the only network call, and only when a unit is affected.
+    """
+    rows = backup_gate.load()
+    root = Path(WORKTREE)
+    try:
+        after = backup_gate.sections((root / BUNDLE).read_text(errors="replace"))
+    except OSError:
+        after = {}
+    before = backup_gate.sections(git("show", f"origin/main:{BUNDLE}", check=False))
+    rewritten = backup_gate.changed(before, after, paths, _unit_of_path)
+    affected = sorted(set(restart) & set(rows) & set(rewritten))
+    if not affected:
+        return None
+    since = {unit: {"at": definition_time(unit),
+                    "why": f"the last change to {unit}'s definition on main"} for unit in affected}
+    try:
+        jobs = backup_gate.jobs()
+    except backup_gate.Unavailable as e:
+        return backup_gate.unavailable(affected=affected, determination=rows, changed=rewritten,
+                                       since=since, error=str(e))
+    return backup_gate.evaluate(affected=affected, determination=rows, changed=rewritten, since=since,
+                                text=_unit_texts(root, root / "systemd" / "user"),
+                                previous=before, jobs=jobs, worktree=root)
+
+
+def definition_time(unit):
+    """When main last rewrote this unit's definition: the last time a deploy
+    could have created its container again."""
+    out = git("log", "-1", "--format=%ct", "origin/main", "--",
+              BUNDLE, f"systemd/user/{unit}", f"systemd/user/{unit}.d")
+    return int(out) if out.strip().isdigit() else 0
+
+
+def result(outcome, res, change, summary, gc=None, **extra):
     meta = {"marble.result": res, "marble.change": change["change_id"], "marble.class": change["class"],
             "marble.title": change["title"], "marble.issue": change.get("issue", "")}
     meta.update({f"marble.{k}": v for k, v in extra.items()})
+    meta.update(gc or {})
     try:
         if not RECEIPT:
             raise wt.ReceiptError("no worktree receipt was handed to deploy")
@@ -578,6 +630,17 @@ def main():
         result("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
                f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
 
+    restart = restart_units(paths, units)
+    report = gate_backups(paths, restart)
+    if report:
+        gate_path = PASS_DIR / "backup-gate.json"
+        gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+        print(f"backup-gate: {report['message']}")
+        if report["state"] != "allowed":
+            result("fail", "failed", change, f"{change['title']}: {report['message']}",
+                   backup_gate=gate_path.name,
+                   gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
+
     push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
                           text=True, timeout=120)
     if push.returncode != 0:
@@ -589,13 +652,15 @@ def main():
         result("fail", "failed", change, f"{change['title']}: {err}", commit=head)
     # The settle step checks these units over several attempts; deploy only says
     # which ones it acted on, and how each may be acted on.
-    restart = restart_units(paths, units)
     kinds = unit_kinds(restart, quadlet_dir=Path(WORKTREE),
                        unit_dir=Path(WORKTREE) / "systemd" / "user")
     settled = (f"Settle checks {len(restart)} units." if restart else
                "Settle checks no units.")
-    result("pass", "applied", change, f"{change['class']}: {change['title']}. Commit {link}. {settled}",
-           commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True))
+    proved = f" {report['message']}" if report else ""
+    gate = {"backup_gate": "backup-gate.json"} if report else {}
+    result("pass", "applied", change,
+           f"{change['class']}: {change['title']}. Commit {link}. {settled}{proved}",
+           commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True), **gate)
 
 
 if __name__ == "__main__":

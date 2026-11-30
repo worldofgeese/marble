@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "about": "The apps whose container changes its own data on start. assets/backup_gate.py reads this file: a deploy that creates one of these containers again must first show a successful Zerobyte receipt for the listed job, newer than the last change to the unit's definition on main. Every row carries evidence a reader can check: 'unit-text' must appear in the unit's definition, 'repo-note' must appear in a file of this repository, and 'upstream' is documentation that no test can read. Add a row only with a quote that exists, and name the Zerobyte job and the volume it copies; a row with no backups refuses every change to that unit until a job covers it.",
+  "units": {
+    "miniflux.service": {
+      "what": "miniflux applies its embedded database migrations on start",
+      "evidence": [
+        {"kind": "unit-text", "anchor": "RUN_MIGRATIONS=1"}
+      ],
+      "backups": [
+        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"}
+      ]
+    },
+    "readeck.service": {
+      "what": "readeck applies its embedded database migrations on start",
+      "evidence": [
+        {"kind": "upstream", "source": "https://codeberg.org/readeck/readeck",
+         "note": "readeck runs its migrations when the server starts; the unit carries no flag because the binary owns the schema"}
+      ],
+      "backups": [
+        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
+        {"job": "Readeck Data - Daily", "volume": "Readeck Data"}
+      ]
+    },
+    "tracearr.service": {
+      "what": "the tracearr server creates and migrates its TimescaleDB schema on start",
+      "evidence": [
+        {"kind": "upstream", "source": "https://github.com/connorgallopo/tracearr",
+         "note": "the entrypoint script in the unit only patches a header and execs the server; schema setup runs inside the node apps"}
+      ],
+      "backups": [
+        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"}
+      ]
+    },
+    "openclaw-gateway.service": {
+      "what": "the gateway runs versioned state migrations and plugin convergence before it is ready",
+      "evidence": [
+        {"kind": "unit-text", "anchor": "Container upgrades FAIL CLOSED *inside the gateway*"}
+      ],
+      "backups": [
+        {"job": "OpenClaw Data - Daily", "volume": "OpenClaw Data"}
+      ]
+    },
+    "joshu.service": {
+      "what": "a joshu release can migrate its volume, and 0.1.46 moved Hindsight's Postgres from 15 to 17",
+      "evidence": [
+        {"kind": "repo-note", "path": "AGENTS.md",
+         "quote": "If a release requires a data migration, migrate the volume before restarting."}
+      ],
+      "backups": [
+        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"}
+      ]
+    },
+    "home-assistant.service": {
+      "what": "Home Assistant migrates the recorder schema on start, and it must stop cleanly or the database is left unclean",
+      "evidence": [
+        {"kind": "unit-text", "anchor": "the recorder database unclean"},
+        {"kind": "upstream", "source": "https://www.home-assistant.io/integrations/recorder/",
+         "note": "the recorder migrates its SQLite schema when Home Assistant starts"}
+      ],
+      "backups": [
+        {"job": "Home Assistant Config - Daily", "volume": "Home Assistant Config"}
+      ]
+    },
+    "vaultwarden.service": {
+      "what": "vaultwarden runs its embedded diesel migrations on start",
+      "evidence": [
+        {"kind": "upstream", "source": "https://github.com/dani-garcia/vaultwarden",
+         "note": "vaultwarden applies its embedded migrations when the server starts"}
+      ],
+      "backups": []
+    }
+  }
+}
