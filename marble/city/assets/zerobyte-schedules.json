@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "note": "Desired Zerobyte job schedules. Slot order in `jobs` is the schedule: slot n runs at startHour + n * slotMinutes. Applied by `zerobyte.py schedules --apply` (bead home-manager-832c.8.2).",
+  "timezone": "Europe/Copenhagen",
+  "startHour": 3,
+  "slotMinutes": 6,
+  "retention": {
+    "keepLast": 3,
+    "keepDaily": 7,
+    "keepWeekly": 4,
+    "keepMonthly": 6
+  },
+  "jobs": [
+    {
+      "name": "OpenClaw Data - Daily",
+      "volume": "OpenClaw Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "FoundryVTT Data - Daily",
+      "volume": "FoundryVTT Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Readeck Data - Daily",
+      "volume": "Readeck Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Database Logical Backups - Daily",
+      "volume": "Database Logical Backups",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Spacebot Data - Daily",
+      "volume": "Spacebot Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Wiki Vault - Daily",
+      "volume": "Wiki Vault",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Hermes Data - Daily",
+      "volume": "Hermes Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Meridian Data - Daily",
+      "volume": "Meridian Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Copyparty Data - Daily",
+      "volume": "Copyparty Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Copyparty Config - Daily",
+      "volume": "Copyparty Config",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Ignis App - Daily",
+      "volume": "Ignis App",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Ignis Data - Daily",
+      "volume": "Ignis Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Forgejo Runner Data - Daily",
+      "volume": "Forgejo Runner Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Home Assistant Config - Daily",
+      "volume": "Home Assistant Config",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Mother Recovery - Checkpoints",
+      "volume": "Mother Recovery Staging",
+      "repository": "Mother Recovery (l-k)",
+      "enabled": false
+    },
+    {
+      "name": "Garage Metadata - Daily",
+      "volume": "Garage Metadata",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Garage Data - Daily",
+      "volume": "Garage Data",
+      "repository": "Mother NAS",
+      "enabled": true
+    },
+    {
+      "name": "Marble Dolt Backup - Daily",
+      "volume": "Marble Dolt Backup",
+      "repository": "Mother NAS",
+      "enabled": true
+    }
+  ]
+}

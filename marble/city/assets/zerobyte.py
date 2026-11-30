@@ -8,6 +8,10 @@ never treats a POST response, lastBackupAt, or a warning snapshot as proof.
 
     zerobyte.py submit <job>          acknowledge a task ID and exit pending (4)
     zerobyte.py verify <job> <taskId> verify the exact task-linked receipt
+    zerobyte.py schedules [--file P] [--apply]
+                                      diff the declarative schedules in
+                                      assets/zerobyte-schedules.json against the
+                                      live jobs and, with --apply, write them
 
 verify accepts only a terminal successful task for the requested job, an exit
 code of zero, the fresh snapshot that task names, its published artifact
@@ -20,8 +24,9 @@ proven.  Migrations and deletions stay blocked in assets/steps/plan.py.
 It calls Zerobyte's API on openclaw_default (http://zerobyte:4096) with the API
 key in /run/secrets/factory_zerobyte_api_key. Only a signed-in user can make
 that key, so without it this exits 3.
-Exit codes: 0 receipt verified, 1 rejected/unknown receipt, 2 usage,
-3 no key, 4 submitted but pending (not a backup proof).
+Exit codes: 0 receipt verified or schedules reconciled, 1 rejected/unknown
+receipt or schedule, 2 usage, 3 no key, 4 submitted but pending (not a backup
+proof).
 """
 import hashlib
 import json
@@ -35,6 +40,7 @@ from pathlib import Path
 
 API = "http://zerobyte:4096/api/v1"
 KEY = Path("/run/secrets/factory_zerobyte_api_key")
+SCHEDULES_FILE = Path(__file__).resolve().parent / "zerobyte-schedules.json"
 SUBMIT_TIMEOUT = 30  # short admission call; never a 3600s synchronous step
 READ_TIMEOUT = 60
 PENDING_EXIT = 4
@@ -63,9 +69,13 @@ class ReceiptError(ValueError):
     """The state fetched from Zerobyte is not a verified backup receipt."""
 
 
-def call(method, path, key, stream=False, timeout=READ_TIMEOUT):
-    req = urllib.request.Request(API + path, method=method,
-                                 headers={"x-api-key": key, "Accept": "application/json"})
+def call(method, path, key, stream=False, timeout=READ_TIMEOUT, body=None):
+    headers = {"x-api-key": key, "Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(API + path, method=method, headers=headers, data=data)
     res = urllib.request.urlopen(req, timeout=timeout)
     if stream:
         return res
@@ -278,6 +288,205 @@ def read_snapshot(key, repo, snapshot_id):
     return files
 
 
+SCHEDULES_VERSION = 1
+MIN_SLOT_MINUTES = 5   # bead home-manager-832c.8.2 asks for 5-10 minutes apart
+NIGHT_END_HOUR = 6     # every derived slot must still land before 06:00 local
+DEFAULT_RETENTION = {"keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6}
+
+
+class ScheduleError(ValueError):
+    """The declarative schedule file cannot be reconciled with the live jobs."""
+
+
+def cron_for(slot, start_hour, slot_minutes):
+    """Derive the daily cron of one slot: `slot_minutes` after the one before."""
+    minutes = start_hour * 60 + slot * slot_minutes
+    if minutes >= 24 * 60:
+        raise ScheduleError("a slot falls outside the day")
+    return f"{minutes % 60} {minutes // 60} * * *"
+
+
+def _string(value, label):
+    if not isinstance(value, str) or not value.strip():
+        raise ScheduleError(f"{label} is missing or invalid")
+    return value.strip()
+
+
+def load_schedule_plan(path=SCHEDULES_FILE):
+    """Read the declarative file and derive one cron per job, in slot order.
+
+    The order of `jobs` is the schedule: slot n runs at
+    `startHour + n * slotMinutes`. Keeping one number (slotMinutes) as the
+    only spacing input makes the stagger checkable instead of copied by hand.
+    """
+    with Path(path).open("r", encoding="utf-8") as handle:
+        raw = json.load(handle)
+    if not isinstance(raw, dict):
+        raise ScheduleError("the schedule file is not an object")
+    if raw.get("version") != SCHEDULES_VERSION:
+        raise ScheduleError(f"the schedule file is not version {SCHEDULES_VERSION}")
+    timezone = _string(raw.get("timezone"), "timezone")
+    start_hour = raw.get("startHour")
+    slot_minutes = raw.get("slotMinutes")
+    if isinstance(start_hour, bool) or not isinstance(start_hour, int) \
+            or not 0 <= start_hour < NIGHT_END_HOUR:
+        raise ScheduleError(f"startHour must be 0-{NIGHT_END_HOUR - 1}")
+    if isinstance(slot_minutes, bool) or not isinstance(slot_minutes, int) \
+            or not MIN_SLOT_MINUTES <= slot_minutes <= 60:
+        raise ScheduleError(f"slotMinutes must be {MIN_SLOT_MINUTES}-60")
+    retention = raw.get("retention", DEFAULT_RETENTION)
+    if not isinstance(retention, dict):
+        raise ScheduleError("retention is not an object")
+    jobs = raw.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        raise ScheduleError("jobs is missing or empty")
+    planned, names = [], set()
+    for slot, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            raise ScheduleError(f"slot {slot} is not an object")
+        name = _string(job.get("name"), f"slot {slot} name")
+        if name in names:
+            raise ScheduleError(f"{name!r} is scheduled twice")
+        names.add(name)
+        enabled = job.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ScheduleError(f"{name} enabled is not a boolean")
+        cron = cron_for(slot, start_hour, slot_minutes)
+        hour = int(cron.split()[1])
+        if hour >= NIGHT_END_HOUR:
+            raise ScheduleError(f"{name} would run at {cron}, past the night window")
+        planned.append({"name": name, "volume": _string(job.get("volume"), f"{name} volume"),
+                        "repository": _string(job.get("repository"), f"{name} repository"),
+                        "enabled": enabled, "cron": cron, "slot": slot,
+                        "retention": job.get("retention", retention)})
+    return {"timezone": timezone, "startHour": start_hour,
+            "slotMinutes": slot_minutes, "jobs": planned}
+
+
+def plan_schedule_changes(plan, jobs):
+    """Diff the plan against the live job list. No API calls, no writes.
+
+    Jobs are matched by name, so re-running never creates a duplicate. A live
+    job that the file does not name is reported as stale and left alone.
+    """
+    if not isinstance(jobs, list):
+        raise ScheduleError("the live job list is not a list")
+    by_name = {}
+    for job in jobs:
+        if not isinstance(job, dict):
+            raise ScheduleError("a live job is not an object")
+        name = job.get("name")
+        if not isinstance(name, str) or not name:
+            raise ScheduleError("a live job has no name")
+        if name in by_name:
+            raise ScheduleError(f"two live jobs are named {name!r}")
+        by_name[name] = job
+    changes, declared = [], set()
+    for desired in plan["jobs"]:
+        declared.add(desired["name"])
+        job = by_name.get(desired["name"])
+        if job is None:
+            changes.append({"action": "create", "name": desired["name"],
+                            "volume": desired["volume"], "repository": desired["repository"],
+                            "cron": desired["cron"], "enabled": desired["enabled"],
+                            "retention": desired["retention"]})
+            continue
+        fields = {}
+        if job.get("cronExpression") != desired["cron"]:
+            fields["cronExpression"] = desired["cron"]
+        if bool(job.get("enabled")) != desired["enabled"]:
+            fields["enabled"] = desired["enabled"]
+        if fields:
+            changes.append({"action": "update", "name": desired["name"],
+                            "shortId": _text(job.get("shortId"), "job shortId"),
+                            "from": job.get("cronExpression"), "fields": fields})
+    stale = sorted(name for name in by_name if name not in declared)
+    return {"changes": changes, "stale": stale}
+
+
+def _by_name(items, label):
+    """Index an API list by name; a missing or duplicated name fails closed."""
+    if not isinstance(items, list):
+        raise ScheduleError(f"the {label} list is not a list")
+    indexed = {}
+    for item in items:
+        if not isinstance(item, dict):
+            raise ScheduleError(f"a {label} is not an object")
+        name = item.get("name")
+        if not isinstance(name, str) or not name:
+            raise ScheduleError(f"a {label} has no name")
+        if name in indexed:
+            raise ScheduleError(f"two {label} entries are named {name!r}")
+        indexed[name] = item
+    return indexed
+
+
+def apply_schedule_changes(plan, changes, key, call_fn=None):
+    """Write the plan: PATCH changed jobs, POST missing ones. Idempotent."""
+    call_fn = call_fn or call
+    volumes = _by_name(call_fn("GET", "/volumes", key), "volume")
+    repositories = _by_name(call_fn("GET", "/repositories", key), "repository")
+    applied = []
+    for change in changes:
+        if change["action"] == "update":
+            call_fn("PATCH", "/backups/" + urllib.parse.quote(change["shortId"], safe=""),
+                    key, body=change["fields"])
+            applied.append({"action": "update", "name": change["name"],
+                            "fields": change["fields"]})
+            continue
+        volume = volumes.get(change["volume"])
+        if volume is None:
+            raise ScheduleError(f"no volume named {change['volume']!r} for {change['name']}")
+        repository = repositories.get(change["repository"])
+        if repository is None:
+            raise ScheduleError(
+                f"no repository named {change['repository']!r} for {change['name']}")
+        call_fn("POST", "/backups", key, body={
+            "name": change["name"], "volumeId": volume.get("shortId"),
+            "repositoryId": repository.get("id"), "enabled": change["enabled"],
+            "cronExpression": change["cron"], "retentionPolicy": change["retention"]})
+        applied.append({"action": "create", "name": change["name"],
+                        "cron": change["cron"]})
+    return applied
+
+
+def schedules_command(args):
+    """`schedules [--file P] [--apply]`: print the diff, or write it.
+
+    Dry run by default. The first run against the live instance is the
+    one-time manual step: it turns 18 jobs that all fire at 03:00 into slots
+    6 minutes apart. Re-running afterwards is a no-op.
+    """
+    path, apply = SCHEDULES_FILE, False
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--apply":
+            apply = True
+        elif arg == "--dry-run":
+            apply = False
+        elif arg == "--file" and rest:
+            path = Path(rest.pop(0))
+        else:
+            print(__doc__.strip(), file=sys.stderr)
+            return 2
+    plan = load_schedule_plan(path)
+    if not KEY.exists():
+        print(f"zerobyte: no API key in {KEY}. Only a signed-in user can make one",
+              file=sys.stderr)
+        return 3
+    key = KEY.read_text().strip()
+    planned = plan_schedule_changes(plan, call("GET", "/backups", key))
+    if not apply:
+        print(json.dumps({"applied": False, "slotMinutes": plan["slotMinutes"],
+                          "timezone": plan["timezone"], **planned}, sort_keys=True))
+        return 0
+    applied = apply_schedule_changes(plan, planned["changes"], key)
+    print(json.dumps({"applied": True, "changes": applied, "stale": planned["stale"]},
+                     sort_keys=True))
+    return 0
+
+
 def verify_command(job, key, task_id):
     """Fetch the task-linked state and verify it. Used only by an operator."""
     before = call("GET", f"/backups/{job}", key)
@@ -300,6 +509,12 @@ def verify_command(job, key, task_id):
 
 def main():
     args = sys.argv[1:]
+    if args and args[0] == "schedules":
+        try:
+            return schedules_command(args[1:])
+        except (ScheduleError, urllib.error.URLError, OSError, ValueError) as e:
+            print(f"zerobyte: schedules failed: {e}", file=sys.stderr)
+            return 1
     if (len(args) == 2 and args[0] == "submit") or \
             (len(args) == 3 and args[0] == "verify"):
         job = args[1]

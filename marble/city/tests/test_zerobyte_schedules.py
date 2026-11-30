@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""The Zerobyte jobs run on staggered slots, not all at 03:00 (bead 832c.8.2).
+
+All 17 enabled jobs used to fire at `0 3 * * *` Europe/Copenhagen, so 17 restic
+SFTP sessions opened against mother within the same three seconds and the
+first one lost the race ("Daily failed. Scheduling retry"). The desired
+schedule lives in `assets/zerobyte-schedules.json` and is applied by
+`zerobyte.py schedules`; the checks below pin the stagger and the applier's
+diff so a later edit cannot quietly bring the burst back.
+
+No API, no key, no container: the live job list is built in memory.
+"""
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+sys.path.insert(0, str(ASSETS))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+
+spec = importlib.util.spec_from_file_location("zerobyte_schedules", ASSETS / "zerobyte.py")
+zerobyte = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(zerobyte)
+
+SCHEDULES = ASSETS / "zerobyte-schedules.json"
+
+# Measured on the live instance on 2026-11-30: every job at `0 3 * * *`, each
+# run 10-40 s, 17 enabled jobs plus two disabled ones (the disabled Mother
+# Recovery checkpoints and a retired one-shot PG proof job, which the file does
+# not schedule).
+BURST_CRON = "0 3 * * *"
+DAILY_NAMES = [
+    "OpenClaw Data - Daily", "FoundryVTT Data - Daily", "Readeck Data - Daily",
+    "Database Logical Backups - Daily", "Spacebot Data - Daily", "Wiki Vault - Daily",
+    "Hermes Data - Daily", "Meridian Data - Daily", "Copyparty Data - Daily",
+    "Copyparty Config - Daily", "Ignis App - Daily", "Ignis Data - Daily",
+    "Forgejo Runner Data - Daily", "Home Assistant Config - Daily",
+    "Mother Recovery - Checkpoints", "Garage Metadata - Daily", "Garage Data - Daily",
+    "Marble Dolt Backup - Daily",
+]
+RETIRED = "PG logical one-shot proof 20261126-f25e2a49"
+
+EXPECTED_CRON = [
+    "0 3 * * *", "6 3 * * *", "12 3 * * *", "18 3 * * *", "24 3 * * *",
+    "30 3 * * *", "36 3 * * *", "42 3 * * *", "48 3 * * *", "54 3 * * *",
+    "0 4 * * *", "6 4 * * *", "12 4 * * *", "18 4 * * *", "24 4 * * *",
+    "30 4 * * *", "36 4 * * *", "42 4 * * *",
+]
+
+
+def raw():
+    with SCHEDULES.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def live_jobs(cron=BURST_CRON):
+    """The live job list as the API returns it, before the fix."""
+    jobs = []
+    for number, name in enumerate(DAILY_NAMES, start=1):
+        jobs.append({"id": number, "shortId": f"job{number}", "name": name,
+                     "enabled": name != "Mother Recovery - Checkpoints",
+                     "cronExpression": cron,
+                     "retentionPolicy": {"keepLast": 3, "keepDaily": 7,
+                                         "keepWeekly": 4, "keepMonthly": 6}})
+    jobs.append({"id": 20, "shortId": "ukQrVv-m", "name": RETIRED, "enabled": False,
+                 "cronExpression": "", "retentionPolicy": {"keepLast": 7}})
+    return jobs
+
+
+class FakeApi:
+    """Records calls; returns the volumes and repositories the live API does."""
+
+    def __init__(self, volumes=None, repositories=None):
+        self.calls = []
+        self.volumes = volumes if volumes is not None else [
+            {"id": 1, "shortId": "YfPVngAR", "name": "OpenClaw Data"},
+            {"id": 4, "shortId": "nCEUKVlE", "name": "Database Logical Backups"},
+            {"id": 18, "shortId": "W8GaQvDr", "name": "Mother Recovery Staging"},
+        ]
+        self.repositories = repositories if repositories is not None else [
+            {"id": "019edf3d-65b0-7000-ab81-5d0487178f4d", "name": "Mother NAS"},
+            {"id": "01a19715-488c-7560-acac-de7971b772a8", "name": "Mother Recovery (l-k)"},
+        ]
+
+    def __call__(self, method, path, key, stream=False, timeout=None, body=None):
+        self.calls.append({"method": method, "path": path, "body": body})
+        if path == "/volumes":
+            return self.volumes
+        if path == "/repositories":
+            return self.repositories
+        return None
+
+
+class StaggerTest(unittest.TestCase):
+    def test_every_job_has_its_own_slot(self):
+        plan = zerobyte.load_schedule_plan(SCHEDULES)
+        self.assertEqual([job["cron"] for job in plan["jobs"]], EXPECTED_CRON)
+
+    def test_slots_are_at_least_five_minutes_apart(self):
+        plan = zerobyte.load_schedule_plan(SCHEDULES)
+        self.assertGreaterEqual(plan["slotMinutes"], 5)
+        self.assertLessEqual(plan["slotMinutes"], 10)
+        minutes = [int(cron.split()[1]) * 60 + int(cron.split()[0])
+                   for cron in (job["cron"] for job in plan["jobs"])]
+        gaps = [later - earlier for earlier, later in zip(minutes, minutes[1:])]
+        self.assertTrue(all(gap >= 5 for gap in gaps), gaps)
+
+    def test_no_two_jobs_share_a_minute(self):
+        plan = zerobyte.load_schedule_plan(SCHEDULES)
+        crons = [job["cron"] for job in plan["jobs"]]
+        self.assertEqual(len(crons), len(set(crons)))
+
+    def test_the_whole_window_stays_in_the_night(self):
+        plan = zerobyte.load_schedule_plan(SCHEDULES)
+        last = plan["jobs"][-1]["cron"].split()
+        self.assertLess(int(last[1]), zerobyte.NIGHT_END_HOUR)
+        # The dumps this burst reads are written 00:30-00:50 UTC (01:30-01:50
+        # local), so the first slot must still be after them.
+        self.assertGreaterEqual(plan["startHour"], 2)
+
+    def test_the_file_declares_every_live_daily_job(self):
+        declared = {job["name"] for job in raw()["jobs"]}
+        self.assertEqual(declared, set(DAILY_NAMES))
+        self.assertNotIn(RETIRED, declared)
+
+    def test_timezone_matches_the_container(self):
+        self.assertEqual(raw()["timezone"], "Europe/Copenhagen")
+
+    def test_the_file_carries_no_secrets(self):
+        text = SCHEDULES.read_text(encoding="utf-8").lower()
+        for word in ("password", "token", "secret", "privatekey", "apikey"):
+            self.assertNotIn(word, text)
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = zerobyte.load_schedule_plan(SCHEDULES)
+
+    def test_the_burst_becomes_one_update_per_later_slot(self):
+        planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
+        actions = [change["action"] for change in planned["changes"]]
+        self.assertEqual(actions.count("create"), 0)
+        self.assertEqual(actions.count("update"), len(EXPECTED_CRON) - 1)
+        self.assertEqual(planned["stale"], [RETIRED])
+
+    def test_an_applied_schedule_plans_nothing(self):
+        applied = []
+        for job, cron in zip(live_jobs(), EXPECTED_CRON):
+            applied.append(dict(job, cronExpression=cron))
+        applied.append({"id": 20, "shortId": "ukQrVv-m", "name": RETIRED,
+                        "enabled": False, "cronExpression": ""})
+        planned = zerobyte.plan_schedule_changes(self.plan, applied)
+        self.assertEqual(planned["changes"], [])
+        self.assertEqual(planned["stale"], [RETIRED])
+
+    def test_a_missing_job_is_created_once(self):
+        jobs = [job for job in live_jobs() if job["name"] != "OpenClaw Data - Daily"]
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        creates = [change for change in planned["changes"] if change["action"] == "create"]
+        self.assertEqual([change["name"] for change in creates], ["OpenClaw Data - Daily"])
+        self.assertEqual(creates[0]["cron"], "0 3 * * *")
+        self.assertEqual(creates[0]["volume"], "OpenClaw Data")
+
+    def test_a_renamed_live_job_is_not_duplicated(self):
+        jobs = [dict(job, name=job["name"] + " (old)") for job in live_jobs()]
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        creates = [change["name"] for change in planned["changes"]
+                   if change["action"] == "create"]
+        self.assertEqual(len(creates), len(DAILY_NAMES))
+        # Every renamed job and the retired one-shot are reported, none deleted.
+        self.assertEqual(len(planned["stale"]), len(DAILY_NAMES) + 1)
+
+    def test_duplicate_live_names_fail_closed(self):
+        jobs = live_jobs() + [dict(live_jobs()[0])]
+        with self.assertRaises(zerobyte.ScheduleError):
+            zerobyte.plan_schedule_changes(self.plan, jobs)
+
+    def test_a_file_that_repeats_a_job_is_rejected(self):
+        broken = dict(raw())
+        broken["jobs"] = broken["jobs"] + [broken["jobs"][0]]
+        path = Path(self.id().replace(".", "_") + ".json")
+        try:
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(zerobyte.ScheduleError):
+                zerobyte.load_schedule_plan(path)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def test_a_slot_past_the_night_window_is_rejected(self):
+        broken = dict(raw(), slotMinutes=10, startHour=5)
+        broken["jobs"] = broken["jobs"][:8]
+        path = Path(self.id().replace(".", "_") + ".json")
+        try:
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(zerobyte.ScheduleError):
+                zerobyte.load_schedule_plan(path)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def test_a_tighter_slot_than_five_minutes_is_rejected(self):
+        broken = dict(raw(), slotMinutes=1)
+        path = Path(self.id().replace(".", "_") + ".json")
+        try:
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(zerobyte.ScheduleError):
+                zerobyte.load_schedule_plan(path)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+class ApplyTest(unittest.TestCase):
+    def setUp(self):
+        self.plan = zerobyte.load_schedule_plan(SCHEDULES)
+
+    def test_an_update_patches_only_the_cron(self):
+        api = FakeApi()
+        planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
+        applied = zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
+                                                 call_fn=api)
+        patches = [call for call in api.calls if call["method"] == "PATCH"]
+        self.assertEqual(len(patches), len(EXPECTED_CRON) - 1)
+        self.assertTrue(all(set(call["body"]) == {"cronExpression"} for call in patches))
+        self.assertEqual(patches[0]["path"], "/backups/job2")
+        self.assertFalse([call for call in api.calls if call["method"] == "POST"])
+        self.assertEqual(len(applied), len(EXPECTED_CRON) - 1)
+
+    def test_a_create_resolves_volume_and_repository_by_name(self):
+        api = FakeApi()
+        jobs = [job for job in live_jobs() if job["name"] != "OpenClaw Data - Daily"]
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key", call_fn=api)
+        posts = [call for call in api.calls if call["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["path"], "/backups")
+        self.assertEqual(posts[0]["body"]["volumeId"], "YfPVngAR")
+        self.assertEqual(posts[0]["body"]["repositoryId"],
+                         "019edf3d-65b0-7000-ab81-5d0487178f4d")
+        self.assertEqual(posts[0]["body"]["cronExpression"], "0 3 * * *")
+        self.assertEqual(posts[0]["body"]["retentionPolicy"]["keepDaily"], 7)
+
+    def test_an_unknown_volume_fails_before_any_write(self):
+        api = FakeApi(volumes=[])
+        jobs = [job for job in live_jobs() if job["name"] != "OpenClaw Data - Daily"]
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        with self.assertRaises(zerobyte.ScheduleError):
+            zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
+                                            call_fn=api)
+        self.assertFalse([call for call in api.calls if call["method"] in ("POST", "PATCH")])
+
+    def test_an_unknown_repository_fails_before_any_write(self):
+        api = FakeApi(repositories=[])
+        jobs = [job for job in live_jobs() if job["name"] != "OpenClaw Data - Daily"]
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        with self.assertRaises(zerobyte.ScheduleError):
+            zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
+                                            call_fn=api)
+        self.assertFalse([call for call in api.calls if call["method"] in ("POST", "PATCH")])
+
+
+class CommandTest(unittest.TestCase):
+    def test_a_bad_flag_is_usage(self):
+        self.assertEqual(zerobyte.schedules_command(["--nope"]), 2)
+
+    def test_a_missing_file_is_an_error_not_a_traceback(self):
+        with self.assertRaises(OSError):
+            zerobyte.load_schedule_plan(Path("/nonexistent/zerobyte-schedules.json"))
+
+
+if __name__ == "__main__":
+    unittest.main()
