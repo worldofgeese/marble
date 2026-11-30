@@ -11,9 +11,11 @@ never treats a POST response, lastBackupAt, or a warning snapshot as proof.
 
 verify accepts only a terminal successful task for the requested job, an exit
 code of zero, the fresh snapshot that task names, its published artifact
-manifest, and byte-exact read-backs of every artifact. It is still only an
-offline receipt: no step calls it a backup-first guard, and a restore/rehearsal
-is not proven. Migrations and deletions stay blocked in assets/steps/plan.py.
+manifest, and byte-exact read-backs of every artifact.  The artifact set covers
+every live database: PostgreSQL logical dumps (readeck, miniflux, tracearr,
+joshu) and Redis RDB snapshots (blot-redis, tracearr-redis).  It is still only
+an offline receipt: no step calls it a backup-first guard, and a restore is not
+proven.  Migrations and deletions stay blocked in assets/steps/plan.py.
 
 It calls Zerobyte's API on openclaw_default (http://zerobyte:4096) with the API
 key in /run/secrets/factory_zerobyte_api_key. Only a signed-in user can make
@@ -40,10 +42,16 @@ RECEIPT_FORMAT = 1
 
 SUCCESS_TASKS = {"succeeded", "success"}
 SUCCESS_JOBS = {"success"}
-DATABASES = ("readeck", "miniflux")
+DATABASES = ("readeck", "miniflux", "tracearr", "joshu",
+             "blot-redis", "tracearr-redis")
+REDIS_DATABASES = frozenset({"blot-redis", "tracearr-redis"})
+PG_ARTIFACT_SUFFIXES = (".dump", ".globals.sql", ".globals.restore.sql",
+                        ".catalog.json", ".bundle")
+REDIS_ARTIFACT_SUFFIXES = (".rdb", ".info.json")
 REQUIRED_ARTIFACTS = {"manifest.json", "catalog.sql"} | {
     f"{name}{suffix}" for name in DATABASES
-    for suffix in (".dump", ".globals.sql", ".globals.restore.sql", ".catalog.json", ".bundle")
+    for suffix in (REDIS_ARTIFACT_SUFFIXES if name in REDIS_DATABASES
+                   else PG_ARTIFACT_SUFFIXES)
 }
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SNAPSHOT_RE = re.compile(r"[0-9a-f]{8,64}")
@@ -118,7 +126,7 @@ def _manifest(task, inner):
         manifest[path] = digest
     if not REQUIRED_ARTIFACTS <= set(manifest):
         missing = ", ".join(sorted(REQUIRED_ARTIFACTS - set(manifest)))
-        raise ReceiptError(f"the manifest lacks PostgreSQL artifacts: {missing}")
+        raise ReceiptError(f"the manifest lacks required artifacts: {missing}")
     return manifest
 
 

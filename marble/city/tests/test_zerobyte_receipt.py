@@ -169,6 +169,27 @@ class ReceiptTest(unittest.TestCase):
                                     values[3], history=values[4], not_before=1500)
 
 
+class ArtifactSetTest(unittest.TestCase):
+    def test_every_live_database_has_native_artifacts(self):
+        self.assertEqual(set(zerobyte.DATABASES), {
+            "readeck", "miniflux", "tracearr", "joshu",
+            "blot-redis", "tracearr-redis"})
+        for name in zerobyte.REDIS_DATABASES:
+            self.assertIn(f"{name}.rdb", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertIn(f"{name}.info.json", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertNotIn(f"{name}.dump", zerobyte.REQUIRED_ARTIFACTS)
+        for name in set(zerobyte.DATABASES) - zerobyte.REDIS_DATABASES:
+            self.assertIn(f"{name}.dump", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertIn(f"{name}.bundle", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertNotIn(f"{name}.rdb", zerobyte.REQUIRED_ARTIFACTS)
+
+    def test_a_missing_native_artifact_is_rejected(self):
+        values = state()
+        del values[3]["tracearr-redis.rdb"]
+        with self.assertRaises(zerobyte.ReceiptError):
+            verify(values)
+
+
 class AsyncContractTest(unittest.TestCase):
     def test_submit_records_task_without_waiting(self):
         with patch.object(zerobyte, "call", return_value={"taskId": TASK}) as call:
