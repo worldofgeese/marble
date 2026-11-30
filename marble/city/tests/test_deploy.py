@@ -539,5 +539,25 @@ class HostRunTest(unittest.TestCase):
                          "a unit that reads nothing changed is not restarted")
 
 
+class LiveClaimsTest(unittest.TestCase):
+    """Ignored build output never reads as another agent's claim (Forgejo #249)."""
+
+    def test_ignored_build_output_is_not_a_claim(self):
+        out = (b"!! marble/city/assets/steps/__pycache__/\n"
+               b"?? marble/city/assets/steps/__pycache__/x.cpython-314.pyc\n"
+               b" M openclaw.quadlets\n"
+               b"DRIFT foo.service\n")
+        with mock.patch.object(deploy, "host", HostStub(stdout=out)):
+            files, units = deploy.live_claims()
+        self.assertEqual(files, {"openclaw.quadlets"})
+        self.assertEqual(units, {"foo.service"})
+
+    def test_the_claim_read_asks_git_for_its_ignored_entries(self):
+        stub = HostStub()
+        with mock.patch.object(deploy, "host", stub):
+            deploy.live_claims()
+        self.assertIn("--ignored=matching", stub.calls[0][0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,23 @@ def done(outcome, summary, metadata=None, root_metadata=None):
     sys.exit(0)
 
 
+def claims(status_lines, ahead=()):
+    """The files another agent is working on: every uncommitted path and every
+    path in its unpushed commits. An ignored path is build output, not a claim,
+    so git's `!!` entries and any path under them are dropped: pass ma-mhcc
+    left `marble/city/assets/steps/__pycache__/survey.cpython-314.pyc` alone as
+    a claim of an agent nobody ran (Forgejo #249)."""
+    ignored = {line[3:].rstrip("/") for line in status_lines if line.startswith("!! ")}
+    files = set(ahead)
+    for line in status_lines:
+        if line.startswith("!! ") or len(line) < 4:
+            continue
+        path = line[3:].split(" -> ")[-1].strip('"')
+        if path and not any(path == d or path.startswith(d + "/") for d in ignored):
+            files.add(path)
+    return sorted(files)
+
+
 def clip(text, limit, tail=False):
     """text on one line, cut at a word boundary to at most limit characters. The cut
     side gets "...": the start with tail=True (the end of an error is its news)."""

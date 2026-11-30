@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -433,6 +434,68 @@ class TestSettleNote(unittest.TestCase):
         fails = report.failing({}, steps)
         self.assertEqual(len(fails), 1)
         self.assertIn("settle", fails[0])
+
+
+class TestPlansInReport(unittest.TestCase):
+    """The Report prints each change's plan, and the commit keeps it (Forgejo #249)."""
+
+    def render(self, plan, result="applied",
+               notes="log-noise: Quiet the timer. Commit https://x/commit/abc. Check passed."):
+        """main() with one applied change, and the Report body it mailed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pass_dir = Path(tmp)
+            plan_json = {"changes": [{"change_id": "c1", "class": "log-noise",
+                                       "title": "Quiet the timer", "plan": plan}],
+                         "dropped": []}
+            (pass_dir / "plan.json").write_text(json.dumps(plan_json))
+            (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
+            root = {"id": "ma-plans", "metadata": {"marble.model": "m", "gc.outcome": "pass"}}
+            steps = [{"metadata": {"marble.step": "deploy", "marble.result": result,
+                                   "marble.change": "c1", "marble.title": "Quiet the timer"},
+                      "notes": notes, "close_reason": notes}]
+            with patch.object(report, "bd_json", side_effect=[[root], steps]), \
+                 patch.object(report, "mail") as mail, \
+                 patch.object(report, "done"), \
+                 patch.object(report, "previous_failed", return_value=False), \
+                 patch.object(report, "PASS", "ma-plans"), \
+                 patch.object(report, "PASS_DIR", pass_dir):
+                report.main()
+            return mail.call_args[0][1] if mail.call_args else ""
+
+    def test_multi_line_plan_prints_under_its_change(self):
+        body = self.render("The timer logs a line every minute.\n"
+                           "Stop the timer from logging.\n"
+                           "The unit keeps its schedule.")
+        lines = body.splitlines()
+        change_at = next(i for i, l in enumerate(lines) if l.startswith("- log-noise:"))
+        self.assertTrue(lines[change_at + 1].startswith("  Plan: "), lines[change_at + 1])
+        self.assertIn("Stop the timer from logging.", body)
+        self.assertIn("The unit keeps its schedule.", body)
+
+    def test_a_long_plan_is_capped(self):
+        body = self.render("word " * 600)
+        rows = [l for l in body.splitlines() if l.startswith("  ")]
+        self.assertEqual(len(rows), report.PLAN_LINES)
+        self.assertTrue(rows[-1].endswith("…"))
+        self.assertLess(len(body), 2000)
+
+    def test_a_change_without_a_plan_adds_no_line(self):
+        self.assertEqual(report.plan_lines(""), [])
+        body = self.render("", result="applied")
+        self.assertNotIn("Plan:", body)
+
+    def test_commit_prompt_keeps_the_plan_and_the_trailer(self):
+        prompt = (Path(__file__).resolve().parents[1] / "formulas" / "marble-change.toml").read_text()
+        self.assertIn("-m '<the plan>'", prompt)
+        self.assertIn("-m 'Marble-Change: {pass}/{change_id}'", prompt)
+
+    def test_classify_prompt_names_where_the_plans_appear(self):
+        prompt = (Path(__file__).resolve().parents[1] / "formulas" / "maintenance-pass.toml").read_text()
+        self.assertIn("each `plan` in the Report", prompt)
+        self.assertIn("under its change", prompt)
+        self.assertIn("keeps the whole plan in its body", prompt)
+
+
 
 
 if __name__ == "__main__":

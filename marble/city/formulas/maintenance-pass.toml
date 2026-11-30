@@ -85,7 +85,10 @@ same rules as any change below, and nothing when it asks for no change or only f
 For a request, add `"answer"` to classify.json: two to five plain sentences to Tao saying what
 you found and what the pass will change, or why it changes nothing.
 
-Tao reads the `answer`, each `title` and each `plan` in the Report. Write them with the
+Tao reads the `answer`, each `title` and each `plan` in the Report. The Report prints
+about the first six lines of each `plan` under its change, and the commit that carries the
+change keeps the whole plan in its body. So the first sentences of a plan must give the
+reason for the change: Tao should not need the run page. Write them with the
 `simple-english` skill, in Plain mode: load it with the skill tool before you write
 classify.json. Keep file names, unit names, commands and quoted log lines exactly as they are.
 Before you save it, run the skill's self-check on the answer, each title and each plan: no

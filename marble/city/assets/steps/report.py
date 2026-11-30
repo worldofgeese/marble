@@ -10,7 +10,9 @@ the request's issue and closes it only after successful completion. It lists one
 changed, commit link, settle result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, and every limit the factory widened, and it links
-the pass's run page. Reports are silent.
+the pass's run page. Each change's plan prints under its line, wrapped and
+capped, so Tao reads the reason without opening the run page (Forgejo #249).
+Reports are silent.
 
 A failing pass is loud, once when failures start; the first pass that works
 again says so, silently. A pass that ended on a temporary model error, or for
@@ -22,6 +24,7 @@ its Report, if it sends one, says where the model stopped.
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,6 +33,36 @@ from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forg
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
+# A plan prints under its change, wrapped and cut after this many lines, so one
+# long plan cannot crowd out the rest of the Report.
+PLAN_LINES = 6
+PLAN_WIDTH = 100
+
+
+def change_plans():
+    """Each change's plan, keyed by change ID, from the pass's plan.json."""
+    try:
+        with (PASS_DIR / "plan.json").open() as f:
+            changes = json.load(f).get("changes") or []
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {c.get("change_id"): c.get("plan") or "" for c in changes if isinstance(c, dict)}
+
+
+def plan_lines(plan):
+    """The plan under its change: indented, wrapped, and capped."""
+    rows = []
+    for para in str(plan or "").splitlines():
+        para = " ".join(para.split())
+        if para:
+            rows.extend(textwrap.wrap(para, PLAN_WIDTH - 2) or [para])
+    if not rows:
+        return []
+    rows = ["Plan: " + rows[0]] + rows[1:]
+    if len(rows) > PLAN_LINES:
+        rows = rows[:PLAN_LINES]
+        rows[-1] = rows[-1].rstrip() + " …"
+    return ["  " + row for row in rows]
 
 
 def bd_json(*args):
@@ -179,18 +212,23 @@ def main():
         m = s.get("metadata") or {}
         if m.get("marble.step") == "settle":
             settles.setdefault(m.get("marble.change"), []).append(m.get("gc.outcome"))
+    plan_of = change_plans()
     for s in deploys:
         m = s.get("metadata") or {}
         res = m.get("marble.result")
+        line = None
         if res in ("applied", "undone", "undo-failed"):
             changed = True
             note = settle_note(settles.get(m.get("marble.change"))) if res == "applied" else ""
-            lines.append(f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}{note}")
+            line = f"- {(s.get('notes') or s.get('close_reason') or '').strip().splitlines()[0]}{note}"
         elif res == "queued":
             changed = True
-            lines.append(f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation.")
+            line = f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation."
         elif res == "skipped":
-            lines.append(f"- Not deployed: {(s.get('notes') or '').strip().splitlines()[0] if s.get('notes') else m.get('marble.title')}")
+            line = (f"- Not deployed: {(s.get('notes') or '').strip().splitlines()[0] if s.get('notes') else m.get('marble.title')}")
+        if line:
+            lines.append(line)
+            lines.extend(plan_lines(plan_of.get(m.get("marble.change"))))
     try:
         claims = json.loads((PASS_DIR / "context.json").read_text())["claims"]
     except (OSError, ValueError, KeyError):
@@ -235,7 +273,7 @@ def main():
     elif not fails and was_failing and not stalled and not unanswered:
         mail("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", loud=False)
         sent.append("works-again Notice")
-    summary = (f"{len([l for l in lines if not l.startswith('- Not deployed')])} changes reported, "
+    summary = (f"{len([l for l in lines if l.startswith('- ') and not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
     if request:

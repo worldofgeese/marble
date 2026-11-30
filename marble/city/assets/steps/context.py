@@ -6,6 +6,8 @@
   is every file with uncommitted changes in the live checkout
   (~/openclaw-config), every file in commits it has that main hasn't, and
   every installed quadlet unit that differs from the bundle (./quadlet-drift.py).
+  A path git ignores is build output, not another agent's claim (Forgejo #249:
+  pass ma-mhcc left a `__pycache__/*.pyc` alone as a claim of an agent nobody ran).
 - Failed units (`systemctl --user list-units --failed`) and unhealthy
   containers.
 - The open log-pattern issues.
@@ -26,13 +28,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PASS_DIR, REPO, HTTPError, URLError, done, forgejo_all, host  # noqa: E402
+from _common import PASS_DIR, REPO, HTTPError, URLError, claims, done, forgejo_all, host  # noqa: E402
 import deploy  # noqa: E402
 
 GATHER = r"""
 set -eu -o pipefail
 cd ~/openclaw-config || exit 3
-echo '== status'; git status --porcelain=v1 --untracked-files=all
+echo '== status'; git status --porcelain=v1 --untracked-files=all --ignored=matching
 echo '== ahead'; git fetch -q origin; git diff --name-only origin/main...HEAD
 echo '== drift'
 if drift=$(./quadlet-drift.py </dev/null); then
@@ -90,8 +92,7 @@ def main():
     if proc.returncode != 0 or not {"status", "ahead", "drift", "failed", "unhealthy", "end"} <= got.keys():
         done("fail", f"Cannot read the host's state (exit {proc.returncode}): "
                      f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
-    claimed_files = sorted({line[3:].split(" -> ")[-1].strip('"') for line in got["status"]}
-                           | set(got["ahead"]))
+    claimed_files = claims(got["status"], got["ahead"])
     drifted = sorted({line.split()[1] for line in got["drift"] if len(line.split()) > 1
                       and line.split()[0] in ("DRIFT", "MISSING", "EXTRA")})
     try:

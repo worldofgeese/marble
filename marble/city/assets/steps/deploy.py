@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, host, sentences  # noqa: E402
+from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
@@ -86,17 +86,17 @@ def notice(subject, body, loud=True):
 
 
 def live_claims():
-    proc = host("cd ~/openclaw-config && git status --porcelain=v1 --untracked-files=all && "
+    proc = host("cd ~/openclaw-config && git status --porcelain=v1 --untracked-files=all --ignored=matching && "
                 "./quadlet-drift.py </dev/null 2>&1 | grep -E '^(DRIFT|MISSING|EXTRA)' || true", timeout=90)
     if proc.returncode != 0:
         raise RuntimeError(f"cannot read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
-    files, units = set(), set()
+    units, status = set(), []
     for line in proc.stdout.decode(errors="replace").splitlines():
         if re.match(r"^(DRIFT|MISSING|EXTRA)\s", line):
             units.add(line.split()[1])
-        elif len(line) > 3:
-            files.add(line[3:].split(" -> ")[-1].strip('"'))
-    return files, units
+        elif line:
+            status.append(line)
+    return set(claims(status)), units
 
 
 def guard_violations(diff_range, files):
