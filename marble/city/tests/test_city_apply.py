@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Behaviour of marble/city-apply.sh against real checkouts.
+
+The 2026-11-28 incident: the live city ran an old factory-upgrade.py because
+city-apply.sh changed into the shared factory clone, which lagged main. These
+tests make a stale clone and a newer worktree, then prove the applied files are
+the worktree's and that `--check` sees drift (ticket home-manager-832c.5.3).
+
+Only git, install, cmp and stat are real; `gc` is a stub on PATH.
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "city-apply.sh"
+
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.invalid",
+    "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.invalid",
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+
+def git(repo, *args):
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                          env={**os.environ, **GIT_ENV})
+    if proc.returncode != 0:
+        raise AssertionError(f"git {args} failed: {proc.stderr}")
+    return proc.stdout.strip()
+
+
+def write(path, text, mode=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if mode is not None:
+        path.chmod(mode)
+
+
+class Rehearsal:
+    """An origin, a stale clone, and a newer worktree of the same history."""
+
+    def __init__(self, root):
+        self.root = root
+        self.bin = root / "bin"
+        self.bin.mkdir(parents=True)
+        gc = self.bin / "gc"
+        gc.write_text("#!/bin/sh\nexit 0\n")
+        gc.chmod(0o755)
+
+        origin = root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True,
+                       env={**os.environ, **GIT_ENV})
+        self.work = root / "work"
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.work)], check=True,
+                       env={**os.environ, **GIT_ENV}, capture_output=True, text=True)
+        self.city_file = self.work / "marble/city/city.toml"
+        self.step_file = self.work / "marble/city/assets/steps/thing.py"
+        write(self.city_file, "version = 1\n")
+        write(self.step_file, "OLD = True\n")
+        write(self.work / "marble/city-apply.sh", SCRIPT.read_text(), mode=0o755)
+        self.commit(self.work, "v1")
+        git(self.work, "push", "-q", "origin", "HEAD:main")
+
+        self.stale = self.clone("stale")
+        self.newer = self.clone("newer")
+        write(self.newer / "marble/city/assets/steps/thing.py", "NEW = True\n")
+        write(self.newer / "marble/city/orders/new.toml", "kind = 'order'\n")
+        self.commit(self.newer, "v2")
+
+    def clone(self, name):
+        path = self.root / name
+        subprocess.run(["git", "clone", "-q", "-b", "main", str(self.root / "origin.git"), str(path)],
+                       check=True, env={**os.environ, **GIT_ENV})
+        return path
+
+    def commit(self, repo, message):
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
+
+    def run(self, script_repo, city, *args, src=None, sha=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("MARBLE_SRC", "MARBLE_SRC_SHA")}
+        env.update(MARBLE_CITY=str(city), PATH=f"{self.bin}:{env['PATH']}")
+        if src is not None:
+            env["MARBLE_SRC"] = str(src)
+        if sha is not None:
+            env["MARBLE_SRC_SHA"] = sha
+        return subprocess.run(["bash", str(script_repo / "marble/city-apply.sh"), *args],
+                              cwd=str(self.root), env=env, capture_output=True, text=True)
+
+
+class CityApplyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.r = Rehearsal(self.root)
+        self.city = self.root / "city"
+
+    def test_stale_clone_applies_the_newer_worktree(self):
+        # Run the stale clone's own script, the way deploy used to: only the
+        # explicit source makes it apply the pushed commit.
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer,
+                         sha=git(self.r.newer, "rev-parse", "HEAD"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((self.city / "assets/steps/thing.py").read_text(), "NEW = True\n")
+        self.assertTrue((self.city / "orders/new.toml").exists())
+        self.assertEqual((self.city / "city.toml").read_text(), "version = 1\n")
+
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("no drift", check.stdout)
+
+    def test_the_manifest_records_the_source_commit(self):
+        head = git(self.r.newer, "rev-parse", "HEAD")
+        self.r.run(self.r.stale, self.city, src=self.r.newer, sha=head)
+        first = (self.city / ".marble-applied").read_text().splitlines()[0]
+        self.assertEqual(first, f"# source {head}")
+
+    def test_drift_after_the_apply_fails_the_check_loudly(self):
+        self.r.run(self.r.stale, self.city, src=self.r.newer)
+        write(self.city / "assets/steps/thing.py", "HAND EDIT\n")
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("DRIFT    assets/steps/thing.py", check.stdout)
+        self.assertNotIn("no drift", check.stdout)
+
+    def test_an_untracked_file_left_in_the_city_is_drift(self):
+        self.r.run(self.r.stale, self.city, src=self.r.newer)
+        (self.city / "orders/new.toml").unlink()
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("DRIFT    orders/new.toml", check.stdout)
+
+    def test_a_second_apply_reports_nothing_to_apply(self):
+        self.r.run(self.r.stale, self.city, src=self.r.newer)
+        again = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("nothing to apply", again.stdout)
+
+    def test_the_source_defaults_to_the_script_checkout(self):
+        out = self.r.run(self.r.newer, self.city)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual((self.city / "assets/steps/thing.py").read_text(), "NEW = True\n")
+
+    def test_a_source_at_another_commit_is_refused_with_both_shas(self):
+        newer = git(self.r.newer, "rev-parse", "HEAD")
+        stale = git(self.r.stale, "rev-parse", "HEAD")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer, sha=stale)
+        self.assertEqual(out.returncode, 3)
+        self.assertIn(f"is at {newer}", out.stderr)
+        self.assertIn(f"not the pushed commit {stale}", out.stderr)
+        self.assertFalse((self.city / "assets/steps/thing.py").exists())
+
+    def test_a_source_that_is_not_a_git_checkout_is_refused(self):
+        not_git = self.root / "not-git"
+        write(not_git / "marble/city/city.toml", "version = 9\n")
+        out = self.r.run(self.r.stale, self.city, src=not_git)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("not a git checkout", out.stderr)
+        self.assertFalse(self.city.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -51,7 +51,10 @@ the restart below adopts nothing.
    #   applied … ; gc reload → Config reloaded: …
    ```
 
-   `city-apply.sh` runs `gc reload`, which activates the bead policy at once:
+   `city-apply.sh` applies the checkout it runs from, so a hand-run here uses
+   the clone's HEAD. Deploy instead passes the pass's pushed worktree
+   (`MARBLE_SRC`, `MARBLE_SRC_SHA`) and refuses a checkout at another commit.
+   It runs `gc reload`, which activates the bead policy at once:
    the next sweep prunes on the 30 m window.
 
 2. Restart the controller so the rotation settings take effect:

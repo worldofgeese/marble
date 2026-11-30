@@ -70,6 +70,18 @@ def completed(returncode=0, stdout=b"", stderr=b""):
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
+def city_run(returncode=0, check_returncode=0, check_stdout="no drift\n"):
+    """A subprocess.run that answers city-apply.sh's apply and --check calls.
+
+    `text=True` means stdout is str here, as a real clean run would be.
+    """
+    def run(args, **kwargs):
+        if "--check" in args:
+            return SimpleNamespace(returncode=check_returncode, stdout=check_stdout, stderr="")
+        return SimpleNamespace(returncode=returncode, stdout="", stderr="")
+    return run
+
+
 class HostStub:
     """Records the script deploy sends to the host and returns one exit code."""
 
@@ -88,8 +100,8 @@ class HostScriptTest(unittest.TestCase):
             with self.subTest(case=name):
                 stub = HostStub()
                 with mock.patch.object(deploy, "host", stub), \
-                     mock.patch.object(deploy.subprocess, "run",
-                                       return_value=completed()), \
+                     mock.patch.object(deploy.subprocess, "run", side_effect=city_run()), \
+                     mock.patch.object(deploy, "git", return_value="f" * 40), \
                      mock.patch.object(deploy, "notice"):
                     error = deploy.deploy(case["paths"], case["units"])
                 self.assertEqual(error, FIXTURE["cases"][name]["error"])
@@ -147,17 +159,52 @@ class HostScriptTest(unittest.TestCase):
         self.assertIn("[ $# -eq 0 ] || systemctl --user restart", script)
 
     def test_city_apply_runs_only_for_city_paths(self):
-        for name, expected in (("city-only-change", 1), ("docs-only-change", 0)):
+        for name, expected in (("city-only-change", [[], ["--check"]]), ("docs-only-change", [])):
             case = CASES[name]
             with self.subTest(case=name), \
                  mock.patch.object(deploy, "host", HostStub()), \
-                 mock.patch.object(deploy.subprocess, "run",
-                                   return_value=completed()) as run, \
+                 mock.patch.object(deploy.subprocess, "run", side_effect=city_run()) as run, \
+                 mock.patch.object(deploy, "git", return_value="f" * 40), \
                  mock.patch.object(deploy, "notice"):
                 deploy.deploy(case["paths"], case["units"])
-            city_calls = [c for c in run.call_args_list
+            city_calls = [c.args[0][1:] for c in run.call_args_list
                           if c.args and "city-apply.sh" in str(c.args[0])]
-            self.assertEqual(len(city_calls), expected)
+            self.assertEqual(city_calls, expected)
+
+    def test_city_apply_reads_the_worktree_at_the_pushed_commit(self):
+        sha = "a" * 40
+        stub = HostStub()
+        with mock.patch.object(deploy, "host", stub), \
+             mock.patch.object(deploy.subprocess, "run", side_effect=city_run()) as run, \
+             mock.patch.object(deploy, "notice"):
+            self.assertIsNone(deploy.deploy(CASES["city-only-change"]["paths"],
+                                            CASES["city-only-change"]["units"], sha=sha))
+        apply_call = next(c for c in run.call_args_list if c.args[0][1:] == [])
+        self.assertEqual(apply_call.args[0][0], f"{deploy.WORKTREE}/marble/city-apply.sh")
+        self.assertEqual(apply_call.kwargs["cwd"], deploy.WORKTREE)
+        self.assertEqual(apply_call.kwargs["env"]["MARBLE_SRC"], deploy.WORKTREE)
+        self.assertEqual(apply_call.kwargs["env"]["MARBLE_SRC_SHA"], sha)
+
+    def test_drift_after_the_apply_fails_the_deploy_loudly(self):
+        drift = "DRIFT    assets/steps/factory-upgrade.py\n"
+        with mock.patch.object(deploy, "host", HostStub()), \
+             mock.patch.object(deploy.subprocess, "run",
+                               side_effect=city_run(check_returncode=1, check_stdout=drift)), \
+             mock.patch.object(deploy, "notice"):
+            error = deploy.deploy(CASES["city-only-change"]["paths"],
+                                  CASES["city-only-change"]["units"], sha="b" * 40)
+        self.assertIn("city-apply.sh --check reports drift", error)
+        self.assertIn("DRIFT assets/steps/factory-upgrade.py", error)
+        self.assertNotIn("applied", error.lower())
+
+    def test_a_failed_city_apply_is_reported_with_its_output(self):
+        with mock.patch.object(deploy, "host", HostStub()), \
+             mock.patch.object(deploy.subprocess, "run", side_effect=city_run(returncode=3)), \
+             mock.patch.object(deploy, "notice"):
+            error = deploy.deploy(CASES["city-only-change"]["paths"],
+                                  CASES["city-only-change"]["units"], sha="c" * 40)
+        self.assertIn("city-apply.sh could not apply", error)
+        self.assertIn("exit 3", error)
 
 
 class RestartSetTest(unittest.TestCase):

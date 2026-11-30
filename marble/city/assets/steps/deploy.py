@@ -17,8 +17,10 @@ the change is the clone's commits that origin/main lacks. This step:
    installed units that the bundle no longer holds (`quadlet-drift.py --prune`),
    copies host units when systemd/user changed, restarts every unit that reads
    a changed file and, when openclaw.quadlets or systemd/user changed, the
-   change's named units too (`units_reading`), and applies the city config when
-   marble/city changed;
+   change's named units too (`units_reading`), and applies the city config
+   from the pushed worktree when marble/city changed (the shared clone can lag
+   main), then proves with `city-apply.sh --check` that the live city holds that
+   commit's files; drift fails the deploy;
 3. runs the change's check on the host, and the change's units must be active,
    or, for a oneshot unit such as a quadlet .build unit, have succeeded;
 4. undoes a change whose check fails: reverts its commits, pushes and deploys
@@ -410,7 +412,34 @@ def check_script(command, units):
     return script
 
 
-def deploy(paths, units):
+def city_apply(source, sha):
+    """Apply marble/city from the pushed source, then prove nothing drifted.
+
+    The source is the worktree the pass pushed from, never the shared clone:
+    on 2026-11-28 the live city ran an old factory-upgrade.py because
+    city-apply.sh changed into the clone, which lagged main. The script is run
+    from the source too, so an old copy of the script cannot apply new files.
+    """
+    script = str(Path(source) / "marble" / "city-apply.sh")
+    env = {**os.environ, "MARBLE_SRC": str(source), "MARBLE_SRC_SHA": sha}
+    try:
+        out = subprocess.run([script], cwd=str(source), env=env, capture_output=True,
+                             text=True, timeout=180)
+        if out.returncode != 0:
+            return (f"city-apply.sh could not apply {sha[:9]} from {source} "
+                    f"(exit {out.returncode}): {clip((out.stdout or '') + (out.stderr or ''), 300, tail=True)}")
+        chk = subprocess.run([script, "--check"], cwd=str(source), env=env, capture_output=True,
+                             text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"city-apply.sh could not run from {source}: {clip(e, 200, tail=True)}"
+    if chk.returncode != 0 or "no drift" not in (chk.stdout or ""):
+        return (f"city-apply.sh --check reports drift after applying {sha[:9]} from {source}; "
+                f"the live city does not match the pushed commit: "
+                f"{clip((chk.stdout or '') + (chk.stderr or ''), 300, tail=True)}")
+    return None
+
+
+def deploy(paths, units, sha=None):
     """Fast-forward the live checkout and install what the commits touched."""
     proc = host(host_script(paths, units), timeout=300)
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
@@ -424,10 +453,7 @@ def deploy(paths, units):
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):
-        out = subprocess.run([f"{CLONE}/marble/city-apply.sh"], cwd=WORKTREE, capture_output=True,
-                             text=True, timeout=180)
-        if out.returncode != 0:
-            return f"city-apply.sh failed: {clip(out.stdout + out.stderr, 300, tail=True)}"
+        return city_apply(WORKTREE, sha or git("rev-parse", "HEAD"))
     return None
 
 
@@ -512,7 +538,7 @@ def main():
         result("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
     head = git("rev-parse", "HEAD")
     link = f"{FORGEJO_WEB}/{REPO}/commit/{head}"
-    err = deploy(paths, units)
+    err = deploy(paths, units, sha=head)
     ok, out = (False, err) if err else check(change["check"], units)
     if ok:
         result("pass", "applied", change, f"{change['class']}: {change['title']}. Commit {link}. Check passed.",
@@ -525,7 +551,8 @@ def main():
         for sha in reversed(commits):
             git("revert", "--no-edit", sha)
         git("push", "-q", "origin", "HEAD:main")
-        undo_err = deploy(paths, units)
+        revert = git("rev-parse", "HEAD")
+        undo_err = deploy(paths, units, sha=revert)
         if undo_err:
             raise RuntimeError(undo_err)
     except (RuntimeError, subprocess.SubprocessError) as e:
@@ -534,7 +561,6 @@ def main():
                f"failed too: {clip(e, 300, tail=True)}")
         result("fail", "undo-failed", change, f"{change['title']}: the check failed ({why}) and the undo "
                f"failed: {e}", commit=head, check="failed")
-    revert = git("rev-parse", "HEAD")
     result("pass", "undone", change, f"{change['class']}: {change['title']}. Commit {link} failed its check "
            f"({why}), so Marble undid it with {FORGEJO_WEB}/{REPO}/commit/{revert}.",
            commit=head, revert=revert, check="failed")
