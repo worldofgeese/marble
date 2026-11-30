@@ -27,6 +27,18 @@ supports_acp = false
 # (bead home-manager-832c.9.1).
 skip = ["mol-dog-stale-db", "binding-snapshot"]
 
+# Interim mitigation (bead home-manager-potl). The 30 m order-tracking retention
+# sweep is throughput-bound by gc 1.5.1's per-bead `bd delete` (~2.7 s a bead,
+# about 12 beads a minute off the 51.7k backlog), so one run holds a dispatch
+# slot for minutes and trips its own 5 m order timeout. At the default budget of
+# 4 that one hog evicted the whole rotation, and on 2026-11-30 `gc doctor
+# --check order-firing-current` went from warning to error ("scheduled orders
+# are stale": dolt-health/beads-health/gate-sweep sat 4 m behind their 30 s/1 m
+# intervals). 8 slots let the sweep run beside the health orders. Remove this
+# once gc batches deletes; the real fix is upstream 7f092064, tracked in bead
+# home-manager-yepc.
+max_dispatches_per_tick = 8
+
 # Retention (bead home-manager-832c.11.3). `gc doctor` fails the log at a
 # hardcoded 100 MB, but rotation defaults to 256 MiB, so the log crossed the
 # warning line before it ever rotated: 64 MiB is below the check and leaves
