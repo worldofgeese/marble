@@ -12,8 +12,13 @@
 - Whether the backup-first and rehearsal guards can run. Zerobyte backups are
   asynchronous and outlive a step's deadline, so an offline task receipt is not
   a guard: the flag stays false until a verified backup and rehearsal exist.
+- The unit map: every unit the stack runs, and the facts about it a plan may not
+  guess (its Quadlet section, image, AutoUpdate setting, the host files and
+  environment files it reads, its HealthCmd, its Type and whether a timer runs
+  it). classify may name only the units and files in this map (ticket
+  home-manager-832c.5.7: pass ma-piu11 named calendar units that do not exist).
 
-Writes context.json in the pass directory.
+Writes context.json and units.json in the pass directory.
 """
 import json
 import re
@@ -22,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, REPO, HTTPError, URLError, done, forgejo_all, host  # noqa: E402
+import deploy  # noqa: E402
 
 GATHER = r"""
 set -eu -o pipefail
@@ -61,6 +67,22 @@ def sections(text):
     return out
 
 
+def write_unit_map():
+    """Write units.json, the only names classify may use, and return its size.
+
+    The map comes from the same parser the deploy restarts with, so a name in it
+    is a name a deploy can act on. An empty map would forbid every name, so an
+    empty checkout fails the step instead of writing one.
+    """
+    units = deploy.unit_map()
+    if not units:
+        done("fail", f"The unit map is empty: {deploy.WORKTREE} holds no Quadlet bundle "
+                     "and no systemd user unit")
+    PASS_DIR.mkdir(parents=True, exist_ok=True)
+    (PASS_DIR / "units.json").write_text(json.dumps(units, indent=2, sort_keys=True) + "\n")
+    return len(units)
+
+
 def main():
     proc = host(GATHER, timeout=120)
     text = proc.stdout.decode(errors="replace")
@@ -86,6 +108,7 @@ def main():
     }
     PASS_DIR.mkdir(parents=True, exist_ok=True)
     (PASS_DIR / "context.json").write_text(json.dumps(context, indent=1) + "\n")
+    unit_count = write_unit_map()
     summary = [
         f"Claims: {len(claimed_files)} files"
         + (f" ({', '.join(claimed_files[:12])}{', …' if len(claimed_files) > 12 else ''})" if claimed_files else "")
@@ -94,9 +117,11 @@ def main():
         f"{', '.join(got['unhealthy']) or 'none'}.",
         f"{len(issues)} open log-pattern issues. Backup-first and rehearsal guards: "
         "unavailable; an asynchronous Zerobyte receipt is not run proof.",
+        f"Unit map: {unit_count} units in units.json, the only names a plan may use.",
     ]
     done("pass", "\n".join(summary), {"marble.claimed_files": len(claimed_files),
-                                       "marble.drifted_units": len(drifted)})
+                                       "marble.drifted_units": len(drifted),
+                                       "marble.units": unit_count})
 
 
 if __name__ == "__main__":

@@ -149,6 +149,13 @@ UNIT_REF = re.compile(r"^(Volume|Mount|EnvironmentFile|SeccompProfile|ExecStartP
                       r"ExecStart|WorkingDirectory|ReadOnlyPaths|ReadWritePaths)[ \t]*=[ \t]*(.*)$", re.M)
 
 
+def _quadlet_kind(text):
+    """The Quadlet section a bundle part defines (Container, Build, ...), or None
+    when the text has none, as a systemd user unit has."""
+    return next((k for k in re.findall(r"^\[(\w+)\]", text, flags=re.M)
+                 if k.lower() in QUADLET_UNITS), None)
+
+
 def _quadlet_units(quadlet_dir):
     """(unit name, text) for every unit the Quadlet bundle in quadlet_dir defines."""
     root = Path(quadlet_dir)
@@ -165,10 +172,9 @@ def _quadlet_units(quadlet_dir):
             continue
         for part in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
             name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
-            section = next((QUADLET_UNITS[k.lower()] for k in re.findall(r"^\[(\w+)\]", part, flags=re.M)
-                            if k.lower() in QUADLET_UNITS), None)
-            if name and section:
-                yield name.group(1) + section, part
+            kind = _quadlet_kind(part)
+            if name and kind:
+                yield name.group(1) + QUADLET_UNITS[kind.lower()], part
 
 
 def _systemd_units(unit_dir):
@@ -224,10 +230,10 @@ def _in_stack(value, stack_root):
     return None
 
 
-def _references(text, stack_root):
-    """The stack files a unit's text reads: a Volume= or Mount= host source, an
-    EnvironmentFile= or SeccompProfile=, and an absolute path in ExecStart*."""
-    found = set()
+def _stack_refs(text, stack_root):
+    """(directive, stack path) for each stack file a unit's text reads: a Volume=
+    or Mount= host source, an EnvironmentFile= or SeccompProfile=, and an
+    absolute path in ExecStart*."""
     for key, value in UNIT_REF.findall(text):
         if key == "Volume":
             candidates = [value.split(":", 1)[0]]
@@ -238,9 +244,21 @@ def _references(text, stack_root):
             candidates = [value] + re.findall(r"[^\s'\"]+", value)
         for candidate in candidates:
             rel = _in_stack(candidate.lstrip("-"), stack_root)
-            if rel:
-                found.add(rel)
-    return found
+            # A whole ExecStart= value is a command line, so cut its arguments:
+            # only the word that names a file is a path inside the stack.
+            if rel and not re.search(r"\s", rel):
+                yield key, rel
+
+
+def _references(text, stack_root):
+    """The stack files a unit's text reads, whichever directive names them."""
+    return {rel for _, rel in _stack_refs(text, stack_root)}
+
+
+def _directive(text, key):
+    """The value of a unit's last Key= line, or None when it has none."""
+    values = re.findall(rf"^{key}[ \t]*=[ \t]*(.*?)\r?$", text, flags=re.M)
+    return (values[-1].strip() or None) if values else None
 
 
 def _unit_of_path(path):
@@ -324,6 +342,47 @@ def unit_kinds(units, *, quadlet_dir, unit_dir):
         else:
             kinds[unit] = "service"
     return kinds
+
+
+def unit_map(*, quadlet_dir=None, unit_dir=None, stack_root=None):
+    """Every unit the checkout defines, with the facts a plan may not guess.
+
+    classify names units and files, so this map is its only source of those
+    names (ticket home-manager-832c.5.7: pass ma-piu11 named calendar units
+    that do not exist). One entry for each unit the bundle and systemd/user
+    define, read with the same parser as units_reading:
+
+    - section: the Quadlet section that defines it (Container, Build, ...), or
+      null for a systemd user unit, which has none;
+    - image: its Image=, or a [Build] unit's ImageTag=, or null;
+    - auto_update: its AutoUpdate= setting, or null;
+    - files: the host files it reads, as paths from the stack root;
+    - environment_files: the EnvironmentFile= paths among them;
+    - health_cmd: whether it has a HealthCmd=;
+    - type: its Type=, or null;
+    - timer: whether a .timer runs it, so the deploy leaves it on its schedule.
+
+    Defaults are the worktree's bundle and systemd/user, as units_reading.
+    """
+    root = Path(stack_root or WORKTREE)
+    qdir = Path(quadlet_dir or root)
+    udir = Path(unit_dir or root / "systemd" / "user")
+    texts = _unit_texts(qdir, udir)
+    kinds = unit_kinds(list(texts), quadlet_dir=qdir, unit_dir=udir)
+    units = {}
+    for unit, text in texts.items():
+        refs = list(_stack_refs(text, root))
+        units[unit] = {
+            "section": _quadlet_kind(text),
+            "image": _directive(text, "Image") or _directive(text, "ImageTag"),
+            "auto_update": _directive(text, "AutoUpdate"),
+            "files": sorted({rel for key, rel in refs if key != "EnvironmentFile"}),
+            "environment_files": sorted({rel for key, rel in refs if key == "EnvironmentFile"}),
+            "health_cmd": _directive(text, "HealthCmd") is not None,
+            "type": _directive(text, "Type"),
+            "timer": kinds[unit] == "timer",
+        }
+    return units
 
 
 def restart_units(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None):

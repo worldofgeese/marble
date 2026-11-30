@@ -68,6 +68,14 @@ its files are in `/srv/marble/passes/<pass>/`. Read:
 - `survey/patterns.json`: every container's log patterns, with their Forgejo issues;
 - `freshness/freshness.json` and `freshness/release-notes.md`: newer digests and tags,
   builds behind their source, and the notes of every skipped release.
+- `units.json`: every unit this stack runs. Each entry gives the unit's Quadlet
+  section, its image, its `AutoUpdate` setting, the host files it reads (`files`), its
+  environment files (`environment_files`), whether it has a health check
+  (`health_cmd`), its `type`, and whether a timer runs it (`timer`). Use only unit
+  names and file paths that appear in this map: a name that is not in `units.json`
+  does not exist, so never put it in `files`, `units`, `plan` or `check`, and spell a
+  unit exactly as the map does, with its suffix (`.service` or `.timer`). An instance
+  template (`name@.service`) is not in the map: it has no unit to act on.
 
 Focus for this pass: {{focus}}
 
@@ -104,6 +112,8 @@ For each change, find the files in `/srv/marble/openclaw-config` that hold it (g
 loving-kypris and exits 0 only when the change works, such as
 `systemctl --user is-active foo.service` or
 `test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0`.
+Every unit you name must be in `units.json`, and every file you name must be in its
+`files` or `environment_files` list.
 The deploy step restarts the units that read the files the change edits (a unit's
 `Volume=` or `EnvironmentFile=` path, a file a `systemd/user` unit starts), and the
 units the change names only when it edits `openclaw.quadlets` or `systemd/user`. It
