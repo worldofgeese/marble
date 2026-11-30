@@ -1,0 +1,344 @@
+[
+    {
+        "Unit": "radicale.service",
+        "Container": "b018d8610c65 (radicale)",
+        "ContainerName": "radicale",
+        "ContainerID": "b018d8610c65b834f6a2fc5b1b54916edc4087aadd7d29a4eb8e3d6c43c83370",
+        "Image": "ghcr.io/kozea/radicale:3.9.2",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "openclaw-gateway.service",
+        "Container": "6d001ac22fff (openclaw-gateway)",
+        "ContainerName": "openclaw-gateway",
+        "ContainerID": "6d001ac22fff1658879782be444958f1d7c4226a6f19b121d5a8a83c2d81512b",
+        "Image": "localhost/openclaw-docker-openclaw-gateway:latest",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "home-assistant.service",
+        "Container": "ba2ef90b13ad (home-assistant)",
+        "ContainerName": "home-assistant",
+        "ContainerID": "ba2ef90b13ad90c866a759a5ba7ca214e720911a3a7c4b76747167a76ed8f92d",
+        "Image": "ghcr.io/home-assistant/home-assistant:stable",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "calino.service",
+        "Container": "8f78eb97a959 (calino)",
+        "ContainerName": "calino",
+        "ContainerID": "8f78eb97a9590bb17dfceee4ceeaf6e98f3cdf8e1df5d6637aeae379e1b2da02",
+        "Image": "ghcr.io/ivan-malinovski/calino:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "podman-in-podman.service",
+        "Container": "51143ecfc961 (podman-in-podman)",
+        "ContainerName": "podman-in-podman",
+        "ContainerID": "51143ecfc9614f15f900f4ddcb79372152211efda5d1879ff6d23f5a1a0bc929",
+        "Image": "quay.io/podman/stable",
+        "Policy": "registry",
+        "Updated": "pending"
+    },
+    {
+        "Unit": "nogon.service",
+        "Container": "d5ddcef41fb0 (nogon)",
+        "ContainerName": "nogon",
+        "ContainerID": "d5ddcef41fb071ca20a0958497a99201d2244db4384aaf8286780981bf766497",
+        "Image": "ghcr.io/asciimoo/nogon:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "copyparty.service",
+        "Container": "d2bc2b19c213 (copyparty)",
+        "ContainerName": "copyparty",
+        "ContainerID": "d2bc2b19c213f632db914fd62209d2f8da8d8064fc8becdc132d28d7ec01e431",
+        "Image": "docker.io/copyparty/ac:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "seekarr.service",
+        "Container": "5166ef8109e8 (seekarr)",
+        "ContainerName": "seekarr",
+        "ContainerID": "5166ef8109e87faf03a12877e308a0eec473b9c983e92e7be5f840c6cb5c4bca",
+        "Image": "docker.io/tumeden/seekarr:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "hermes.service",
+        "Container": "a3af65722e9a (hermes)",
+        "ContainerName": "hermes",
+        "ContainerID": "a3af65722e9a58452668c58644eba0de5aee7b53543055ccc920af21511fe489",
+        "Image": "docker.io/nousresearch/hermes-agent:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "goetia-dashboard.service",
+        "Container": "df9b4c36f6e5 (goetia-dashboard)",
+        "ContainerName": "goetia-dashboard",
+        "ContainerID": "df9b4c36f6e5632bbe1dc2437b3db2c7e154c46eeaac0f53337a4a8f35d2ed4e",
+        "Image": "goetia-dashboard",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "vaultwarden.service",
+        "Container": "2f842b5768e8 (vaultwarden)",
+        "ContainerName": "vaultwarden",
+        "ContainerID": "2f842b5768e8ed7dd61971976dc29f66918cbac52ce70df5a6d648b04c4e7464",
+        "Image": "docker.io/vaultwarden/server:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "clay-grants.service",
+        "Container": "848a9bae9f03 (clay-grants)",
+        "ContainerName": "clay-grants",
+        "ContainerID": "848a9bae9f03caaac5904222936361b4e48fc2bf840e745d368743e54314016b",
+        "Image": "ghcr.io/worldofgeese/clay-grants-europe:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "logseq-selfhost-sync.service",
+        "Container": "e529fde254be (logseq-selfhost-sync)",
+        "ContainerName": "logseq-selfhost-sync",
+        "ContainerID": "e529fde254bee92efe390ce739bb830f6753ede0233586643a2022fecc3d940b",
+        "Image": "ghcr.io/yshalsager/logseq-selfhost-sync:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "dashboard.service",
+        "Container": "1e000f8ce2ed (hermes-dashboard)",
+        "ContainerName": "hermes-dashboard",
+        "ContainerID": "1e000f8ce2ed2bf33291653ac62b0692729d6d0c6bb01d4defaed5e055d01b22",
+        "Image": "docker.io/nousresearch/hermes-agent:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "socat-proxy.service",
+        "Container": "ab681c1f7552 (openclaw-socat)",
+        "ContainerName": "openclaw-socat",
+        "ContainerID": "ab681c1f7552b5c1a188358507cf070a3c97be04b4ab133984798fe9945721d5",
+        "Image": "docker.io/alpine/socat:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "blot.service",
+        "Container": "98dc8c95d83d (blot)",
+        "ContainerName": "blot",
+        "ContainerID": "98dc8c95d83ddcb1ffa7d9de4dada75e2b435704ba1cc531d2624687409786ea",
+        "Image": "localhost/blot-unit:latest",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "docktail.service",
+        "Container": "5edcdc22c6c5 (docktail)",
+        "ContainerName": "docktail",
+        "ContainerID": "5edcdc22c6c59ed3ce13ad61a7158bfd3e7a3574d142eb003e67c564318c7b13",
+        "Image": "ghcr.io/marvinvr/docktail:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "meridian.service",
+        "Container": "9f6c3da120d5 (meridian)",
+        "ContainerName": "meridian",
+        "ContainerID": "9f6c3da120d5ebd8065a2bcbdb2c3b5b113ffbda4b1b8f3e67687f25c47cfaac",
+        "Image": "meridian",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "tdarr-node.service",
+        "Container": "681b94bf5440 (tdarr-node)",
+        "ContainerName": "tdarr-node",
+        "ContainerID": "681b94bf544059f090a8640ce7344f8496f22498b7a14df6e877992992ffe4bb",
+        "Image": "ghcr.io/haveagitgat/tdarr_node:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "miniflux.service",
+        "Container": "13f8503e32ed (miniflux)",
+        "ContainerName": "miniflux",
+        "ContainerID": "13f8503e32ed549bba26d736107fbe84fc342cec5d5a05ddd65e40847cad667f",
+        "Image": "docker.io/miniflux/miniflux:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "tailscale.service",
+        "Container": "d9ae9b0b1c1a (openclaw-tailscale)",
+        "ContainerName": "openclaw-tailscale",
+        "ContainerID": "d9ae9b0b1c1a2bf16dcf07dbc0b656c5e2b2c099916b9cba081616763cc053be",
+        "Image": "docker.io/tailscale/tailscale:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "ignis.service",
+        "Container": "9a5611a670b3 (ignis)",
+        "ContainerName": "ignis",
+        "ContainerID": "9a5611a670b3860e1cb96756bb56e983db5b11d4096c5ab7439ddde690ff44f9",
+        "Image": "docker.io/nobbe/ignis:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "logseq-selfhost-publish.service",
+        "Container": "53dd73e7da0f (logseq-selfhost-publish)",
+        "ContainerName": "logseq-selfhost-publish",
+        "ContainerID": "53dd73e7da0f48136629770067872b4c5e79165fb7e17e15b3c7d49355d6541e",
+        "Image": "ghcr.io/yshalsager/logseq-selfhost-publish:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "wiki-git-sync.service",
+        "Container": "205a0cf901be (wiki-git-sync)",
+        "ContainerName": "wiki-git-sync",
+        "ContainerID": "205a0cf901be7f9adcadb8952fcd16bef7332df4dfab699842a81a16a20f8331",
+        "Image": "docker.io/alpine/git:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "beszel.service",
+        "Container": "837f901cc46d (beszel)",
+        "ContainerName": "beszel",
+        "ContainerID": "837f901cc46d60a8174109f5d230a26bb542251e8a636525afc6b52ba31ec60d",
+        "Image": "docker.io/henrygd/beszel:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "prowlarr.service",
+        "Container": "bc7aff2b8425 (prowlarr)",
+        "ContainerName": "prowlarr",
+        "ContainerID": "bc7aff2b8425d3d9e337b52696b132f3b3fa23a838aa114fcc134516c22fa78a",
+        "Image": "lscr.io/linuxserver/prowlarr:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "tuwunel.service",
+        "Container": "c97bd067b78a (tuwunel)",
+        "ContainerName": "tuwunel",
+        "ContainerID": "c97bd067b78af7efd5bec0c6617128981ebed782ee8cac98f3c5fcdf37ced8aa",
+        "Image": "ghcr.io/matrix-construct/tuwunel:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "forgejo-runner.service",
+        "Container": "90fa2fad3ad9 (forgejo_runner)",
+        "ContainerName": "forgejo_runner",
+        "ContainerID": "90fa2fad3ad9ffa8a9bc2c2a74f41d87d92d04c9f837ec1939bd286cdad60328",
+        "Image": "data.forgejo.org/forgejo/runner:13.2.2",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "readeck.service",
+        "Container": "1bdcc732fcdc (readeck)",
+        "ContainerName": "readeck",
+        "ContainerID": "1bdcc732fcdc4fd26d063dd106af9ab7a67da6b1564ae5826a84c39044338b0c",
+        "Image": "codeberg.org/readeck/readeck:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "tracearr.service",
+        "Container": "82e2cd80938c (tracearr)",
+        "ContainerName": "tracearr",
+        "ContainerID": "82e2cd80938cc4c10510ed42ef610d00125a3cc7ae33bd057f0facc492bf039d",
+        "Image": "ghcr.io/connorgallopo/tracearr:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "tincan-relay.service",
+        "Container": "f4069f814631 (tincan-relay)",
+        "ContainerName": "tincan-relay",
+        "ContainerID": "f4069f8146312a6797a7064c4c0f7d3fe0a58095f9201fce2ed634698299d9c4",
+        "Image": "localhost/tincan-relay:latest",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "zerobyte.service",
+        "Container": "03a438bf0050 (zerobyte)",
+        "ContainerName": "zerobyte",
+        "ContainerID": "03a438bf005018813b2605d2bbb3843c6a30c1cd96b1d78892c1ebf4d06bb387",
+        "Image": "ghcr.io/nicotsx/zerobyte:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "spacebot.service",
+        "Container": "d748ec0b1283 (spacebot)",
+        "ContainerName": "spacebot",
+        "ContainerID": "d748ec0b128302b24f3ead3a819f8848f53336d6db358fe6c6734feec81dc158",
+        "Image": "ghcr.io/spacedriveapp/spacebot",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "suggestarr.service",
+        "Container": "b8639d72341f (suggestarr)",
+        "ContainerName": "suggestarr",
+        "ContainerID": "b8639d72341f358f0796c102407b4582ccd532be7f3c1574f94cedcd884fb704",
+        "Image": "docker.io/ciuse99/suggestarr:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "joshu.service",
+        "Container": "3c9797da3c64 (joshu)",
+        "ContainerName": "joshu",
+        "ContainerID": "3c9797da3c64a52af920551a27f99d09aa14dea8346b534eb997cd28b0201600",
+        "Image": "ghcr.io/db-aeon/joshu-oss:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "cloudflared.service",
+        "Container": "568186715e5b (cloudflared)",
+        "ContainerName": "cloudflared",
+        "ContainerID": "568186715e5b0b990b7d11841e6f8595da9439747b4f7bba486f25d5ccf17a80",
+        "Image": "docker.io/cloudflare/cloudflared:latest",
+        "Policy": "registry",
+        "Updated": "false"
+    },
+    {
+        "Unit": "cataphract.service",
+        "Container": "aa3d8e0b7456 (cataphract)",
+        "ContainerName": "cataphract",
+        "ContainerID": "aa3d8e0b74561e1334a0188165ed6b91d55261c2b67f86d2d8dd0c253712a6ba",
+        "Image": "localhost/cataphract:latest",
+        "Policy": "local",
+        "Updated": "false"
+    },
+    {
+        "Unit": "foundryvtt.service",
+        "Container": "d872eb95132a (foundry)",
+        "ContainerName": "foundry",
+        "ContainerID": "d872eb95132a70a4f6d89ddde8b14f602ebb8eaaa1f6183e625fc74727187ca7",
+        "Image": "docker.io/felddy/foundryvtt:latest",
+        "Policy": "registry",
+        "Updated": "pending"
+    }
+]

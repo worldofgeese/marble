@@ -5,7 +5,7 @@ changes nothing.
 
 - Registry images: `podman auto-update --dry-run` on the host lists the
   containers whose image has a newer digest. It gets 150 s; a registry that
-  rate-limits it (Docker Hub allows 100 manifest reads an hour) shows up as a
+  rate-limits it (Docker Hub allows 100 pulls every 6 hours) shows up as a
   failed lookup, and the rest of the report still runs.
 - Pinned tags: for a registry image whose tag holds a version (`v2.5.0`,
   `18-alpine`), the newer tags of the same shape (skopeo list-tags on the
@@ -24,8 +24,10 @@ changes nothing.
 
 Everything it found is in freshness/freshness.json in the pass directory. The
 candidate image of a floating update costs one registry manifest read; the
-answer is cached by digest in freshness/image-cache.json, so a retry of the
-step does not spend the registry's hourly allowance again.
+answer is cached by digest in freshness/image-cache.json for 45 minutes, so a
+retry of the step does not spend the registry's allowance again. A later pass
+reads its own cache only: an older answer would be reported as the candidate
+and could omit a release published since.
 """
 import io
 import json
@@ -77,7 +79,7 @@ i=0
 for ref in "$@"; do
   i=$((i+1))
   printf '%s' "$ref" > "$d/$i.ref"
-  (timeout 30 skopeo inspect --no-tags "docker://$ref" </dev/null > "$d/$i.json" 2> "$d/$i.err" || true) &
+  (timeout 10 skopeo inspect --no-tags "docker://$ref" </dev/null > "$d/$i.json" 2> "$d/$i.err" || true) &
 done
 wait
 tar -C "$d" -cf - .
@@ -85,9 +87,14 @@ tar -C "$d" -cf - .
 CHANNEL_TAGS = {"latest", "stable", "main", "master", "edge", "nightly", "beta", "dev"}
 VERSION_LABEL = "org.opencontainers.image.version"
 SOURCE_LABEL = "org.opencontainers.image.source"
-# Docker Hub allows 100 manifest reads an hour; a pass may spend about 25.
-MAX_FLOATING_LOOKUPS = 20
-CACHE_TTL_SECONDS = 6 * 3600
+# Docker Hub's anonymous allowance is 100 pulls per 6 hours per client IP, and
+# GATHER already spends one manifest read per Docker Hub unit on every pass.
+# Two passes inside one window share what is left, so the inspect budget is
+# derived from it (see floating_lookup_cap) rather than assumed.
+DOCKER_HUB_PULLS_PER_6H = 100
+REGISTRY_READ_MARGIN = 16  # podman auto-update's own reads and the list-tags probes
+FLOATING_LOOKUP_MAX = 20   # never more, however wide the allowance looks
+CACHE_TTL_SECONDS = 45 * 60
 
 errors = []
 
@@ -99,6 +106,15 @@ def untar(data):
             if m.isfile():
                 files[m.name.lstrip("./")] = tar.extractfile(m).read().decode(errors="replace")
     return files
+
+
+def safe_untar(data, what):
+    """The files of a tar answer; an unreadable one is an error, not a crash."""
+    try:
+        return untar(data)
+    except (tarfile.TarError, OSError) as e:
+        errors.append(f"{what}: the answer was not a readable archive: {e}")
+        return {}
 
 
 def shape(tag):
@@ -135,6 +151,22 @@ def split_ref(image):
     return name, tag
 
 
+def docker_hub(image):
+    """Whether the image's registry is Docker Hub, which counts its reads."""
+    name, _tag = split_ref(image)
+    return "/" not in name or name.startswith("docker.io/")
+
+
+def floating_lookup_cap(hub_units, hub_pinned_repos):
+    """The candidate manifests one pass may read. Two passes of this size must
+    fit Docker Hub's 6 h allowance together with their gathers; exhausting it
+    would make `podman auto-update` itself fail and report nothing."""
+    spent_by_two_gathers = 2 * (hub_units + hub_pinned_repos)
+    return max(0, min(FLOATING_LOOKUP_MAX,
+                      (DOCKER_HUB_PULLS_PER_6H - REGISTRY_READ_MARGIN
+                       - spent_by_two_gathers) // 2))
+
+
 def github_repo(image, labels):
     source = (labels or {}).get("org.opencontainers.image.source", "")
     m = re.match(r"https?://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$", source)
@@ -166,22 +198,38 @@ def repo_of(url):
 
 def load_sources():
     """marble/sources.toml from the factory's clone: release feeds and version
-    labels for images whose OCI labels do not name them."""
+    labels for images whose OCI labels do not name them. An entry that is not a
+    table is a typo, not a crash: it is reported and skipped."""
     path = CLONE / "marble" / "sources.toml"
     try:
         with open(path, "rb") as f:
-            return tomllib.load(f)
+            data = tomllib.load(f)
     except FileNotFoundError:
         return {}
     except (OSError, tomllib.TOMLDecodeError) as e:
         errors.append(f"marble/sources.toml: {e}")
         return {}
+    sources = {}
+    for key, entry in data.items():
+        if isinstance(entry, dict):
+            sources[key] = entry
+        else:
+            errors.append(f"marble/sources.toml: [{key}] is not a table; ignored")
+    return sources
+
+
+def entry_of(sources, repo):
+    """The source map entry for a repository, or {} for a missing or malformed one."""
+    entry = (sources or {}).get(repo)
+    return entry if isinstance(entry, dict) else {}
 
 
 def version_of(labels, image, entry=None):
-    """The image's version: a label, then the tag when it carries a version."""
+    """The image's version: org.opencontainers.image.version, then a label the
+    source map names, then the tag when it carries a version."""
     labels = labels or {}
-    for key in ((entry or {}).get("version_label"), VERSION_LABEL):
+    entry = entry if isinstance(entry, dict) else {}
+    for key in (VERSION_LABEL, entry.get("version_label")):
         if key and labels.get(key):
             return str(labels[key]).strip()
     _repo, tag = split_ref(image)
@@ -193,7 +241,8 @@ def version_of(labels, image, entry=None):
 def source_of(image, labels, entry=None):
     """The release feed of an image: its OCI source label, then the source map."""
     labels = labels or {}
-    return repo_of(labels.get(SOURCE_LABEL)) or repo_of((entry or {}).get("source"))
+    entry = entry if isinstance(entry, dict) else {}
+    return repo_of(labels.get(SOURCE_LABEL)) or repo_of(entry.get("source"))
 
 
 def anonymous_json(url):
@@ -250,7 +299,7 @@ def release_notes_between(source, running, candidate, entry=None):
     at least one release came back, none when the feed has no release in the
     range, changelog when the source map names a changelog instead, and unknown
     when no feed or no comparable version exists."""
-    entry = entry or {}
+    entry = entry if isinstance(entry, dict) else {}
     before = len(errors)
     entries = []
     comparable = bool(numbers(running)) and bool(numbers(candidate))
@@ -287,24 +336,19 @@ def parse_time(stamp):
 
 
 def load_cache():
-    """The digest cache: this pass's file first, then the newest other pass's."""
+    """This pass's digest cache. A sibling pass's cache is deliberately not
+    read: its answer can be hours old and would be reported as the current
+    candidate, hiding a release published since."""
     cache = {"refs": {}, "images": {}}
-    here = PASS_DIR / "freshness" / "image-cache.json"
-    paths = [here]
     try:
-        siblings = sorted(PASS_DIR.parent.glob("*/freshness/image-cache.json"),
-                          key=lambda p: p.stat().st_mtime, reverse=True)
-        paths += [p for p in siblings[:1] if p != here]
-    except OSError:
-        pass
-    for path in paths:
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        for key in ("refs", "images"):
-            for name, value in (data.get(key) or {}).items():
-                cache[key].setdefault(name, value)
+        data = json.loads((PASS_DIR / "freshness" / "image-cache.json").read_text())
+    except (OSError, ValueError):
+        return cache
+    if not isinstance(data, dict):
+        return cache
+    for key in ("refs", "images"):
+        for name, value in (data.get(key) or {}).items():
+            cache[key][name] = value
     return cache
 
 
@@ -325,20 +369,35 @@ def cached_image(cache, image, now):
     data = (cache.get("images") or {}).get(ref.get("digest") or "")
     if data is None:
         return None
-    return {"digest": ref.get("digest"), "labels": data.get("labels") or {}}
+    return {"digest": ref.get("digest"), "labels": data.get("labels") or {},
+            "checked": ref.get("checked")}
+
+
+def cached_at(cache, image):
+    """When an image was last looked up; the epoch when it never was, so that
+    the least recently covered images sort first."""
+    return parse_time(cached_stamp(cache, image)) or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def cached_stamp(cache, image):
+    """The ISO time of an image's last successful lookup, or None."""
+    ref = (cache.get("refs") or {}).get(image) or {}
+    return ref.get("checked") if parse_time(ref.get("checked")) else None
 
 
 def inspect_candidates(refs):
-    """Manifest and config labels of each candidate image, one read each."""
+    """Manifest and config labels of each candidate image, one read each. The
+    inspects run in parallel, each bounded at 10 s, and the call at most 90 s,
+    so a slow registry cannot push the step past STEP_TIMEOUT (270 s)."""
     if not refs:
         return {}
     proc = host(INSPECT.replace('"$@"', " ".join(f"'{r}'" for r in refs)),
-                timeout=60 + 30 * len(refs))
+                timeout=min(60 + 15 * len(refs), 90))
     if proc.returncode != 0:
         errors.append(f"the registry lookups exited {proc.returncode}: "
                       f"{proc.stderr.decode(errors='replace').strip()[-200:]}")
         return {}
-    files = untar(proc.stdout) if proc.stdout else {}
+    files = safe_untar(proc.stdout, "the registry lookups") if proc.stdout else {}
     out = {}
     for key, ref in ((k, v) for k, v in files.items() if k.endswith(".ref")):
         stem = key[:-4]
@@ -360,7 +419,7 @@ def running_digest(repo, local):
     return None
 
 
-def floating_updates(pending, containers, images, sources):
+def floating_updates(pending, containers, images, sources, pinned_repos=()):
     """One freshness entry per pending AutoUpdate=registry unit, with the
     running and candidate versions, the candidate digest and release notes."""
     def norm(ref):
@@ -383,6 +442,7 @@ def floating_updates(pending, containers, images, sources):
             continue
         wanted.setdefault(u["Image"], []).append(u.get("Unit") or u.get("ContainerName"))
     now = datetime.now(timezone.utc)
+    stamp = now.isoformat(timespec="seconds")
     cache = load_cache()
     fetched, needed = {}, []
     for image in wanted:
@@ -391,37 +451,46 @@ def floating_updates(pending, containers, images, sources):
             needed.append(image)
         else:
             fetched[image] = hit
-    over = needed[MAX_FLOATING_LOOKUPS:]
-    needed = needed[:MAX_FLOATING_LOOKUPS]
-    if over:
-        errors.append(f"registry lookups held back by the hourly allowance: {', '.join(over)}")
+    # Coverage rotates: the images looked up least recently go first, so a pass
+    # that cannot afford every lookup does not starve the same tail each time.
+    needed.sort(key=lambda image: cached_at(cache, image))
+    cap = floating_lookup_cap(sum(1 for image in wanted if docker_hub(image)),
+                              sum(1 for repo in pinned_repos if docker_hub(repo)))
+    held_back = needed[cap:]
+    needed = needed[:cap]
+    if held_back:
+        errors.append("registry lookups held back by the Docker Hub allowance: "
+                      + ", ".join(held_back))
     for image, data in inspect_candidates(needed).items():
         digest = data.get("Digest") or ""
         labels = data.get("Labels") or {}
-        fetched[image] = {"digest": digest, "labels": labels}
+        fetched[image] = {"digest": digest, "labels": labels, "checked": stamp}
         if digest:
             cache.setdefault("images", {})[digest] = {"labels": labels}
-            cache.setdefault("refs", {})[image] = {"digest": digest,
-                                                   "checked": now.isoformat(timespec="seconds")}
+            cache.setdefault("refs", {})[image] = {"digest": digest, "checked": stamp}
     save_cache(cache)
 
     floating = []
     notes_releases = []
     for image, units in wanted.items():
         repo, _tag = split_ref(image)
-        entry = sources.get(repo) or {}
+        entry = entry_of(sources, repo)
         info = fetched.get(image) or {}
         candidate_labels = info.get("labels") or {}
+        # A lookup this pass is stamped now; a held-back or failed one keeps the
+        # age of its last answer (or says it has none), so the reader sees it.
+        checked = stamp if image in needed else (cached_stamp(cache, image) or "unknown")
         for unit in units:
             local = local_of(unit, image)
             running_labels = (local.get("Config") or {}).get("Labels") or {}
             running = version_of(running_labels, image, entry) or "unknown"
-            if image in over:
+            if image in held_back:
                 source = source_of(image, candidate_labels or running_labels, entry)
                 floating.append({"unit": unit, "image": image, "running": running,
                                  "candidate": "unknown", "digest": "unknown",
                                  "running_digest": running_digest(repo, local) or "unknown",
-                                 "source": source or "unknown", "notes": "rate-limit",
+                                 "source": source or "unknown", "notes": "held-back",
+                                 "checked": checked,
                                  "notes_path": "freshness/release-notes.md", "notes_urls": []})
                 continue
             candidate = version_of(candidate_labels, image, entry) or "unknown"
@@ -431,6 +500,7 @@ def floating_updates(pending, containers, images, sources):
                              "candidate": candidate, "digest": info.get("digest") or "unknown",
                              "running_digest": running_digest(repo, local) or "unknown",
                              "source": source or "unknown", "notes": state,
+                             "checked": checked,
                              "notes_path": "freshness/release-notes.md",
                              "notes_urls": [r["url"] for r in releases if r.get("url")]})
             notes_releases.extend(releases)
@@ -570,7 +640,10 @@ def main():
     if proc.returncode != 0:
         done("fail", f"Freshness failed: the host query exited {proc.returncode}: "
                      f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
-    files = untar(proc.stdout)
+    files = safe_untar(proc.stdout, "the host query")
+    if "containers.json" not in files or "images.json" not in files:
+        done("fail", "Freshness failed: the host query gave no readable container list: "
+                     + (errors[-1] if errors else "no answer"))
     containers = json.loads(files["containers.json"])
     images = {i["Id"]: i for i in json.loads(files["images.json"] or "[]")}
     try:
@@ -605,7 +678,7 @@ def main():
     tags = {}
     if repos:
         listed = host(LIST_TAGS.replace('"$@"', " ".join(f"'{r}'" for r in repos)), timeout=200)
-        lf = untar(listed.stdout) if listed.stdout else {}
+        lf = safe_untar(listed.stdout, "the tag lists") if listed.stdout else {}
         for key, repo in ((k, v) for k, v in lf.items() if k.endswith(".repo")):
             stem = key[:-5]
             try:
@@ -650,7 +723,7 @@ def main():
     for t in tools:
         releases += t["skipped"]
 
-    floating, floating_notes = floating_updates(pending, containers, images, load_sources())
+    floating, floating_notes = floating_updates(pending, containers, images, load_sources(), repos)
     releases += floating_notes
     seen, unique = set(), []
     for r in releases:
@@ -683,11 +756,21 @@ def main():
     lines.append(f"Pinned tags: {len(behind)} of {len(pinned)} have newer tags"
                  + (": " + "; ".join(f"{p['image']} → {p['latest']} ({len(p['newer'])} newer)"
                                      for p in behind) if behind else "") + ".")
-    lines.append("Floating updates: " + (
-        f"{len(floating)} pending: " + "; ".join(
+    if not floating:
+        floating_line = "none pending." if autoupdate else "not checked. See the failed lookups."
+    else:
+        label_less = [f for f in floating
+                      if "unknown" in (f["running"], f["candidate"]) and f["notes"] != "held-back"]
+        held = [f for f in floating if f["notes"] == "held-back"]
+        floating_line = (f"{len(floating)} pending: " + "; ".join(
             f"{f['unit']} {f['image']} {f['running']} -> {f['candidate']} "
             f"(digest {(f['digest'] or 'unknown')[:19]}, notes {f['notes']})" for f in floating) + "."
-        if floating else ("none pending." if autoupdate else "not checked. See the failed lookups.")))
+            + (f" {len(label_less)} of {len(floating)} have no version label or source-map"
+               " entry, so their versions and notes are unknown: unknown does not mean up to"
+               " date." if label_less else "")
+            + (f" {len(held)} more have no notes: the registry allowance held their lookup"
+               " back." if held else ""))
+    lines.append("Floating updates: " + floating_line)
     lines.append("Local builds: " + "; ".join(
         f"{b['image']} {b['commits_behind'] if b['commits_behind'] is not None else '?'} commits "
         f"since its build" for b in local) + "."
@@ -701,7 +784,8 @@ def main():
     metadata = {"marble.pending_digests": len(pending), "marble.newer_tags": len(behind),
                 "marble.skipped_releases": len(releases),
                 "marble.floating_updates": len(floating),
-                "marble.floating_notes_unknown": sum(1 for f in floating if f["notes"] == "unknown"),
+                "marble.floating_notes_unknown": sum(
+                    1 for f in floating if f["notes"] not in ("ok", "changelog", "none")),
                 "marble.freshness_errors": len(errors) + len(failed_checks)}
     done("pass", "\n".join(lines), metadata)
 

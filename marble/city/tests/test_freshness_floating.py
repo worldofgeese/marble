@@ -89,6 +89,8 @@ class FloatingFreshness(unittest.TestCase):
         self.images = {}
         self.lookups = {}
         self.scripts = []
+        self.timeouts = []
+        self.inspect_answer = None
         github = mock.patch.object(freshness, "github", self.github)
         github.start()
         self.addCleanup(github.stop)
@@ -112,6 +114,9 @@ class FloatingFreshness(unittest.TestCase):
             return completed(tarbytes({}))
         if "skopeo inspect" in script:
             self.scripts.append(script)
+            self.timeouts.append(timeout)
+            if self.inspect_answer is not None:
+                return completed(self.inspect_answer)
             files = {}
             refs = [r for r in freshness.re.findall(r"'([^']+)'", script)
                     if r in self.lookups]
@@ -126,7 +131,8 @@ class FloatingFreshness(unittest.TestCase):
         raise AssertionError(f"unexpected host script: {script[:80]}")
 
     def record(self, outcome, summary, metadata=None):
-        self.report = json.loads((self.pass_dir / "freshness" / "freshness.json").read_text())
+        path = self.pass_dir / "freshness" / "freshness.json"
+        self.report = json.loads(path.read_text()) if path.exists() else None
         self.outcome, self.summary, self.metadata = outcome, summary, metadata
         raise DoneCalled(outcome, summary, metadata)
 
@@ -210,7 +216,9 @@ class FloatingFreshness(unittest.TestCase):
         f = report["floating"][0]
         self.assertEqual((f["running"], f["candidate"], f["digest"]),
                          ("unknown", "unknown", "sha256:dddd"))
-        self.assertEqual((f["source"], f["notes"], f["notes_urls"]), ("unknown", "unknown", []))
+        self.assertEqual(f["source"], "unknown")
+        self.assertEqual((f["notes"], f["notes_urls"]), ("unknown", []))
+        self.assertRegex(f["checked"], r"^\d{4}-\d{2}-\d{2}T")
         self.assertEqual(self.metadata["marble.floating_notes_unknown"], 1)
         self.assertEqual(report["errors"], [])
         notes = (self.pass_dir / "freshness" / "release-notes.md").read_text()
@@ -234,6 +242,9 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(len(self.scripts), 1)
         self.assertEqual(second["floating"], first["floating"])
         self.assertEqual(second["floating"][0]["digest"], "sha256:cafe")
+        cache = json.loads((self.pass_dir / "freshness" / "image-cache.json").read_text())
+        self.assertEqual(second["floating"][0]["checked"],
+                         cache["refs"]["quay.io/podman/stable"]["checked"])
 
     def test_version_falls_back_to_a_versioned_tag(self):
         """RFC: no label, no map; a tag carrying a version is the version."""
@@ -262,6 +273,245 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(f["notes_urls"], ["https://example.test/CHANGELOG.md"])
         self.assertIn("2.0.0 fixed the thing",
                       (self.pass_dir / "freshness" / "release-notes.md").read_text())
+
+    def test_held_back_lookup_is_labelled_and_counted(self):
+        """RFC: the allowance labels what it skips, and the metric counts it."""
+        self.images["sha256:aaa"] = local(
+            "sha256:aaa", "docker.io/example/one",
+            {"org.opencontainers.image.version": "1.0.0"}, "sha256:1111")
+        self.images["sha256:bbb"] = local(
+            "sha256:bbb", "docker.io/example/two",
+            {"org.opencontainers.image.version": "2.0.0"}, "sha256:2222")
+        self.containers = [container("one", "docker.io/example/one:latest", "sha256:aaa"),
+                           container("two", "docker.io/example/two:latest", "sha256:bbb")]
+        self.autoupdate = [pending("one.service", "one", "docker.io/example/one:latest"),
+                           pending("two.service", "two", "docker.io/example/two:latest")]
+        self.lookups["docker.io/example/one:latest"] = {
+            "Digest": "sha256:cccc",
+            "Labels": {"org.opencontainers.image.version": "1.1.0"}}
+        with mock.patch.object(freshness, "FLOATING_LOOKUP_MAX", 1):
+            report = self.run_step()
+
+        self.assertEqual(len(self.scripts), 1)
+        held = [f for f in report["floating"] if f["notes"] == "held-back"]
+        self.assertEqual([f["unit"] for f in held], ["two.service"])
+        self.assertEqual((held[0]["candidate"], held[0]["digest"], held[0]["checked"]),
+                         ("unknown", "unknown", "unknown"))
+        self.assertEqual(held[0]["running"], "2.0.0")
+        self.assertTrue(any("held back" in e for e in report["errors"]))
+        self.assertEqual(self.metadata["marble.floating_notes_unknown"], 2)  # held + unknown
+        self.assertIn("1 more have no notes", self.summary)
+
+    def test_release_feed_error_is_unknown(self):
+        """RFC: an API error degrades the entry to unknown, never to a crash."""
+        self.images["sha256:aaa"] = local(
+            "sha256:aaa", "docker.io/felddy/foundryvtt",
+            {"org.opencontainers.image.version": "14.370.1",
+             "org.opencontainers.image.source": "https://github.com/felddy/foundryvtt-docker"},
+            "sha256:1111")
+        self.containers = [container("foundry", "docker.io/felddy/foundryvtt:latest", "sha256:aaa")]
+        self.autoupdate = [pending("foundryvtt.service", "foundry", "docker.io/felddy/foundryvtt:latest")]
+        self.lookups["docker.io/felddy/foundryvtt:latest"] = {
+            "Digest": "sha256:beef",
+            "Labels": {"org.opencontainers.image.version": "14.371.0",
+                       "org.opencontainers.image.source": "https://github.com/felddy/foundryvtt-docker"}}
+        with mock.patch.object(freshness, "github",
+                               mock.Mock(side_effect=freshness.URLError("boom"))):
+            report = self.run_step()
+
+        f = report["floating"][0]
+        self.assertEqual((f["running"], f["candidate"]), ("14.370.1", "14.371.0"))
+        self.assertEqual(f["notes"], "unknown")
+        self.assertTrue(any("releases of felddy/foundryvtt-docker" in e
+                            for e in report["errors"]))
+        self.assertEqual(self.metadata["marble.floating_notes_unknown"], 1)
+
+    def test_feed_without_a_release_in_range_is_none(self):
+        """RFC: a feed that answers with nothing in range is none, not unknown."""
+        self.images["sha256:aaa"] = local(
+            "sha256:aaa", "docker.io/felddy/foundryvtt",
+            {"org.opencontainers.image.version": "14.371.0",
+             "org.opencontainers.image.source": "https://github.com/felddy/foundryvtt-docker"},
+            "sha256:1111")
+        self.containers = [container("foundry", "docker.io/felddy/foundryvtt:latest", "sha256:aaa")]
+        self.autoupdate = [pending("foundryvtt.service", "foundry", "docker.io/felddy/foundryvtt:latest")]
+        self.lookups["docker.io/felddy/foundryvtt:latest"] = {
+            "Digest": "sha256:beef",
+            "Labels": {"org.opencontainers.image.version": "14.371.0",
+                       "org.opencontainers.image.source": "https://github.com/felddy/foundryvtt-docker"}}
+        report = self.run_step()
+
+        self.assertEqual(report["floating"][0]["notes"], "none")
+        self.assertEqual(self.metadata["marble.floating_notes_unknown"], 0)
+
+    def test_forgejo_releases_url_is_exact(self):
+        """The Forgejo feed URL is hand-built: assert it, not the script text."""
+        urls = []
+
+        def answer(url):
+            urls.append(url)
+            return [{"tag_name": "v2.0.0", "name": "2.0.0", "draft": False,
+                     "prerelease": False, "published_at": "2026-01-02T00:00:00Z",
+                     "html_url": "https://forgejo.example/owner/repo/releases/2.0.0",
+                     "body": "notes"}]
+
+        with mock.patch.object(freshness, "anonymous_json", answer):
+            out = freshness.forgejo_releases("https://forgejo.example/owner/repo", "1.0.0")
+
+        self.assertEqual(urls, ["https://forgejo.example/api/v1/repos/owner/repo/releases?limit=50"])
+        self.assertEqual([r["tag"] for r in out], ["v2.0.0"])
+
+    def test_codeberg_releases_url_is_exact(self):
+        """The Codeberg feed URL is hand-built: assert it, not the script text."""
+        urls = []
+
+        def answer(url):
+            urls.append(url)
+            return [{"tag_name": "v2.0.0", "name": "2.0.0", "draft": False,
+                     "prerelease": False, "published_at": None,
+                     "html_url": "https://codeberg.org/owner/repo/releases/2.0.0",
+                     "body": "notes"}]
+
+        with mock.patch.object(freshness, "anonymous_json", answer):
+            out = freshness.codeberg_releases("owner/repo", "1.0.0")
+
+        self.assertEqual(urls, ["https://codeberg.org/api/v1/repos/owner/repo/releases?limit=50"])
+        self.assertEqual(out[0]["repo"], "codeberg.org/owner/repo")
+
+    def test_bad_sources_entry_warns_instead_of_crashing(self):
+        """A string where sources.toml wants a table is a warning, not a crash."""
+        self.images["sha256:ddd"] = local(
+            "sha256:ddd", "docker.io/example/x",
+            {"org.opencontainers.image.version": "1.0.0"}, "sha256:4444")
+        self.containers = [container("x", "docker.io/example/x:latest", "sha256:ddd")]
+        self.autoupdate = [pending("x.service", "x", "docker.io/example/x:latest")]
+        self.lookups["docker.io/example/x:latest"] = {"Digest": "sha256:5555", "Labels": {}}
+        report = self.run_step('"docker.io/example/x" = "github.com/example/x"\n')
+
+        self.assertEqual(report["floating"][0]["source"], "unknown")
+        self.assertTrue(any("[docker.io/example/x] is not a table" in e
+                            for e in report["errors"]))
+        # the helpers also tolerate a string entry handed to them directly
+        self.assertEqual(freshness.version_of(
+            {"org.opencontainers.image.version": "2.0"}, "x:latest", "oops"), "2.0")
+        self.assertIsNone(freshness.source_of("x:latest", {}, "oops"))
+
+    def test_unreadable_inspect_answer_is_an_unknown_entry(self):
+        """A tar that is not a tar is an error entry, not the end of the step."""
+        self.images["sha256:eee"] = local(
+            "sha256:eee", "docker.io/example/tool",
+            {"org.opencontainers.image.version": "1.0.0"}, "sha256:4444")
+        self.containers = [container("tool", "docker.io/example/tool:latest", "sha256:eee")]
+        self.autoupdate = [pending("tool.service", "tool", "docker.io/example/tool:latest")]
+        self.inspect_answer = b"this is not a tar archive"
+        report = self.run_step()
+
+        f = report["floating"][0]
+        self.assertEqual((f["running"], f["candidate"]), ("1.0.0", "unknown"))
+        self.assertTrue(any("not a readable archive" in e for e in report["errors"]))
+        self.assertEqual(report["pending_digests"], self.autoupdate)
+
+    def test_unreadable_gather_answer_fails_cleanly(self):
+        """An unreadable host answer is a clean fail, not an uncaught exception."""
+        with mock.patch.object(freshness, "host",
+                               lambda script, timeout=180: completed(b"not a tar")), \
+                mock.patch.object(freshness, "done", self.record):
+            try:
+                freshness.main()
+            except DoneCalled:
+                pass
+
+        self.assertEqual(self.outcome, "fail")
+        self.assertIn("no readable container list", self.summary)
+        self.assertIn("not a readable archive", self.summary)
+
+    def test_two_units_on_one_image_share_one_lookup(self):
+        """One image, two units: one manifest read, two entries."""
+        label = {"org.opencontainers.image.version": "14.370.1",
+                 "org.opencontainers.image.source": "https://github.com/felddy/foundryvtt-docker"}
+        self.images["sha256:aaa"] = local("sha256:aaa", "docker.io/felddy/foundryvtt", label, "sha256:1111")
+        self.images["sha256:bbb"] = local("sha256:bbb", "docker.io/felddy/foundryvtt", label, "sha256:2222")
+        self.containers = [
+            container("foundry", "docker.io/felddy/foundryvtt:latest", "sha256:aaa"),
+            container("foundry-worker", "docker.io/felddy/foundryvtt:latest", "sha256:bbb")]
+        self.autoupdate = [
+            pending("foundryvtt.service", "foundry", "docker.io/felddy/foundryvtt:latest"),
+            pending("foundryvtt-worker.service", "foundry-worker",
+                    "docker.io/felddy/foundryvtt:latest")]
+        self.lookups["docker.io/felddy/foundryvtt:latest"] = {
+            "Digest": "sha256:beef", "Labels": dict(label, **{
+                "org.opencontainers.image.version": "14.371.0"})}
+        report = self.run_step()
+
+        self.assertEqual(len(self.scripts), 1)
+        self.assertEqual([f["unit"] for f in report["floating"]],
+                         ["foundryvtt-worker.service", "foundryvtt.service"])
+        self.assertEqual({f["candidate"] for f in report["floating"]}, {"14.371.0"})
+        self.assertEqual(len(report["pending_digests"]), 2)
+
+    def test_expired_cache_entry_is_refreshed(self):
+        """A cache entry past the TTL is a lookup again, not the candidate."""
+        self.images["sha256:eee"] = local(
+            "sha256:eee", "docker.io/example/tool",
+            {"org.opencontainers.image.version": "1.0.0"}, "sha256:4444")
+        self.containers = [container("tool", "docker.io/example/tool:latest", "sha256:eee")]
+        self.autoupdate = [pending("tool.service", "tool", "docker.io/example/tool:latest")]
+        self.lookups["docker.io/example/tool:latest"] = {"Digest": "sha256:5555", "Labels": {}}
+        self.run_step()
+        self.assertEqual(len(self.scripts), 1)
+
+        cache_path = self.pass_dir / "freshness" / "image-cache.json"
+        cache = json.loads(cache_path.read_text())
+        self.assertNotEqual(cache["refs"]["docker.io/example/tool:latest"]["checked"],
+                            "2019-12-31T00:00:00Z")
+        cache["refs"]["docker.io/example/tool:latest"]["checked"] = "2019-12-31T00:00:00Z"
+        cache_path.write_text(json.dumps(cache))
+
+        report = self.run_step()
+        self.assertEqual(len(self.scripts), 2)
+        self.assertNotEqual(report["floating"][0]["checked"], "2019-12-31T00:00:00Z")
+
+    def test_inspect_argv_and_timeout_are_exact(self):
+        """The skopeo read is asserted as an argv, and the call is bounded."""
+        self.images["sha256:eee"] = local("sha256:eee", "docker.io/example/tool", {}, "sha256:4444")
+        self.containers = [container("tool", "docker.io/example/tool:1.2.3", "sha256:eee")]
+        self.autoupdate = [pending("tool.service", "tool", "docker.io/example/tool:1.2.3")]
+        self.lookups["docker.io/example/tool:1.2.3"] = {"Digest": "sha256:5555", "Labels": {}}
+        self.run_step()
+
+        script = self.scripts[0]
+        self.assertIn("for ref in 'docker.io/example/tool:1.2.3'; do", script)
+        self.assertIn('  (timeout 10 skopeo inspect --no-tags "docker://$ref" </dev/null', script)
+        self.assertEqual(self.timeouts, [75])
+
+        seen = []
+
+        def answer(script, timeout=180):
+            seen.append(timeout)
+            return completed(tarbytes({}))
+
+        with mock.patch.object(freshness, "host", answer):
+            freshness.inspect_candidates([f"docker.io/example/tool{i}:latest" for i in range(20)])
+        self.assertEqual(seen, [90])
+
+    def test_real_podman_dry_run_fixture_parses(self):
+        """The recorded `podman auto-update --dry-run` keeps its field names."""
+        data = json.loads((FIXTURES / "podman_auto_update.json").read_text())
+        self.assertTrue(data)
+        self.assertLessEqual({u["Updated"] for u in data}, {"pending", "false", "failed"})
+        units = [u for u in data if u.get("Updated") == "pending"]
+        self.assertTrue(units, "the recording holds no pending update")
+        for u in units:
+            self.assertEqual(u["Policy"], "registry")
+            self.assertTrue(u["Unit"] and u["ContainerName"] and u["Image"])
+
+        self.autoupdate = units
+        for u in units:
+            self.lookups[u["Image"]] = {"Digest": "sha256:feed", "Labels": {}}
+        report = self.run_step()
+        self.assertEqual(sorted(f["unit"] for f in report["floating"]),
+                         sorted(u["Unit"] for u in units))
+        self.assertEqual(len(report["pending_digests"]), len(units))
 
 
 if __name__ == "__main__":
