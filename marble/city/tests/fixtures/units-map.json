@@ -10,7 +10,7 @@
     "timer",
     "type"
   ],
-  "unit_count": 71,
+  "unit_count": 73,
   "units": {
     "radicale.service": {
       "auto_update": "registry",
