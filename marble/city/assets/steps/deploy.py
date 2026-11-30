@@ -15,9 +15,10 @@ the change is the clone's commits that origin/main lacks. This step:
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
    ~/openclaw-config, runs the drift check, installs the bundle, removes the
    installed units that the bundle no longer holds (`quadlet-drift.py --prune`),
-   copies host units when systemd/user changed, restarts the change's units
-   that still exist when openclaw.quadlets or systemd/user changed, and applies
-   the city config when marble/city changed;
+   copies host units when systemd/user changed, restarts every unit that reads
+   a changed file and, when openclaw.quadlets or systemd/user changed, the
+   change's named units too (`units_reading`), and applies the city config when
+   marble/city changed;
 3. runs the change's check on the host, and the change's units must be active,
    or, for a oneshot unit such as a quadlet .build unit, have succeeded;
 4. undoes a change whose check fails: reverts its commits, pushes and deploys
@@ -133,28 +134,226 @@ def host_units(paths):
     return sorted(p for p in paths if p.startswith("systemd/user/"))
 
 
-def restart_units(paths, units):
-    """The units to restart after a deploy.
+# The Quadlet bundle names each unit after its # FileName= line and its
+# [Section], exactly as podman quadlet install does (see quadlet-drift.py).
+BUNDLE = "openclaw.quadlets"
+QUADLET_SUFFIXES = {"quadlets", "container", "volume", "network", "timer", "build", "image", "pod", "kube"}
+QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network": "-network.service",
+                 "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
+                 "kube": "-kube.service", "timer": ".timer"}
+# A unit's text names the stack's files through these directives; a Volume= or
+# Mount= host source is a file or a directory the container reads in place.
+UNIT_REF = re.compile(r"^(Volume|Mount|EnvironmentFile|SeccompProfile|ExecStartPre|ExecStartPost|"
+                      r"ExecStart|WorkingDirectory|ReadOnlyPaths|ReadWritePaths)[ \t]*=[ \t]*(.*)$", re.M)
 
-    Today's rule: the change's units, but only when the change touched the
-    Quadlet bundle or a systemd user unit. A bind-mounted config file, a script
-    or a doc is pulled into the live checkout, yet the service that reads it is
-    left running, so the check tests the old process (ticket
-    home-manager-832c.5.2 changes this).
+
+def _quadlet_units(quadlet_dir):
+    """(unit name, text) for every unit the Quadlet bundle in quadlet_dir defines."""
+    root = Path(quadlet_dir)
+    if not root.is_dir():
+        return
+    for path in sorted(root.iterdir()):
+        if not path.is_file() or path.suffix.lstrip(".") not in QUADLET_SUFFIXES:
+            continue
+        text = path.read_text(errors="replace")
+        if path.name != BUNDLE:
+            unit = QUADLET_UNITS.get(path.suffix.lstrip("."))
+            if unit:
+                yield path.name.removesuffix(path.suffix) + unit, text
+            continue
+        for part in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
+            name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
+            section = next((QUADLET_UNITS[k.lower()] for k in re.findall(r"^\[(\w+)\]", part, flags=re.M)
+                            if k.lower() in QUADLET_UNITS), None)
+            if name and section:
+                yield name.group(1) + section, part
+
+
+def _systemd_units(unit_dir):
+    """(unit name, text) for every systemd user unit, each drop-in appended to
+    the unit it belongs to. An instance template (name@.service) has no unit to
+    act on without an instance, so it is left out."""
+    texts = {}
+    root = Path(unit_dir)
+    if not root.is_dir():
+        return
+    for path in sorted(root.iterdir()):
+        if path.is_file():
+            names = [path.name]
+        elif path.is_dir() and path.name.endswith(".d"):
+            names = [path.name.removesuffix(".d")]
+        else:
+            continue
+        if any("@" in name for name in names):
+            continue
+        for name in names:
+            parts = [path] if path.is_file() else sorted(p for p in path.iterdir() if p.is_file())
+            texts.setdefault(name, []).extend(p.read_text(errors="replace") for p in parts)
+    for name in sorted(texts):
+        yield name, "\n".join(texts[name])
+
+
+def _unit_texts(quadlet_dir, unit_dir):
+    """unit name -> the text of its Quadlet section and its systemd unit file."""
+    texts = {}
+    for unit, text in list(_quadlet_units(quadlet_dir)) + list(_systemd_units(unit_dir)):
+        texts.setdefault(unit, []).append(text)
+    return {unit: "\n".join(parts) for unit, parts in sorted(texts.items())}
+
+
+def _in_stack(value, stack_root):
+    """The path inside the stack that a unit's file name points at, or None.
+
+    Units name host files absolutely (/var/home/..., /home/..., %h/...), while a
+    change's paths are relative to the repository that the live checkout holds
+    under the same directory name (openclaw-config). The remainder after that
+    directory name is the changed path, so calendar/radicale-config maps to the
+    unit whose Volume= names ~/openclaw-config/calendar/radicale-config.
     """
-    if units and ("openclaw.quadlets" in paths or host_units(paths)):
-        return list(units)
-    return []
+    value = value.strip().strip("\"'")
+    value = value.replace("%h", "~").replace("${HOME}", "~")
+    if not (value.startswith("/") or value.startswith("~/")):
+        return None
+    parts = [p for p in value.split("/") if p not in ("", ".", "~")]
+    name = Path(stack_root).name
+    for i, part in enumerate(parts):
+        if part == name:
+            return "/".join(parts[i + 1:]) or None
+    return None
 
 
-def host_script(paths, units):
+def _references(text, stack_root):
+    """The stack files a unit's text reads: a Volume= or Mount= host source, an
+    EnvironmentFile= or SeccompProfile=, and an absolute path in ExecStart*."""
+    found = set()
+    for key, value in UNIT_REF.findall(text):
+        if key == "Volume":
+            candidates = [value.split(":", 1)[0]]
+        elif key == "Mount":
+            fields = dict((f.split("=", 1) + [""])[:2] for f in value.split(",") if "=" in f)
+            candidates = [fields.get("source") or fields.get("src") or ""]
+        else:
+            candidates = [value] + re.findall(r"[^\s'\"]+", value)
+        for candidate in candidates:
+            rel = _in_stack(candidate.lstrip("-"), stack_root)
+            if rel:
+                found.add(rel)
+    return found
+
+
+def _unit_of_path(path):
+    """The systemd user unit a changed path defines, or None. A drop-in
+    (foo.service.d/x.conf) belongs to its unit; an instance template has none."""
+    name = path.removeprefix("systemd/user/").split("/")[0].removesuffix(".d")
+    if "@" in name or not name.endswith((".service", ".timer", ".socket")):
+        return None
+    return name
+
+
+def _reading_map(paths, *, quadlet_dir, unit_dir, stack_root):
+    """Why each unit is on the list: unit -> the changed files it reads.
+
+    Every unit is read from the checkout at the pushed commit, never from a hand
+    list. A changed unit or Quadlet definition file counts as read by the unit it
+    defines; the bundle itself is not, because a section of the bundle cannot be
+    told from its paths alone (its change's named units are restarted instead).
+
+    Requires= and After= do not cascade: a unit that depends on an affected unit
+    is not itself restarted. The bundle and the host units already keep the
+    restartable pairs explicit (calino.service Wants=/After=radicale.service, and
+    a change names the units it needs); cascading would restart most of the stack
+    from one shared.env change for no evidence that order needs it.
+    """
+    stack_root = Path(stack_root)
+    reasons = {}
+    for unit, text in _unit_texts(quadlet_dir, unit_dir).items():
+        refs = _references(text, stack_root)
+        hits = [p for p in paths if any(p == r or p.startswith(r + "/") for r in refs)]
+        if hits:
+            reasons.setdefault(unit, []).extend(hits)
+    for path in paths:
+        if path.startswith("systemd/user/"):
+            unit = _unit_of_path(path)
+        elif path != BUNDLE and Path(path).suffix.lstrip(".") in QUADLET_SUFFIXES:
+            suffix = QUADLET_UNITS.get(Path(path).suffix.lstrip("."))
+            unit = Path(path).name.removesuffix(Path(path).suffix) + suffix if suffix else None
+        else:
+            unit = None
+        if unit:
+            reasons.setdefault(unit, []).append(path)
+    return {unit: sorted(set(hits)) for unit, hits in sorted(reasons.items())}
+
+
+def units_reading(paths, *, quadlet_dir=None, unit_dir=None, stack_root=None):
+    """The units that read a changed file, sorted and deterministic.
+
+    A bind-mounted config file, an environment file, a seccomp profile, a script
+    a unit starts, or a changed unit file itself all put that unit here: the
+    deploy restarts it, so the check sees the new file and not the old process
+    (a Radicale config-only change once reported "applied" and crash-looped
+    later, ticket home-manager-832c.5.2). Reads the checkout only: file reads,
+    no systemctl. Defaults are the worktree's bundle and systemd/user, and the
+    worktree itself as the stack root.
+    """
+    root = Path(stack_root or WORKTREE)
+    return sorted(_reading_map(list(paths), quadlet_dir=Path(quadlet_dir or root),
+                               unit_dir=Path(unit_dir or root / "systemd" / "user"),
+                               stack_root=root))
+
+
+def unit_kinds(units, *, quadlet_dir, unit_dir):
+    """How each unit may be acted on, read from the unit text and files.
+
+    "timer": a .timer, or a unit with a matching .timer. It is never restarted
+    or started: the reload keeps its schedule, and starting it would run backup
+    or rebuild work on the spot. "oneshot": Type=oneshot, or a quadlet .build
+    unit (-build.service). It is started once, never restarted, because a
+    restart of a finished oneshot re-runs the work. "service": restarted.
+    """
+    texts = _unit_texts(quadlet_dir, unit_dir)
+    timers = {unit for unit in texts if unit.endswith(".timer")}
+    kinds = {}
+    for unit in units:
+        base = unit.removesuffix(".timer").removesuffix(".service")
+        if unit.endswith(".timer") or f"{base}.timer" in timers:
+            kinds[unit] = "timer"
+        elif unit.endswith("-build.service") or re.search(r"^Type=oneshot$", texts.get(unit, ""), re.M):
+            kinds[unit] = "oneshot"
+        else:
+            kinds[unit] = "service"
+    return kinds
+
+
+def restart_units(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None):
+    """The units to act on after a deploy: every unit that reads a changed file,
+    plus the change's named units when the change touched the Quadlet bundle or
+    a systemd user unit (the earlier rule, kept). A change to the city or the
+    docs alone restarts nothing: marble.service runs this step."""
+    reading = units_reading(paths, quadlet_dir=quadlet_dir, unit_dir=unit_dir, stack_root=stack_root)
+    if units and (BUNDLE in paths or host_units(paths)):
+        reading += [u for u in units if u not in reading]
+    return sorted(reading)
+
+
+def _why(action, unit, hits, note):
+    """The line the script prints before it acts: by path which unit, and why."""
+    why = ", ".join(hits or ())
+    return f"{action} {unit}: {why} ({note})" if why else f"{action} {unit} ({note})"
+
+
+def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None):
     """The bash script that fast-forwards the live checkout and installs what
     the commits touched. Exit codes: 10 fast-forward, 11 drift, 12 install,
-    13 restart."""
+    13 restart or start."""
     paths = list(paths)  # read twice below: restart_units sees every path
-    quadlets = "openclaw.quadlets" in paths
+    root = Path(stack_root or WORKTREE)
+    qdir = Path(quadlet_dir or root)
+    udir = Path(unit_dir or root / "systemd" / "user")
+    quadlets = BUNDLE in paths
     copies = host_units(paths)
-    restart = restart_units(paths, units)
+    restart = restart_units(paths, units, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
+    reasons = _reading_map(paths, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
+    kinds = unit_kinds(restart, quadlet_dir=qdir, unit_dir=udir)
     script = ["set -u", "cd ~/openclaw-config",
               "./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?",
               "git pull -q --ff-only || exit 10"]
@@ -167,11 +366,35 @@ def host_script(paths, units):
         script += [f"cp {p} ~/.config/systemd/user/ || exit 12"]
     if copies:
         script += ["systemctl --user daemon-reload || exit 12"]
-    if restart:
+    # Act on each affected unit once, in a fixed order, and say why: the paths
+    # the unit reads follow its name. A timer keeps its schedule (the reload
+    # above is all it needs); a oneshot without a timer is started once, because
+    # a restart of finished work runs it again (a backup, a build); anything else
+    # is restarted.
+    skip = [u for u in restart if kinds[u] == "timer"]
+    oneshot = [u for u in restart if kinds[u] == "oneshot"]
+    services = [u for u in restart if kinds[u] == "service"]
+    for u in skip:
+        note = "a timer, left on its schedule" if u.endswith(".timer") else "oneshot on a timer, left to it"
+        script += ["echo " + shlex.quote(_why("skip", u, reasons.get(u), note))]
+    for u in oneshot:
+        script += ["echo " + shlex.quote(_why("start", u, reasons.get(u), "oneshot, not restarted"))]
+    for u in services:
+        note = ("reads a changed file" if reasons.get(u) else
+                "named by the change, and the bundle or a unit file changed")
+        script += ["echo " + shlex.quote(_why("restart", u, reasons.get(u), note))]
+    if oneshot:
+        # A unit that an undo removed has nothing to start (issue #232); a unit
+        # that fails to start fails the deploy, so its check reports it.
+        script += ["for u in " + " ".join(map(shlex.quote, oneshot)) + "; do",
+                   '  [ "$(systemctl --user show -P LoadState -- "$u")" = not-found ] && continue',
+                   '  systemctl --user start -- "$u" || exit 13',
+                   "done"]
+    if services:
         # Restart only the units that still exist: an undo that reverts an added
         # unit removes it, so it has nothing to restart (issue #232). A unit that
         # is missing after a forward deploy fails the change's check instead.
-        script += ["set --", "for u in " + " ".join(map(shlex.quote, restart)) + "; do",
+        script += ["set --", "for u in " + " ".join(map(shlex.quote, services)) + "; do",
                    '  [ "$(systemctl --user show -P LoadState -- "$u")" = not-found ] || set -- "$@" "$u"',
                    "done",
                    '[ $# -eq 0 ] || systemctl --user restart -- "$@" || exit 13']

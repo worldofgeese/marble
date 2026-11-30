@@ -104,10 +104,16 @@ For each change, find the files in `/srv/marble/openclaw-config` that hold it (g
 loving-kypris and exits 0 only when the change works, such as
 `systemctl --user is-active foo.service` or
 `test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0`.
+The deploy step restarts the units that read the files the change edits (a unit's
+`Volume=` or `EnvironmentFile=` path, a file a `systemd/user` unit starts), and the
+units the change names only when it edits `openclaw.quadlets` or `systemd/user`. It
+restarts no unit that reads nothing the change touched, and nothing cascades through
+`Requires=`/`After=`: a dependent unit restarts only if the change reaches it too.
+A oneshot unit on a `.timer` is left to its timer, and a timer keeps its schedule.
 The deploy step runs the check the moment its restart returns, and gives it 120 seconds.
-So the check waits for what it tests: loop until each result shows (a unit `active`, units
-that depend on it too, since they restart with it; a status file or log line written after
-the restart), and loop on `podman healthcheck run <container>`, not on the container's
+So the check waits for what it tests: loop until each result shows (a unit `active`,
+and a dependent unit too once the change reaches it; a status file or log line written
+after the restart), and loop on `podman healthcheck run <container>`, not on the container's
 health status, which stays `starting` until the unit's first `HealthInterval=` (10 minutes
 for some). A check that tests once right after the restart fails a working change.
 The check runs on the host, not in a container: read a file inside a container with

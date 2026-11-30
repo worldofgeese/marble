@@ -12,7 +12,10 @@ Nothing touches a host: `deploy.host` is replaced and git output is supplied.
 """
 import importlib.util
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +31,9 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("deploy_characterization", STEPS / "deploy.py")
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
+# The restart map reads the checkout, so point deploy at this repository rather
+# than the host's /srv/marble/openclaw-config.
+deploy.WORKTREE = str(CITY.parents[1])
 
 FIXTURE = json.loads((Path(__file__).with_name("fixtures") / "deploy-behaviour.json").read_text())
 CHECK = "test -f /tmp/x && systemctl --user is-active --quiet radicale"
@@ -155,9 +161,9 @@ class HostScriptTest(unittest.TestCase):
 
 
 class RestartSetTest(unittest.TestCase):
-    """Today's restart gate: the change's units, only for a Quadlet or systemd
-    user unit change. A bind-mounted config file restarts nothing (the radicale
-    incident); ticket home-manager-832c.5.2 changes this."""
+    """The units a deploy acts on: every unit that reads a changed file, plus
+    the change's named units when the change touched the Quadlet bundle or a
+    systemd user unit. A change to the city or the docs alone restarts nothing."""
 
     def test_quadlet_change_restarts_its_units(self):
         self.assertEqual(deploy.restart_units(["openclaw.quadlets"], ["a.service"]),
@@ -167,9 +173,14 @@ class RestartSetTest(unittest.TestCase):
         self.assertEqual(deploy.restart_units(["systemd/user/x.service"], ["x.service"]),
                          ["x.service"])
 
-    def test_bind_mount_config_change_restarts_nothing(self):
+    def test_bind_mount_config_change_restarts_the_unit_that_mounts_it(self):
         self.assertEqual(deploy.restart_units(["calendar/radicale-config"], ["radicale.service"]),
-                         [])
+                         ["radicale.service"])
+
+    def test_a_named_unit_runs_only_when_the_quadlet_or_a_unit_file_changed(self):
+        # The earlier rule, kept: naming a unit is not enough on its own.
+        self.assertEqual(deploy.restart_units(["calendar/Caddyfile"], ["radicale.service"]),
+                         ["calino.service"])
 
     def test_city_only_and_docs_only_restart_nothing(self):
         self.assertEqual(deploy.restart_units(["marble/city/assets/steps/deploy.py"],
@@ -284,6 +295,219 @@ class GuardMessageTest(unittest.TestCase):
     def test_clean_change_and_always_allowed_files_pass(self):
         self.assertEqual(self.guard(*self.DIFFS["clean"]), [])
         self.assertEqual(self.guard(*self.DIFFS["always-allowed"]), [])
+
+
+class ReadingMapTest(unittest.TestCase):
+    """The reverse map from a changed file to the units that read it, taken
+    from this repository's own bundle and systemd/user units."""
+
+    def test_the_radicale_config_maps_to_radicale(self):
+        self.assertEqual(deploy.units_reading(["calendar/radicale-config"]), ["radicale.service"])
+
+    def test_a_calendar_file_maps_to_the_unit_that_mounts_it(self):
+        self.assertEqual(deploy.units_reading(["calendar/Caddyfile"]), ["calino.service"])
+        self.assertEqual(deploy.units_reading(["calendar/radicale-rights"]), ["radicale.service"])
+
+    def test_an_unreferenced_file_maps_to_nothing(self):
+        self.assertEqual(deploy.units_reading(["docs/adr/0003-x.md"]), [])
+        self.assertEqual(deploy.units_reading(["conftest.py"]), [])
+
+    def test_a_shared_environment_file_maps_to_every_unit_that_reads_it(self):
+        self.assertEqual(deploy.units_reading(["shared.env"]),
+                         ["blot.service", "copyparty.service", "foundryvtt.service", "ignis.service",
+                          "joshu.service", "openclaw-gateway.service", "prowlarr.service",
+                          "seekarr.service", "spacebot.service"])
+
+    def test_a_script_a_host_unit_starts_maps_to_that_unit(self):
+        self.assertEqual(deploy.units_reading(["marble/db-backup.py"]), ["db-logical-backup.service"])
+        self.assertEqual(deploy.units_reading(["garage/update-image.sh"]), ["garage-image-update.service"])
+        self.assertEqual(deploy.units_reading(["marble/marble-upgrade.py"]), [],
+                         "an instance template has no unit to act on without an instance")
+
+    def test_a_changed_unit_file_maps_to_its_own_unit(self):
+        self.assertEqual(deploy.units_reading(["systemd/user/db-logical-backup.service"]),
+                         ["db-logical-backup.service"])
+        self.assertEqual(
+            deploy.units_reading(["systemd/user/openclaw-gateway.service.d/10-build-not-required.conf"]),
+            ["openclaw-gateway.service"])
+
+    def test_a_build_input_maps_to_nothing(self):
+        # A quadlet .build unit is not started by a deploy (marble/Containerfile
+        # forbids starting marble-build.service without a tag bump), so a build
+        # input is not a file a running unit reads.
+        self.assertEqual(deploy.units_reading(["calendar/Containerfile", "calendar/sync.py"]), [])
+
+    def test_the_map_is_sorted_and_deterministic(self):
+        paths = ["shared.env", "calendar/radicale-config"]
+        self.assertEqual(deploy.units_reading(paths), sorted(deploy.units_reading(paths)))
+        self.assertEqual(deploy.units_reading(paths), deploy.units_reading(list(reversed(paths))))
+
+
+class ReadingRuleTest(unittest.TestCase):
+    """Each source the map reads, on a throwaway stack."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "openclaw-config"
+        users = self.root / "systemd" / "user"
+        for d in (users, self.root / "conf", self.root / "mnt" / "sub", self.root / "scripts"):
+            d.mkdir(parents=True)
+        for f in (self.root / "env", self.root / "conf" / "x", self.root / "mnt" / "sub" / "y",
+                  self.root / "scripts" / "run.sh", self.root / "scripts" / "job.sh",
+                  self.root / "scripts" / "solo.sh"):
+            f.write_text("#!/bin/sh\n")
+        (self.root / deploy.BUNDLE).write_text(
+            "# FileName=mounter\n[Container]\nImage=x\n"
+            f"Volume={self.root}/conf:/etc/conf:ro,Z\n"
+            "Volume=openclaw_named:/data:Z\n\n---\n"
+            "# FileName=envreader\n[Container]\nImage=x\n"
+            f"EnvironmentFile={self.root}/env\n\n---\n"
+            "# FileName=mounts\n[Container]\nImage=x\n"
+            f"Mount=type=bind,source={self.root}/mnt,target=/mnt\n\n---\n"
+            "# FileName=builder\n[Build]\nFile=Containerfile\n")
+        (users / "job.service").write_text(
+            "[Service]\nType=oneshot\nExecStart=%h/openclaw-config/scripts/job.sh\n")
+        (users / "job.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        (users / "solo.service").write_text(
+            "[Service]\nType=oneshot\nExecStart=%h/openclaw-config/scripts/solo.sh\n")
+        (users / "tick.timer").write_text("[Timer]\nOnCalendar=hourly\n")
+        (users / "templ@.service").write_text(
+            "[Service]\nExecStart=%h/openclaw-config/scripts/run.sh\n")
+
+    def reading(self, *paths):
+        return deploy.units_reading(list(paths), quadlet_dir=self.root,
+                                    unit_dir=self.root / "systemd" / "user", stack_root=self.root)
+
+    def script(self, *paths):
+        return deploy.host_script(list(paths), [], quadlet_dir=self.root,
+                                  unit_dir=self.root / "systemd" / "user", stack_root=self.root)
+
+    def test_a_volume_of_a_directory_maps_every_file_under_it(self):
+        self.assertEqual(self.reading("conf/x"), ["mounter.service"])
+        self.assertEqual(self.reading("mnt/sub/y"), ["mounts.service"])
+        self.assertEqual(self.reading("env"), ["envreader.service"])
+
+    def test_a_named_volume_is_not_a_host_file(self):
+        self.assertEqual(self.reading("openclaw_named"), [])
+
+    def test_the_template_is_left_out_but_the_oneshot_is_kept(self):
+        self.assertEqual(self.reading("scripts/run.sh"), [],
+                         "an instance template has no unit to act on without an instance")
+        self.assertEqual(self.reading("scripts/job.sh"), ["job.service"])
+        self.assertEqual(self.reading("scripts/solo.sh"), ["solo.service"])
+
+    def test_a_oneshot_on_a_timer_is_left_to_it(self):
+        script = self.script("scripts/job.sh")
+        self.assertIn("echo 'skip job.service: scripts/job.sh (oneshot on a timer, left to it)'", script)
+        self.assertNotIn("start --", script)
+        self.assertNotIn("restart", script)
+
+    def test_a_oneshot_without_a_timer_is_started_once_not_restarted(self):
+        script = self.script("scripts/solo.sh")
+        self.assertIn("echo 'start solo.service: scripts/solo.sh (oneshot, not restarted)'", script)
+        self.assertIn("for u in solo.service; do", script)
+        self.assertIn('  systemctl --user start -- "$u" || exit 13', script)
+        self.assertNotIn("systemctl --user restart", script)
+
+    def test_a_timer_is_never_restarted_or_started(self):
+        script = self.script("systemd/user/tick.timer")
+        self.assertIn("echo 'skip tick.timer: systemd/user/tick.timer (a timer, left on its schedule)'",
+                      script)
+        self.assertIn("systemctl --user daemon-reload", script)
+        self.assertNotIn("systemctl --user start", script)
+        self.assertNotIn("systemctl --user restart", script)
+
+
+class HostRunTest(unittest.TestCase):
+    """Runs the emitted script against a fake stack: stub systemctl and podman on
+    PATH record every call, and a local bare remote lets `git pull` succeed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name)
+        self.stack = self.top / "openclaw-config"
+        self.git("init", "-q", "--bare", str(self.top / "origin.git"))
+        self.git("clone", "-q", str(self.top / "origin.git"), str(self.stack))
+        self.git("-C", str(self.stack), "checkout", "-q", "-b", "main")
+        users = self.stack / "systemd" / "user"
+        for d in (users, self.top / ".config" / "systemd" / "user", self.stack / "conf",
+                  self.stack / "scripts", self.top / "bin"):
+            d.mkdir(parents=True)
+        (self.stack / "conf" / "app.toml").write_text("[app]\n")
+        for name in ("once.sh", "nightly.sh"):
+            (self.stack / "scripts" / name).write_text("#!/bin/sh\n")
+        users.joinpath("once.service").write_text(
+            "[Service]\nType=oneshot\nExecStart=%h/openclaw-config/scripts/once.sh\n")
+        users.joinpath("nightly.service").write_text(
+            "[Service]\nType=oneshot\nExecStart=%h/openclaw-config/scripts/nightly.sh\n")
+        users.joinpath("nightly.timer").write_text("[Timer]\nOnCalendar=daily\n")
+        users.joinpath("tick.timer").write_text("[Timer]\nOnCalendar=hourly\n")
+        (self.stack / deploy.BUNDLE).write_text(
+            "# FileName=app\n[Container]\nImage=x\n"
+            f"Volume={self.stack}/conf/app.toml:/etc/app.toml:ro,Z\n\n---\n"
+            "# FileName=builder\n[Build]\nFile=Containerfile\n")
+        drift = self.stack / "quadlet-drift.py"
+        drift.write_text("#!/bin/sh\nexit 0\n")
+        self.log = self.top / "calls.log"
+        for name, body in (
+                ("systemctl", 'echo "systemctl $*" >> "$CALLS"\n'
+                              'case "$*" in\n'
+                              '  *" show -P LoadState "*) exit 0;;\n'
+                              '  *" start "*) [ -n "${FAIL_START:-}" ] && exit 1;;\n'
+                              'esac\nexit 0\n'),
+                ("podman", 'echo "podman $*" >> "$CALLS"\nexit 0\n')):
+            stub = self.top / "bin" / name
+            stub.write_text("#!/bin/sh\n" + body)
+            stub.chmod(0o755)
+        drift.chmod(0o755)
+        self.git("-C", str(self.stack), "add", "-A")
+        self.git("-C", str(self.stack), "commit", "-q", "-m", "fake stack")
+        self.git("-C", str(self.stack), "push", "-q", "-u", "origin", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=fake", "-c", "user.email=fake@example.com", *args],
+                       check=True, capture_output=True)
+
+    def run_script(self, paths, fail_start=False):
+        script = deploy.host_script(paths, [], quadlet_dir=self.stack,
+                                    unit_dir=self.stack / "systemd" / "user", stack_root=self.stack)
+        env = dict(os.environ, HOME=str(self.top), CALLS=str(self.log),
+                   PATH=f"{self.top / 'bin'}:{os.environ['PATH']}", GIT_TERMINAL_PROMPT="0")
+        if fail_start:
+            env["FAIL_START"] = "1"
+        proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=60)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return proc, calls
+
+    def test_the_script_restarts_the_reader_and_starts_the_oneshot_once(self):
+        proc, calls = self.run_script(["conf/app.toml", "scripts/once.sh", "scripts/nightly.sh",
+                                       "systemd/user/tick.timer"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("systemctl --user daemon-reload", calls)
+        self.assertIn("systemctl --user show -P LoadState -- once.service", calls)
+        self.assertIn("systemctl --user start -- once.service", calls)
+        self.assertIn("systemctl --user show -P LoadState -- app.service", calls)
+        self.assertIn("systemctl --user restart -- app.service", calls)
+        self.assertEqual([c for c in calls if "nightly" in c], [],
+                         "a oneshot on a timer is left to it")
+        self.assertEqual([c for c in calls if "tick" in c], [], "a timer keeps its schedule")
+        self.assertIn("restart app.service: conf/app.toml (reads a changed file)", proc.stdout)
+        self.assertIn("start once.service: scripts/once.sh (oneshot, not restarted)", proc.stdout)
+        self.assertIn("skip nightly.service: scripts/nightly.sh (oneshot on a timer, left to it)",
+                      proc.stdout)
+
+    def test_a_oneshot_that_fails_to_start_fails_the_deploy(self):
+        proc, calls = self.run_script(["scripts/once.sh"], fail_start=True)
+        self.assertEqual(proc.returncode, 13)
+        self.assertIn("systemctl --user start -- once.service", calls)
+
+    def test_an_unaffected_unit_runs_no_command(self):
+        proc, calls = self.run_script(["scripts/once.sh"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([c for c in calls if "app.service" in c], [],
+                         "a unit that reads nothing changed is not restarted")
 
 
 if __name__ == "__main__":
