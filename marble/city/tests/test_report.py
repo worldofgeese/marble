@@ -18,6 +18,9 @@ spec = importlib.util.spec_from_file_location("report", Path(__file__).resolve()
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
 import limits  # noqa: E402
+# No test reads the host's shared clone: the Report's guard line comes from a
+# repository a test builds, or none.
+report.CLONE = "/nonexistent/openclaw-config"
 
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
 
@@ -741,6 +744,87 @@ class TestSelfFiled(unittest.TestCase):
                   / "prompt.template.md").read_text()
         self.assertIn(report.SELF_LABEL, prompt)
         self.assertIn("gc.root_bead_id", prompt)
+
+class TestGuardFilesTouched(unittest.TestCase):
+    """ADR-0006 invariant 2, derived (bead home-manager-832c.13.4): the Report
+    names the guard files the pass's commits on main changed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.origin, self.clone = root / "origin.git", root / "clone"
+        self.git(root, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git(root, "clone", "-q", str(self.origin), str(self.clone))
+        self.commit("README.md", "base", "base")
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=Marble", "-c", "user.email=m@m", *args],
+                       check=True, capture_output=True, timeout=30)
+
+    def commit(self, path, text, message):
+        target = self.clone / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.git(self.clone, "add", "-A")
+        self.git(self.clone, "commit", "-q", "-m", message)
+        self.git(self.clone, "push", "-q", "origin", "HEAD:main")
+
+    def test_guard_paths(self):
+        for path in ("marble/city/assets/steps/deploy.py", "marble/city/assets/steps/undo.py",
+                     "marble/city/tests/test_x.py", "marble/city/tests/fixtures/a.json",
+                     "marble/city/formulas/marble-change.toml", "docs/adr/0006-self-improvement.md"):
+            with self.subTest(path=path):
+                self.assertTrue(report.is_guard_file(path))
+        for path in ("marble/city/assets/steps/report.py", "marble/city/formulas/x.md",
+                     "marble/city/formulas/sub/x.toml", "docs/adr-notes.md", "calendar/Caddyfile"):
+            with self.subTest(path=path):
+                self.assertFalse(report.is_guard_file(path))
+
+    def test_only_this_passs_commits_count(self):
+        self.commit("marble/city/assets/steps/deploy.py", "x", "c1\n\nMarble-Change: ma-1/c1")
+        self.commit("marble/city/assets/steps/plan.py", "y", "other\n\nMarble-Change: ma-12/c1")
+        self.commit("calendar/Caddyfile", "z", "c2\n\nMarble-Change: ma-1/c2")
+        with patch.object(report, "CLONE", str(self.clone)):
+            self.assertEqual(report.guard_files_line("ma-1"),
+                             "Guard files touched: marble/city/assets/steps/deploy.py.")
+            self.assertEqual(report.guard_files_line("ma-9"), "Guard files touched: none.")
+
+    def test_an_unreadable_clone_says_so(self):
+        line = report.guard_files_line("ma-1")
+        self.assertTrue(line.startswith("Guard files touched: cannot derive ("), line)
+
+    @patch.object(report, "limits_lines", return_value=["Limits widened: none."])
+    @patch.object(report, "bd_json")
+    @patch.object(report, "mail")
+    @patch.object(report, "forgejo")
+    @patch.object(report, "done")
+    @patch.object(report, "previous_verdict", return_value=(False, None))
+    @patch.object(report, "ranking_line", lambda *a, **k: None)
+    @patch.object(report, "PASS", "ma-fixture")
+    @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
+    @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
+    @patch("json.loads", side_effect=[{"answer": "test answer"}, {"claims": {"files": [], "units": []}}, []])
+    @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
+    @patch.object(report, "holds_lines", return_value=[])
+    @patch.object(report, "served_line", return_value=None)
+    def test_a_pass_that_edits_deploy_names_it_in_its_report(self, *mocks):
+        mock_bd_json, mock_mail = mocks[-2], mocks[-3]
+        self.commit("marble/city/assets/steps/deploy.py", "weaker guard",
+                    "deploy: loosen\n\nMarble-Change: ma-fixture/c1")
+        mock_bd_json.side_effect = [
+            [{"id": "ma-fixture", "metadata": {"marble.model": "m", "gc.outcome": "pass"}}],
+            [{"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "applied",
+                           "marble.change": "c1", "marble.title": "loosen"},
+              "close_reason": "deployed", "notes": "deployed"}],
+            [],
+        ]
+        with patch.object(report, "CLONE", str(self.clone)):
+            report.main()
+        bodies = [c[0][1] for c in mock_mail.call_args_list if c[0][0].startswith("Report")]
+        self.assertEqual(len(bodies), 1)
+        self.assertIn("Guard files touched: marble/city/assets/steps/deploy.py.", bodies[0].splitlines())
+
 
 class TestPreexisting(unittest.TestCase):
     """The Report names failures that verify found from before the pass

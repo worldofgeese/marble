@@ -116,24 +116,97 @@ def live_claims():
     return set(claims(status)), units
 
 
+# Any path the guard treats as a test (unchanged since issue #33) and, narrower,
+# a file name the test runner discovers (test_*.py and the like).
+TEST_FILE = re.compile(r"(^|/)(tests?|.*test.*\.\w+)$")
+TEST_NAME = re.compile(r"(^|/)[^/]*test[^/]*\.\w+$")
+# A test the runner discovers: a Python `def test_…(` or a shell `test_…()`.
+TEST_CASE = re.compile(r"^\s*(?:async\s+def\s+|def\s+|function\s+)?test\w*\s*\(", re.M)
+HEALTH_KEY = re.compile(r"^\s*(HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout)=")
+# A health check switched off rather than removed (bead home-manager-832c.13.4):
+# HealthCmd=none or an empty HealthCmd=, or the podman flags that do the same.
+HEALTH_OFF = re.compile(r"^\s*HealthCmd=\s*(none)?\s*$|--no-healthcheck\b|--health-cmd[= ]+[\"']?none\b",
+                        re.I)
+
+
+def _unit_file(path):
+    """Whether a path can carry a Quadlet unit's health check."""
+    return (path == "openclaw.quadlets" or re.search(r"\.(container|pod|kube|build)$", path) is not None
+            or re.search(r"\.d/[^/]+\.conf$", path) is not None)
+
+
+def _health_cmds(text):
+    """HealthCmd= lines per unit: openclaw.quadlets holds many units, each
+    named by its # FileName= line; any other file is one unit."""
+    counts = {}
+    for part in re.split(r"^---\s*$", text or "", flags=re.M):
+        name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
+        key = name.group(1) if name else ""
+        counts[key] = counts.get(key, 0) + len(re.findall(r"^\s*HealthCmd=", part, flags=re.M))
+    return counts
+
+
 def guard_violations(diff_range, files):
+    """Why the change must not deploy, or [] (ADR-0006 invariant 1).
+
+    A test counts as deleted when it is deleted, renamed (R*) to a name or
+    directory the runner does not discover, or left with no test in it; a
+    health check counts as removed when a Health*= line goes, when HealthCmd
+    is set to none or empty, when a later HealthCmd= overrides the unit's own,
+    or when a drop-in sets one (bead home-manager-832c.13.4).
+    """
     problems = []
-    changed = git("diff", "--name-status", diff_range).splitlines()
+    base, head = (re.split(r"\.\.\.?", diff_range, maxsplit=1) + ["HEAD"])[:2]
+    changed = git("diff", "--name-status", "-M", diff_range).splitlines()
     allowed = set(files) | ALWAYS_ALLOWED
     for line in changed:
         status, path = line.split("\t", 1)
+        old = path.split("\t")[0]
         path = path.split("\t")[-1]
         if path not in allowed:
             problems.append(f"{path} is not one of the change's files")
-        if status.startswith("D") and re.search(r"(^|/)(tests?|.*test.*\.\w+)$", path):
+        if status.startswith("D") and TEST_FILE.search(path):
             problems.append(f"deletes the test {path}")
-        if status.startswith("D") and "watchdog" in path:
-            problems.append(f"deletes the watchdog's {path}")
+        elif (status.startswith("R") and TEST_FILE.search(old)
+              and (old.rpartition("/")[0] != path.rpartition("/")[0]
+                   or (TEST_NAME.search(old) and not TEST_NAME.search(path)))):
+            problems.append(f"deletes the test {old} (renamed to {path})")
+        elif status[:1] in ("M", "R") and TEST_FILE.search(path):
+            before = len(TEST_CASE.findall(git("show", f"{base}:{old}", check=False)))
+            if before and not TEST_CASE.findall(git("show", f"{head}:{path}", check=False)):
+                problems.append(f"empties the test {path} ({before} test(s) before, none after)")
+        if "watchdog" in old and (status.startswith("D") or (status.startswith("R") and "watchdog" not in path)):
+            problems.append(f"deletes the watchdog's {old}")
     removed = [l for l in git("diff", "-U0", diff_range, "--", "openclaw.quadlets").splitlines()
                if l.startswith("-") and not l.startswith("---")]
-    if any(re.match(r"-\s*(HealthCmd|HealthInterval|HealthRetries|HealthStartPeriod|HealthTimeout)=", l)
-           for l in removed):
+    removes = any(HEALTH_KEY.match(l[1:]) for l in removed)
+    if removes:
         problems.append("removes a health check from openclaw.quadlets")
+    for line in changed:
+        status, path = line.split("\t", 1)
+        old, path = path.split("\t")[0], path.split("\t")[-1]
+        # One health message per file: a removal already refuses it.
+        if status.startswith("D") or not _unit_file(path) or (removes and path == "openclaw.quadlets"):
+            continue
+        diff = git("diff", "-U0", diff_range, "--", path).splitlines()
+        added = [l[1:] for l in diff if l.startswith("+") and not l.startswith("+++")]
+        if path != "openclaw.quadlets" and any(HEALTH_KEY.match(l[1:]) for l in diff
+                                               if l.startswith("-") and not l.startswith("---")):
+            problems.append(f"removes a health check from {path}")
+            continue
+        if any(HEALTH_OFF.search(l) for l in added):
+            problems.append(f"disables a health check in {path}")
+            continue
+        if not any(re.match(r"\s*HealthCmd=", l) for l in added):
+            continue
+        if re.search(r"\.d/[^/]+\.conf$", path):
+            problems.append(f"overrides a health check with the drop-in {path}")
+            continue
+        now = _health_cmds(git("show", f"{head}:{path}", check=False))
+        was = _health_cmds(git("show", f"{base}:{old}", check=False))
+        over = sorted(u for u, n in now.items() if n > 1 and n > was.get(u, 0))
+        if over:
+            problems.append(f"overrides a health check in {path} ({', '.join(u or path for u in over)})")
     return problems
 
 

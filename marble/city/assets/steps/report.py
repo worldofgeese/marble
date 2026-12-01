@@ -10,7 +10,8 @@ the request's issue and closes it only after successful completion. It lists one
 changed, commit link, settle result), each undo with the check that failed,
 the files and units it left alone as another agent's claim, the Forgejo issues
 opened for new log patterns, the beads the pass filed about the factory
-(ADR-0006), and every limit the factory widened, and it links
+(ADR-0006), every limit the factory widened and every guard file its commits
+changed (derived from git, bead home-manager-832c.13.4), and it links
 the pass's run page. When the OmniRoute gateway served the pass, it also names
 the upstream that answered, from the pick's model-proof.json. Each change's
 plan prints under its line, wrapped and capped, so Tao reads the reason without
@@ -56,6 +57,14 @@ SELF_LABEL = "marble-self"
 # long plan cannot crowd out the rest of the Report.
 PLAN_LINES = 6
 PLAN_WIDTH = 100
+# ADR-0006 invariant 2: a pass that edits a guard is named in its Report. The
+# guards are the files that decide what may deploy, settle and undo, the tests,
+# the formulas and the ADRs (bead home-manager-832c.13.4).
+CLONE = "/srv/marble/openclaw-config"
+GUARD_FILES = tuple(f"marble/city/assets/steps/{name}.py"
+                    for name in ("deploy", "plan", "limits", "settle", "undo"))
+GUARD_DIRS = ("marble/city/tests/",)  # and everything under them
+GUARD_GLOBS = (("marble/city/formulas/", ".toml"), ("docs/adr/", ""))  # direct children
 
 
 def change_plans():
@@ -281,6 +290,38 @@ def self_filed_line(pass_id, lister=None):
     if not ids:
         return None
     return f"Self-filed requests: {len(ids)} ({', '.join(ids)})."
+
+
+def is_guard_file(path):
+    """Whether a repository path is one of the factory's guard files."""
+    if path in GUARD_FILES or path.startswith(GUARD_DIRS):
+        return True
+    return any(path.startswith(prefix) and "/" not in path[len(prefix):] and path.endswith(suffix)
+               for prefix, suffix in GUARD_GLOBS)
+
+
+def pass_paths(pass_id, repo=None):
+    """The files the pass's commits on main changed: every commit tagged
+    `Marble-Change: <pass>/...` (deploy, undo, factory steps), from git."""
+    repo = repo or CLONE
+    subprocess.run(["git", "-C", repo, "fetch", "-q", "origin"], capture_output=True, timeout=60)
+    proc = subprocess.run(["git", "-C", repo, "log", "origin/main", "--fixed-strings",
+                           f"--grep=Marble-Change: {pass_id}/", "--format=", "--name-only"],
+                          capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip()[-200:] or f"git log exited {proc.returncode}")
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def guard_files_line(pass_id, paths=None):
+    """The Report's "Guard files touched" line, derived from git rather than
+    asserted by the model (ADR-0006 invariant 2)."""
+    try:
+        touched = pass_paths(pass_id) if paths is None else set(paths)
+    except (subprocess.SubprocessError, OSError, RuntimeError) as e:
+        return f"Guard files touched: cannot derive ({clip(str(e), 120)})."
+    guards = sorted(p for p in touched if is_guard_file(p))
+    return f"Guard files touched: {', '.join(guards)}." if guards else "Guard files touched: none."
 
 
 def holds_lines(pass_dir):
@@ -605,7 +646,7 @@ def main():
         if held:
             body += [""] + held
         body += [""] + mother_lines(PASS_DIR)
-        body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR)
+        body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
         mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")

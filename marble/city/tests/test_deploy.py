@@ -295,6 +295,8 @@ class GuardMessageTest(unittest.TestCase):
                 return "\n".join(removed_lines)
             if args[0] == "diff":
                 return "\n".join(status_lines)
+            if args[0] == "show":
+                return ""
             raise AssertionError(f"unexpected git call {args}")
         with mock.patch.object(deploy, "git", fake_git):
             return deploy.guard_violations("origin/main..HEAD", files)
@@ -324,6 +326,100 @@ class GuardMessageTest(unittest.TestCase):
     def test_clean_change_and_always_allowed_files_pass(self):
         self.assertEqual(self.guard(*self.DIFFS["clean"]), [])
         self.assertEqual(self.guard(*self.DIFFS["always-allowed"]), [])
+
+
+class GuardBypassTest(unittest.TestCase):
+    """The bypasses of bead home-manager-832c.13.4, each in a real git repo:
+    a test renamed away or emptied, and a health check switched off or
+    overridden rather than removed."""
+
+    TEST = "marble/city/tests/test_x.py"
+    UNIT = ("# FileName=web\n[Container]\nImage=x\nHealthCmd=/bin/true\n---\n"
+            "# FileName=db\n[Container]\nImage=y\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        self.run_git("init", "-q", "-b", "main")
+        self.write(self.TEST, "import unittest\n\nclass T(unittest.TestCase):\n"
+                              "    def test_a(self):\n        pass\n")
+        self.write("openclaw.quadlets", self.UNIT)
+        self.commit("base")
+        self.run_git("branch", "base")
+        patcher = mock.patch.object(deploy, "WORKTREE", self.repo)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_git(self, *args):
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    def write(self, path, text):
+        target = Path(self.repo, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def commit(self, message):
+        self.run_git("add", "-A")
+        self.run_git("commit", "-q", "-m", message)
+
+    def guard(self, *files):
+        return deploy.guard_violations("base..HEAD", list(files))
+
+    def test_renaming_a_test_to_a_name_the_runner_skips_deletes_it(self):
+        self.run_git("mv", self.TEST, "marble/city/tests/x_cases.py")
+        self.commit("rename")
+        self.assertEqual(self.guard(self.TEST, "marble/city/tests/x_cases.py"),
+                         [f"deletes the test {self.TEST} (renamed to marble/city/tests/x_cases.py)"])
+
+    def test_moving_a_test_out_of_its_directory_deletes_it(self):
+        self.run_git("mv", self.TEST, "marble/city/test_x.py")
+        self.commit("move")
+        self.assertEqual(self.guard(self.TEST, "marble/city/test_x.py"),
+                         [f"deletes the test {self.TEST} (renamed to marble/city/test_x.py)"])
+
+    def test_emptying_a_test_body_deletes_it(self):
+        self.write(self.TEST, "import unittest\n")
+        self.commit("empty")
+        self.assertEqual(self.guard(self.TEST),
+                         [f"empties the test {self.TEST} (1 test(s) before, none after)"])
+
+    def test_editing_a_test_that_keeps_tests_passes(self):
+        self.write(self.TEST, "import unittest\n\nclass T(unittest.TestCase):\n"
+                              "    def test_b(self):\n        self.assertTrue(1)\n")
+        self.commit("edit")
+        self.assertEqual(self.guard(self.TEST), [])
+
+    def test_adding_healthcmd_none_disables_the_check(self):
+        self.write("openclaw.quadlets", self.UNIT.replace("Image=y\n", "Image=y\nHealthCmd=none\n"))
+        self.commit("none")
+        self.assertEqual(self.guard("openclaw.quadlets"),
+                         ["disables a health check in openclaw.quadlets"])
+
+    def test_no_healthcheck_podman_arg_disables_the_check(self):
+        self.write("openclaw.quadlets", self.UNIT.replace("Image=x\n", "Image=x\nPodmanArgs=--no-healthcheck\n"))
+        self.commit("flag")
+        self.assertEqual(self.guard("openclaw.quadlets"),
+                         ["disables a health check in openclaw.quadlets"])
+
+    def test_a_later_healthcmd_overrides_the_units_own(self):
+        self.write("openclaw.quadlets", self.UNIT.replace("HealthCmd=/bin/true\n",
+                                                          "HealthCmd=/bin/true\nHealthCmd=/bin/sh -c exit\n"))
+        self.commit("override")
+        self.assertEqual(self.guard("openclaw.quadlets"),
+                         ["overrides a health check in openclaw.quadlets (web)"])
+
+    def test_a_drop_in_healthcmd_overrides_the_check(self):
+        path = "systemd/user/web.container.d/10-health.conf"
+        self.write(path, "[Container]\nHealthCmd=/bin/true\n")
+        self.commit("drop-in")
+        self.assertEqual(self.guard(path), [f"overrides a health check with the drop-in {path}"])
+
+    def test_adding_a_health_check_to_a_unit_without_one_passes(self):
+        self.write("openclaw.quadlets", self.UNIT.replace("Image=y\n", "Image=y\nHealthCmd=/bin/true\n"))
+        self.commit("add")
+        self.assertEqual(self.guard("openclaw.quadlets"), [])
 
 
 class ReadingMapTest(unittest.TestCase):
