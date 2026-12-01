@@ -42,7 +42,28 @@ nudge_poll_interval = "10s"
 # it cost 0.25 cores plus ~8% of dolt's connections for nothing (bead
 # home-manager-832c.11.28.1). Lift this skip if Marble ever links beads across
 # the city and the rig with `blocks` deps.
-skip = ["mol-dog-stale-db", "binding-snapshot", "cross-rig-deps"]
+# nudge-on-route (bead.updated) and cascade-nudge-on-blocker-close (bead.closed)
+# send "check for assigned work" / "blocker closed" nudges to wake warm-idle
+# workers (gascity issue #1129). Marble has none: runner is a one_shot script
+# that never reads a nudge, control-dispatcher is a `gc convoy control --serve`
+# loop that polls and wakes on events by itself, and maintainer works one routed
+# step per session that the reconciler starts and that claims on start. In
+# events.jsonl 2026-11-30 07:02 to 2026-12-01 08:50 all 123 of their nudges went
+# to a session that was already awake (9 s to 2.8 h after it woke), none woke a
+# session, and the 73 to runner were never read. Under pass load they still cost
+# ~0.4 cores: cascade re-reads every bead closed in its 5 m lookback with one
+# `gc bd dep list` each (runs of 38 s p50), and every nudge spawns ~10 bd
+# processes, each a new dolt connection (bead home-manager-832c.11.28.1.1). A
+# shorter lookback is not safe: event-to-run lag reached 258 s at p99. Lift this
+# skip if Marble adds an agent that stays alive between steps and waits in its
+# session for routed work, or assigns blocked beads to such a session.
+skip = [
+  "mol-dog-stale-db",
+  "binding-snapshot",
+  "cross-rig-deps",
+  "nudge-on-route",
+  "cascade-nudge-on-blocker-close",
+]
 
 # Interim mitigation (bead home-manager-potl). The 30 m order-tracking retention
 # sweep is throughput-bound by gc 1.5.1's per-bead `bd delete` (~2.7 s a bead,

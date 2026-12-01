@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 CITY = Path(__file__).resolve().parents[1] / "city.toml"
+AGENTS = CITY.parent / "agents"
 
 
 def city():
@@ -36,6 +37,38 @@ class IdleCpuKnobs(unittest.TestCase):
         self.assertGreaterEqual(int(interval[:-1]), 10)
         # Slower, but still far below a pass step's minutes.
         self.assertLessEqual(int(interval[:-1]), 30)
+
+
+class WakeNudgeOrders(unittest.TestCase):
+    """nudge-on-route and cascade-nudge-on-blocker-close (bead home-manager-832c.11.28.1.1).
+
+    Both only wake warm-idle workers. Skipping them is safe while no Marble
+    agent waits in its session for routed work; the second test holds that.
+    """
+
+    def test_both_wake_nudge_orders_are_skipped_with_their_lift_condition(self):
+        skip = city()["orders"]["skip"]
+        self.assertIn("nudge-on-route", skip)
+        self.assertIn("cascade-nudge-on-blocker-close", skip)
+        text = CITY.read_text()
+        self.assertIn("Lift this\n# skip if Marble adds an agent that stays alive between steps", text)
+
+    def test_no_marble_agent_waits_in_its_session_for_routed_work(self):
+        agents = sorted(p for p in AGENTS.iterdir() if (p / "agent.toml").is_file())
+        self.assertEqual([p.name for p in agents], ["maintainer", "runner"])
+        for agent in agents:
+            with (agent / "agent.toml").open("rb") as handle:
+                conf = tomllib.load(handle)
+            with self.subTest(agent=agent.name):
+                self.assertLessEqual(conf.get("max_active_sessions", 1), 1)
+                if conf.get("lifecycle") == "one_shot":
+                    continue
+                # A non-one_shot agent must claim its one step on start and end
+                # its session after it, so a routed step always gets a fresh
+                # session from the reconciler instead of a nudge.
+                prompt = (agent / "prompt.template.md").read_text()
+                self.assertIn("Each session works exactly one routed step", prompt)
+                self.assertIn("gc hook --claim", prompt)
 
 
 if __name__ == "__main__":
