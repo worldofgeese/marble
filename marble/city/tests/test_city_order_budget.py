@@ -63,28 +63,23 @@ class DispatchBudget(unittest.TestCase):
 
 
 class HealthOrderCadence(unittest.TestCase):
-    """The 30 s pack health orders keep their every-second-tick cadence.
+    """The 30 s pack health orders keep their shipped interval.
 
-    A 30 s cooldown on a 30 s patrol fires every 60 s, which doctor calls
-    overdue at 45 s; 1 m slipped to every third tick (90 s). 50 s keeps the
-    60 s cadence and puts the overdue line at 75 s.
+    1m and 50s overrides were both measured slower (80-120 s between fires)
+    than the shipped 30 s (p50 60 s) on Marble's irregular patrol ticks.
     """
 
     NAMES = {"dolt-health", "beads-health", "gate-sweep"}
 
-    def test_the_30s_pack_orders_are_overridden_to_50s(self):
+    def test_the_health_orders_are_not_overridden(self):
         overrides = {
-            o["name"]: o for o in city()["orders"].get("overrides", [])
+            o["name"] for o in city()["orders"].get("overrides", [])
         }
-        self.assertLessEqual(self.NAMES, set(overrides))
-        for name in self.NAMES:
-            self.assertEqual(overrides[name].get("interval"), "50s", name)
-            self.assertNotIn("rig", overrides[name], name)
+        self.assertFalse(self.NAMES & overrides)
 
-    def test_the_comment_records_why_and_when_to_lift_it(self):
+    def test_the_comment_records_the_measurement(self):
         text = CITY.read_text()
-        self.assertIn("order-firing-current called them overdue", text)
-        self.assertIn("every third tick", text)
+        self.assertIn("pushed them to 80-120 s", text)
         self.assertIn("home-manager-00vs", text)
 
 

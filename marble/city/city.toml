@@ -41,33 +41,19 @@ skip = ["mol-dog-stale-db", "binding-snapshot"]
 # is 27 orders (21 cooldown + 6 event) and the 30 s patrol runs ceil(27/8) = 4
 # passes, a 2 m dispatch floor, so 1 m and 5 m orders were deferred by whole
 # ticks (events.jsonl 2026-12-01 01:30-03:33: 5 m orders p90 455-540 s, i.e.
-# past the 1.5x "overdue" line). ceil(27/2) = 14 is the budget that fits the
-# tightest 1 m interval in two passes; it is the lever upstream's own
-# order-dispatch-floor check names (gascity 9ba215cb59, unreleased).
+# past the 1.5x "overdue" line). ceil(27/2) = 14 fits every order of 1 m or
+# longer in two passes (the 30 s ones cannot fit any budget on a 30 s patrol);
+# it is the lever upstream's order-dispatch-floor check names (gascity
+# 9ba215cb59, unreleased). Ticks of up to 11 dispatches were seen after the raise.
 max_dispatches_per_tick = 14
 
-# dolt-health, beads-health and gate-sweep (bd/core packs) ship a 30 s
-# cooldown, but a cooldown fires only on a 30 s patrol tick that already sees
-# the interval elapsed, so they ran every second tick (p50 60 s over ~920
-# fires) and order-firing-current called them overdue past 45 s (1.5x). A 1 m
-# override made it worse: the fire lands a few seconds after the tick, so two
-# ticks later only ~58 s have passed and they slipped to every third tick
-# (87-102 s, overdue again; measured 03:38-03:49 UTC 2026-12-01). 50 s keeps
-# the same every-second-tick cadence (fires once >= 50 s have passed, with
-# 10 s of slack for tick latency) and moves the overdue line to 75 s, above
-# the old p90 of 69-74 s. Lift these if the packs or patrol_interval change
-# (bead home-manager-832c.11.9; doctor grace is upstream bead home-manager-00vs).
-[[orders.overrides]]
-name = "dolt-health"
-interval = "50s"
-
-[[orders.overrides]]
-name = "beads-health"
-interval = "50s"
-
-[[orders.overrides]]
-name = "gate-sweep"
-interval = "50s"
+# No interval overrides for the 30 s pack health orders (dolt-health,
+# beads-health, gate-sweep), on measurement (bead home-manager-832c.11.9): they
+# fire on the first patrol tick that sees the interval elapsed, and ticks here
+# are irregular (25-60 s apart, each with up to ~10 s of serial dispatch), so
+# 30 s already gives the best cadence (p50 60 s). Overriding to 1m (03:38) and
+# 50s (03:50 UTC 2026-12-01) both pushed them to 80-120 s. Doctor still calls
+# them overdue past 45 s: that is upstream (no grace), bead home-manager-00vs.
 
 # Retention (bead home-manager-832c.11.3). `gc doctor` fails the log at a
 # hardcoded 100 MB, but rotation defaults to 256 MiB, so the log crossed the
