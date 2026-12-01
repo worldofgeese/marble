@@ -300,7 +300,7 @@ class MainTest(unittest.TestCase):
     """main() runs an approved teardown and skips or fails everything else."""
 
     def run_main(self, step_bead, root_bead, step="cleanup", control=None,
-                 deps=None, control_error=None, deps_error=None):
+                 deps=None, control_error=None, deps_error=None, run_error=None):
         calls = {"set_metadata": [], "bd": [], "run": [], "skip_model_steps": []}
 
         def fake_show(bead_id):
@@ -338,6 +338,8 @@ class MainTest(unittest.TestCase):
 
         def fake_run(step_name, env, pass_dir):
             calls["run"].append(step_name)
+            if run_error is not None:
+                raise run_error
             return {"outcome": "pass", "summary": "ok"}
 
         def fake_skip_model_steps(root, why):
@@ -369,8 +371,22 @@ class MainTest(unittest.TestCase):
     def assert_failed_proof(self, calls, fragment):
         self.assertEqual(calls["run"], [])
         self.assertEqual([call[0] for call in calls["bd"]][-1], "close")
-        self.assertEqual(calls["set_metadata"][0][1], {"gc.outcome": "fail"})
+        # A failed proof is hard: retrying it cannot make the proof whole.
+        self.assertEqual(calls["set_metadata"][0][1], {
+            "gc.outcome": "fail", "gc.failure_class": "hard",
+            "gc.failure_reason": "teardown_proof"})
         self.assertIn(fragment, calls["set_metadata"][0][2])
+
+    def test_a_crash_in_run_step_is_a_hard_failure(self):
+        """home-manager-kiqk: run-step's own crash says it is not retryable."""
+        rc, calls = self.run_main(bead(STEP), bead(ROOT), step="verify",
+                                  run_error=RuntimeError("boom"))
+        self.assertEqual(rc, 0)
+        step_writes = [c for c in calls["set_metadata"] if c[0] == STEP]
+        self.assertEqual(step_writes[-1][1], {
+            "gc.outcome": "fail", "gc.failure_class": "hard",
+            "gc.failure_reason": "run_step_error"})
+        self.assertIn("did not run: boom", step_writes[-1][2])
 
     def test_allowed_settled_teardown_runs(self):
         rc, calls = self.run_main(attempt(), workflow_root(), control=cleanup_control())

@@ -13,6 +13,11 @@ This script writes the summary to the step's notes, sets gc.outcome and the
 metadata on the step (root_metadata on the pass's root bead) and closes the
 step, so the pass's finalize step can grade the run. A crash, a timeout or an
 unreadable result closes the step as failed: a step is never left open.
+Every such failure says whether it can be retried, in gc.failure_class
+(assets/exitcodes.py; home-manager-kiqk), because Gas City 1.5.1's
+[steps.retry] retries only gc.failure_class=transient: a timeout and an exit
+75 are transient, an unknown script, a crash, unreadable output and a failed
+teardown proof are hard. A step's own class, set through _common.done, wins.
 A bd call that fails is retried once; when it fails again the step is closed
 with gc.outcome=fail and the reason "run-step could not record: ..."
 (home-manager-832c.5.11). The step's result is saved in
@@ -49,6 +54,7 @@ SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import skip_model_steps  # noqa: E402
+from exitcodes import TRANSIENT, failure_class, failure_meta  # noqa: E402
 
 
 class TeardownProofError(Exception):
@@ -379,10 +385,15 @@ def run_group(argv, timeout, **kwargs):
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+def failed(summary, transient, reason):
+    """A fail result run-step makes itself, with its gc.failure_class."""
+    return {"outcome": "fail", "summary": summary, "metadata": failure_meta(transient, reason)}
+
+
 def run(step, env, pass_dir):
     script = STEPS / f"{step}.py"
     if not re.fullmatch(r"[a-z][a-z-]*", step) or not script.is_file():
-        return {"outcome": "fail", "summary": f"Unknown step script {step!r}."}
+        return failed(f"Unknown step script {step!r}.", False, "unknown_step")
     deadline = START + STEP_TIMEOUT
     env = dict(env, MARBLE_STEP_DEADLINE=f"{deadline - STEP_MARGIN:.3f}")
     limit = max(deadline - time.time(), 1)
@@ -390,7 +401,9 @@ def run(step, env, pass_dir):
         proc = run_group([sys.executable, str(script)], limit, env=env, cwd=CITY)
     except subprocess.TimeoutExpired as e:
         (pass_dir / f"{step}.stderr").write_text(e.stderr or "")
-        return {"outcome": "fail", "summary": f"Step {step} timed out after {STEP_TIMEOUT}s."}
+        # Slow, not wrong: the step's remote end (ssh, a gateway, a build)
+        # did not answer in time. Its own retry policy bounds the attempts.
+        return failed(f"Step {step} timed out after {STEP_TIMEOUT}s.", True, "step_timeout")
     (pass_dir / f"{step}.stderr").write_text(proc.stderr)
     try:
         result = json.loads(proc.stdout)
@@ -398,10 +411,16 @@ def run(step, env, pass_dir):
             raise ValueError("no outcome")
     except ValueError:
         last = (proc.stderr.strip().splitlines() or ["no output"])[-1][:300]
-        return {"outcome": "fail",
-                "summary": f"Step {step} exited {proc.returncode} without a result: {last}"}
+        return failed(f"Step {step} exited {proc.returncode} without a result: {last}",
+                      failure_class(proc.returncode) == TRANSIENT, f"no_result_exit_{proc.returncode}")
     if proc.returncode != 0:
         result["outcome"] = "fail"
+        metadata = result.get("metadata")
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        if "gc.failure_class" not in metadata:
+            metadata.update(failure_meta(failure_class(proc.returncode) == TRANSIENT,
+                                         f"exit_{proc.returncode}"))
+        result["metadata"] = metadata
     return result
 
 
@@ -434,7 +453,8 @@ def main():
     except TeardownProofError as e:
         why = f"cleanup teardown proof failed: {e}"
         print(f"run-step: {step} on {bead} does not run: {why}", file=sys.stderr)
-        if not is_closed(bead) and not finish(bead, "fail", f"Not run: {why}.", f"Not run: {why}."):
+        if not is_closed(bead) and not finish(bead, "fail", f"Not run: {why}.", f"Not run: {why}.",
+                                              failure_meta(False, "teardown_proof")):
             return 1
         return 0
     # A pass whose model pick failed (marble.failure) skips its other steps,
@@ -475,7 +495,7 @@ def main():
         try:
             result = run(step, env, pass_dir)
         except Exception as e:  # never leave the step open
-            result = {"outcome": "fail", "summary": f"Step {step} did not run: {e}"}
+            result = failed(f"Step {step} did not run: {e}", False, "run_step_error")
         try:
             saved.write_text(json.dumps(result))
         except (OSError, TypeError, ValueError) as e:
