@@ -24,7 +24,10 @@ the oldest first, starts none after STALE_DEADLINE seconds and leaves the rest
 to the next pass; survey/stale.json records every decision before the first
 Forgejo call and after each one, so a killed step still leaves its audit.
 Captures older than the newest ten are deleted; every pass keeps its
-pattern list (survey/patterns.json).
+pattern list (survey/patterns.json). A capture is redacted as it is written
+(_redact.py, bead home-manager-832c.11.27): the pass directory is read by the
+model and backed up, so bearer tokens, API keys, JWTs, `password=` fields and
+URL secrets never reach it raw.
 
 mother, the Synology NAS, is surveyed read-only through its forced command
 (mother.py, ADR-0005; bead home-manager-832c.12.3): its health and units go to
@@ -48,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLError,  # noqa: E402
                      done, forgejo, forgejo_all, host)
 import mother  # noqa: E402
+from _redact import redact, redact_bytes  # noqa: E402
 
 LABEL = "log-pattern"
 KEEP_CAPTURES = 10
@@ -151,11 +155,28 @@ def capture(logs_dir):
         raise RuntimeError(f"log capture over SSH failed (exit {proc.returncode}): "
                            f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
     logs_dir.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
-        tar.extractall(logs_dir, filter="data")
+    extract_redacted(proc.stdout, logs_dir)
     warnings = proc.stderr.decode(errors="replace").strip().splitlines()
     containers = json.loads((logs_dir / "containers.json").read_text())
     return containers, [w for w in warnings if w.startswith("podman logs failed")]
+
+
+def extract_redacted(tar_bytes, logs_dir):
+    """Write the capture's files into logs_dir, each redacted before it touches
+    the disk; the number of values masked. tarfile's data filter still vets
+    every member (no absolute paths, links or escapes from logs_dir)."""
+    masked = 0
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
+        for member in tar:
+            member = tarfile.data_filter(member, str(logs_dir))
+            if not member.isfile():
+                continue
+            data, n = redact_bytes(tar.extractfile(member).read())
+            masked += n
+            out = logs_dir / member.name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+    return masked
 
 
 def scan(name, log, patterns, lines):
@@ -198,6 +219,7 @@ def survey_mother(logs_dir, collect=mother.collect):
     for unit, text in journals.items():
         out = logs_dir / mother.HOST / f"{unit}.log"
         out.parent.mkdir(parents=True, exist_ok=True)
+        text = redact(text)[0]
         out.write_text(text)
         scan(f"{mother.HOST}/{unit}", text.splitlines(), patterns, lines)
     data["problem_lines"], data["patterns"] = sum(lines.values()), len(patterns)
