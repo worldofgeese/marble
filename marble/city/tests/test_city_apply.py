@@ -162,5 +162,56 @@ class CityApplyTest(unittest.TestCase):
         self.assertFalse(self.city.exists())
 
 
+    def test_uncommitted_edits_are_not_applied(self):
+        """A dirty tracked file and an untracked one: the commit is applied, and
+        the manifest names exactly the committed files (home-manager-832c.5.10)."""
+        head = git(self.r.newer, "rev-parse", "HEAD")
+        write(self.r.newer / "marble/city/assets/steps/thing.py", "DIRTY = True\n")
+        write(self.r.newer / "marble/city/orders/stray.toml", "kind = 'stray'\n")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer, sha=head)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("uncommitted changes", out.stderr)
+        self.assertEqual((self.city / "assets/steps/thing.py").read_text(), "NEW = True\n")
+        self.assertFalse((self.city / "orders/stray.toml").exists())
+        listed = (self.city / ".marble-applied").read_text().splitlines()
+        committed = git(self.r.newer, "ls-tree", "-r", "--name-only", head, "marble/city").splitlines()
+        self.assertEqual(listed, [f"# source {head}"] + [p[len("marble/city/"):] for p in committed])
+        # --check compares the live city with the commit, not with the dirty tree.
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("no drift", check.stdout)
+
+    def test_check_sees_live_drift_that_the_dirty_tree_shares(self):
+        head = git(self.r.newer, "rev-parse", "HEAD")
+        self.r.run(self.r.stale, self.city, src=self.r.newer, sha=head)
+        write(self.r.newer / "marble/city/assets/steps/thing.py", "DIRTY = True\n")
+        write(self.city / "assets/steps/thing.py", "DIRTY = True\n")
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 1, check.stdout + check.stderr)
+        self.assertIn("DRIFT    assets/steps/thing.py", check.stdout)
+
+    def test_a_rotation_change_says_a_restart_is_needed(self):
+        head = git(self.r.newer, "rev-parse", "HEAD")
+        self.r.run(self.r.stale, self.city, src=self.r.newer, sha=head)
+        write(self.r.newer / "marble/city/city.toml",
+              "version = 1\n[events.rotation]\nmax_size = 10\n")
+        self.r.commit(self.r.newer, "v3")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer,
+                         sha=git(self.r.newer, "rev-parse", "HEAD"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("restart needed", out.stdout)
+        again = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertNotIn("restart needed", again.stdout)
+
+    def test_modes_match_a_checkout(self):
+        write(self.r.newer / "marble/city/assets/run.sh", "#!/bin/sh\n", mode=0o755)
+        self.r.commit(self.r.newer, "v3")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for rel in ("assets/run.sh", "city.toml"):
+            self.assertEqual(oct((self.city / rel).stat().st_mode & 0o777),
+                             oct((self.r.newer / "marble/city" / rel).stat().st_mode & 0o777))
+
+
 if __name__ == "__main__":
     unittest.main()

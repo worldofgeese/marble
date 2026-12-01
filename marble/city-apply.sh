@@ -44,9 +44,25 @@ if [ -n "$expected" ] && [ "$head" != "$expected" ]; then
   exit 3
 fi
 
+# Apply the commit, never the working tree (home-manager-832c.5.10): a model
+# session still writing in the worktree must not ship uncommitted edits under
+# $head's name. The files come from `git archive $head`, unpacked with the
+# umask like a checkout, so --check compares the live city with the commit too.
 cd "$repo"
-mapfile -t tracked < <(git ls-files "$src" | sed "s|^$src/||")
-[ "${#tracked[@]}" -gt 0 ] || { echo "no tracked files under $src in $repo" >&2; exit 2; }
+mapfile -t tracked < <(git ls-tree -r --name-only "$head" -- "$src" | sed "s|^$src/||")
+[ "${#tracked[@]}" -gt 0 ] || { echo "no tracked files under $src in $repo at $head" >&2; exit 2; }
+if [ -n "$(git status --porcelain --untracked-files=no -- "$src")" ]; then
+  echo "note: $repo has uncommitted changes under $src; they are not applied, $head is" >&2
+fi
+tree=$(mktemp -d)
+trap 'rm -rf -- "$tree"' EXIT
+git archive --format=tar "$head" -- "$src" | tar -x --no-same-owner --no-same-permissions -C "$tree"
+src=$tree/$src
+
+# [events.rotation] in city.toml is read at start, not on `gc reload`.
+rotation() { [ -f "$1" ] && awk '/^\[/{on=($0=="[events.rotation]")} on' "$1"; }
+restart=0
+[ "$(rotation "$src/city.toml")" = "$(rotation "$city/city.toml")" ] || restart=1
 
 changed=0
 for rel in "${tracked[@]}"; do
@@ -92,3 +108,6 @@ case "$mode" in
   --init) cd "$city" && gc init --name marble --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city" ;;
   apply) if [ "$changed" = 1 ]; then gc --city "$city" reload; else echo "nothing to apply"; fi ;;
 esac
+if [ "$restart" = 1 ]; then
+  echo "restart needed: [events.rotation] in city.toml changed, and gc reads it only at start"
+fi
