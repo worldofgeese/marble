@@ -60,6 +60,17 @@ class Mounts(unittest.TestCase):
                           f"{target}:ro,Z\n", section)
             self.assertTrue((REPO / "marble" / name).is_file())
 
+    def test_ssh_config_names_where_the_host_forced_command_lives(self):
+        # home-manager-832c.12.21: a review read ~/.ssh/authorized_keys, found no
+        # command=, and reported the forced command missing; it lives in
+        # authorized_keys.d/marble and is the logging-only marble/host-shell.sh.
+        comment = (REPO / "marble" / "ssh_config").read_text().split("\nHost ", 1)[0]
+        self.assertIn("~/.ssh/authorized_keys.d/marble", comment)
+        self.assertIn("marble/host-shell.sh", comment)
+        self.assertIn("journalctl -t marble -g '^ssh: '", comment)
+        shell = (REPO / "marble" / "host-shell.sh").read_text()
+        self.assertIn("logger -t marble --size 65536 -- \"ssh: $cmd\"\nexec bash -c \"$cmd\"", shell)
+
     def test_entrypoint_mounts_from_the_checkout_and_uses_marbles_token(self):
         # home-manager-832c.12.10.1: Forgejo as user marble, never the kypris token.
         section = marble_section()
