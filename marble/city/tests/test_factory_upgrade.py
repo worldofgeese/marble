@@ -94,11 +94,14 @@ TAR = r"""#!/usr/bin/env bash
 printf 'tar %s\n' "$*" >> "$STUB_LOG"
 src=
 prev=
+reading=0
 for arg in "$@"; do
   [ "$prev" = "-C" ] && src=$arg
+  [ "$arg" = "-cf" ] && reading=1
   prev=$arg
 done
-if [ -n "${STUB_CHANGING_NOMS:-}" ] && [ -e "$src/${STUB_CHANGING_NOMS#./}" ]; then
+# Only the reading side sees a live file change, never the extracting one.
+if [ -n "${STUB_CHANGING_NOMS:-}" ] && [ "$reading" = 1 ] && [ -e "$src/${STUB_CHANGING_NOMS#./}" ]; then
   excluded=0
   list=
   prev=
@@ -476,6 +479,49 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.splitlines()[0], "ok copied the factory's volumes")
         self.assertEqual((root / "to" / "work" / rel).read_text(), rel)
+
+    def test_live_event_log_append_is_a_whole_line_prefix(self):
+        # Bead home-manager-832c.11.36: the live supervisor and city append to
+        # .gc/events.jsonl every few seconds, so tar can see either log grow
+        # ("file changed as we read it"). That copy is a prefix of an
+        # append-only log and must not fail the rehearsal as hard (78). A
+        # prefix may end inside a line; a scratch rehearsal showed gc then
+        # glues its next event onto it, so the copy keeps whole lines only.
+        for volume, rel in (("home", ".gc/events.jsonl"), ("work", "city/.gc/events.jsonl")):
+            with self.subTest(rel=rel):
+                root = self.tree()
+                log = root / "from" / volume / rel
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text('{"seq":1}\n{"seq":2}\n{"seq":3,"type":"order.comp')
+                proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(f"tar: ./{rel}: file changed as we read it", proc.stderr)
+                self.assertEqual(proc.stdout.splitlines()[0], "ok copied the factory's volumes")
+                self.assertEqual((root / "to" / volume / rel).read_text(), '{"seq":1}\n{"seq":2}\n')
+
+    def test_whole_line_event_log_is_copied_unchanged(self):
+        root = self.tree()
+        for volume, rel in (("home", ".gc/events.jsonl"), ("work", "city/.gc/events.jsonl")):
+            log = root / "from" / volume / rel
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text('{"seq":1}\n')
+        (root / "from" / "work" / "city/.gc/events.jsonl.lock").write_text("")
+        proc, _ = self.rehearsal(tar_root=root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for volume, rel in (("home", ".gc/events.jsonl"), ("work", "city/.gc/events.jsonl")):
+            self.assertEqual((root / "to" / volume / rel).read_text(), '{"seq":1}\n')
+
+    def test_other_live_gc_file_change_is_still_hard(self):
+        # Only the event logs are tolerated: a similar name is not.
+        for volume, rel in (("work", "city/.gc/events.jsonl.lock"), ("home", ".gc/supervisor.toml"),
+                            ("work", "city/sub/.gc/events.jsonl")):
+            with self.subTest(rel=rel):
+                root = self.tree()
+                path = root / "from" / volume / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x")
+                proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+                self.assertEqual(proc.stdout, LIVE_CHANGE)
 
     def test_other_live_store_change_is_reported_as_retryable(self):
         root = self.tree()

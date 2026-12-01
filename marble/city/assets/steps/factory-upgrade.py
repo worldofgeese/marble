@@ -67,6 +67,11 @@ copy_volumes() {
   # reads it. Dolt appends checksummed records into zeroed space at its end, so
   # the copy is the store as a crash would leave it, and the migration, the
   # store read, gc doctor and the rollback below run on exactly that copy.
+  # The supervisor's and the city's .gc/events.jsonl are append-only and grow
+  # every few seconds, so tar may see either change: the copy is then a prefix
+  # of the log. gc reads a log whose last line is torn, but appends its next
+  # event to that line (scratch rehearsal, bead home-manager-832c.11.36), so
+  # the copy drops any partial last line and keeps whole events only.
   cleanup
   copy_why="podman could not run the copy"
   podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null || return 75
@@ -83,9 +88,12 @@ copy_volumes() {
           printf "%s\n" "$changed" | grep -qv "/\.dolt\(/\|$\)" && exit 78
           exit 75
         };
-        tol=;
+        tol="tar: \./\(city/\)\?\.gc/events\.jsonl: file changed as we read it";
         tar -C /from/home -cf - --exclude=./.beads/eventsData --exclude=./.gc/cache --exclude=./.gc/*.sock . 2>"$err" | tar -C /to/home -xpf -; st "${PIPESTATUS[@]}";
         tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/runtime/core.control-dispatcher-trace.log --exclude=./city/.gc/runtime/packs --exclude=./city/.beads/eventsData --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup --exclude=*/.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv --exclude=*/.dolt/noms/journal.idx --exclude=*/.dolt/noms/manifest . 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}";
+        for f in /to/home/.gc/events.jsonl /to/work/city/.gc/events.jsonl; do
+          if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then truncate -s "-$(tail -n 1 "$f" | wc -c)" "$f" || exit 1; fi;
+        done;
         hot=$(mktemp) && (cd /from/work && for n in manifest journal.idx vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv; do find . -path "*/.dolt/noms/$n" -print0 || exit 1; done) >"$hot" || exit 1;
         tol="tar: .*/\.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv: file changed as we read it";
         tar -C /from/work --null --no-recursion -T "$hot" -cf - 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}"'
