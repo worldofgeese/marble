@@ -7,14 +7,16 @@
 # catalog therefore costs the city one render per check and no pass, no model
 # call, and no gateway write.
 #
-# The cooldown bounds what the catalog TTL cannot: a provider that adds or drops
-# a model would otherwise re-fire this order on every check until someone reads
-# it. One hour still picks up a new free model the same day.
+# Gas City 1.5.1 has no cooldown for a condition order (a `cooldown` key here
+# was ignored and the order re-fired within a minute of every close, bead
+# home-manager-832c.10.15). The check holds the interval itself: --status is
+# not due within model_rank.MIN_INTERVAL (1h) of the last run's catalog step,
+# and not while a pass or request is open or a scheduled pass is due
+# (assets/order-check.py background_waits, bead home-manager-832c.11.17).
 [order]
 description = "Re-rank the free-model combo while the stored ranking is stale"
 formula = "model-rank"
 trigger = "condition"
 check = "python3 assets/model_rank.py --status"
 check_timeout = "60s"
-cooldown = "1h"
 schema = 1

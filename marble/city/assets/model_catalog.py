@@ -14,7 +14,9 @@ Only when the gateway's block for a provider is stale (or absent) does this
 script ask that provider's own models endpoint; its answer can fill the block,
 never retire a model. Retirement needs the gateway to answer: a model missing
 from a provider the gateway listed is moved to `retired` with the day it went,
-and a model that comes back is un-retired.
+and a model that comes back is un-retired. A provider with no such endpoint
+(cloudflare-ai) has nothing to ask: its block records the check with source
+`allowlist`, so a fixed list never keeps the catalog stale.
 
     model_catalog.py               refresh the catalog
     model_catalog.py --check       fetch, then diff against the stored catalog
@@ -63,6 +65,10 @@ UPSTREAM = {
     "cohere": {"url": "https://api.cohere.com/v1/models", "auth": "bearer"},
     "kilo-gateway": {"url": "https://api.kilo.ai/api/gateway/models", "auth": "bearer"},
 }
+# The source of a provider block nothing can list: neither the gateway's model
+# map nor an UPSTREAM endpoint names its models, so its allowlist entry is the
+# whole, fixed list and a check can only record that it was looked at.
+UNLISTED = "allowlist"
 
 
 class Unusable(Exception):
@@ -302,6 +308,16 @@ def refresh(state=STATE, gateway=None, secrets=SECRETS, moment=None):
             continue
         block = providers.get(provider) or {}
         if not due(block, moment):
+            continue
+        if provider not in UPSTREAM:
+            # Nothing lists this provider's models (cloudflare-ai, bead
+            # home-manager-832c.10.15): the allowlist is its fixed list. Record
+            # that it was checked, so the catalog can be fresh and the ranking
+            # order is not due forever.
+            providers[provider] = {"ok": True, "checked": stamp(moment),
+                                   "source": UNLISTED,
+                                   "models": list(block.get("models") or []),
+                                   "retired": block.get("retired") or [], "error": None}
             continue
         ids, why = fetch_upstream(provider, secrets_of.get(provider), of, secrets)
         if ids:

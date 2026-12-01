@@ -18,6 +18,8 @@ checked-in evidence and the pass's own tier file still produce a ranking.
     model_rank.py                 render, write model-ranking.json and *.prev.json
     model_rank.py --check         compare the stored ranking with a fresh render
     model_rank.py --status        the condition order's check: exit 0 = a pass is due
+                                  (never within MIN_INTERVAL of the last run, nor
+                                  while a pass or request is open or due)
     model_rank.py --needs-classify  the model step's gate: the ids no rule covers
 
 Exit codes, shared with the condition order and the pass steps:
@@ -34,7 +36,8 @@ import ast
 import json
 import os
 import sys
-from datetime import date, timedelta
+import importlib.util
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
@@ -49,6 +52,10 @@ CATALOG_FILE = STATE / "catalog.json"
 TIERS_FILE = STATE / "tiers.json"
 
 TTL_DAYS = 90
+# The order's real minimum interval (bead home-manager-832c.10.15): Gas City
+# 1.5.1 reads no cooldown on a condition order, so --status holds a due ranking
+# back until this long after the last run's catalog step started.
+MIN_INTERVAL = timedelta(hours=1)
 SCHEMA = 1
 
 
@@ -383,6 +390,39 @@ def stale_reasons(document, catalog, table, tiers, state=STATE):
     return reasons
 
 
+def pass_gate():
+    """Why model-rank must yield to a pass or request now, or None.
+
+    assets/order-check.py owns the one-workflow-at-a-time rule; an error reads
+    as "wait", as every order check does (bead home-manager-832c.11.17)."""
+    try:
+        name = "order_check"
+        module = sys.modules.get(name)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(name, ASSETS / "order-check.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[name] = module
+        return module.background_waits()
+    except Exception as e:  # noqa: BLE001 - any failure holds the order back
+        return f"the pass gate could not be read ({type(e).__name__})"
+
+
+def hold(catalog, now=None):
+    """Why a due ranking still waits: the minimum interval, then the passes."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        last = datetime.strptime((catalog or {}).get("updated") or "",
+                                 "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        last = None
+    if last and now - last < MIN_INTERVAL:
+        after = (last + MIN_INTERVAL).strftime("%H:%M:%SZ")
+        return f"the last run started {last.strftime('%H:%M:%SZ')}; the next not before {after}"
+    waits = pass_gate()
+    return f"waits: {waits}" if waits else None
+
+
 def summary(document):
     counts = document["counts"]
     head = document["head"] or "none"
@@ -432,6 +472,10 @@ def main(argv=None):
             if reasons:
                 for line in reasons:
                     print(f"model-rank: {line}")
+                held = hold(catalog)
+                if held:
+                    print(f"model-rank: due, but {held}")
+                    return 1
                 return 0
             print("model-rank: ranking is current: " + summary(document))
             return 1

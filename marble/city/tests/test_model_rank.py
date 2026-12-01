@@ -25,6 +25,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -106,6 +107,9 @@ class State(unittest.TestCase):
         self.state.mkdir()
         self.evidence = self.root / "model-rank.json"
         self.evidence.write_text(json.dumps(evidence_table()))
+        gate = mock.patch.object(model_rank, "pass_gate", return_value=None)
+        gate.start()
+        self.addCleanup(gate.stop)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -301,6 +305,32 @@ class Staleness(State):
         (self.state / "catalog.json").write_text(json.dumps(document))
         self.assertEqual(self.run_cli("--status"), 0)
 
+    def due_ranking(self, updated):
+        doc = catalog()
+        doc["updated"] = updated
+        self.store(doc)  # no stored ranking: due
+
+    def test_a_due_ranking_waits_out_the_minimum_interval(self):
+        now = datetime.now(timezone.utc)
+        self.due_ranking((now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.run_cli("--status"), 1)
+        self.due_ranking((now - timedelta(minutes=61)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.run_cli("--status"), 0)
+
+    def test_a_due_ranking_yields_to_an_open_or_due_pass(self):
+        self.due_ranking("2026-11-22T00:00:00Z")
+        with mock.patch.object(model_rank, "pass_gate", return_value="ma-x is open"):
+            self.assertEqual(self.run_cli("--status"), 1)
+        self.assertEqual(self.run_cli("--status"), 0)
+
+    def test_an_unreadable_pass_gate_holds_the_ranking_back(self):
+        self.due_ranking("2026-11-22T00:00:00Z")
+        mock.patch.stopall()
+        with mock.patch.object(model_rank, "ASSETS", self.root):  # no order-check.py
+            sys.modules.pop("order_check", None)
+            self.assertIn("could not be read", model_rank.pass_gate())
+            self.assertEqual(self.run_cli("--status"), 1)
+
     def test_a_ranking_from_yesterday_is_current_because_only_the_inputs_count(self):
         self.vouch_everything()
         self.assertEqual(self.run_cli("--render", "--today", "2026-11-29"), 0)
@@ -448,6 +478,50 @@ class Catalog(unittest.TestCase):
         self.assertIn("gemini: older than 72h", merged["stale_reasons"])
 
 
+class Unlisted(unittest.TestCase):
+    """A provider nothing lists (cloudflare-ai) is checked, not stale forever
+    (bead home-manager-832c.10.15)."""
+
+    def test_a_provider_without_a_listing_is_fresh_after_one_refresh(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "catalog.json").write_text(json.dumps({"providers": {
+            "cloudflare-ai": {"ok": False, "checked": "2026-11-30T00:00:00Z",
+                              "source": "none", "models": [],
+                              "error": "no upstream endpoint known"}}}))
+        of = model_catalog.applier()
+        defs = {"gateway": "http://gw.invalid", "connections": [
+            {"provider": "groq", "secret": "g"},
+            {"provider": "cloudflare-ai", "secret": "c"}]}
+        entries = [("groq", ["groq/gpt-oss"]),
+                   ("cloudflare-ai", ["cloudflare-ai/@cf/meta/llama"])]
+
+        class Api:
+            base = "http://gw.invalid"
+            opener = None
+
+            def __init__(self, *_):
+                pass
+
+            def login(self):
+                pass
+
+        answer = ("/api/pricing/models", {"groq": ["gpt-oss"]}, False)
+        with mock.patch.object(of, "read_defs", return_value=defs), \
+                mock.patch.object(of, "read_providers", return_value=entries), \
+                mock.patch.object(of, "read_secret", return_value=PLACEHOLDER), \
+                mock.patch.object(of, "Api", Api), \
+                mock.patch.object(model_catalog, "fetch_gateway", return_value=answer), \
+                mock.patch.object(model_catalog, "fetch_upstream") as upstream:
+            document = model_catalog.refresh(tmp, secrets=tmp)
+        upstream.assert_not_called()
+        block = document["providers"]["cloudflare-ai"]
+        self.assertTrue(block["ok"])
+        self.assertEqual(block["source"], model_catalog.UNLISTED)
+        self.assertIsNone(block["error"])
+        self.assertFalse(document["stale"], document["stale_reasons"])
+        self.assertEqual(document["retry"], [])
+
+
 class Wiring(unittest.TestCase):
     """The city primitives that carry the ranking: order, formula, steps, mount."""
 
@@ -490,7 +564,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(order["trigger"], "condition")
         self.assertEqual(order["check"], "python3 assets/model_rank.py --status")
         self.assertEqual(order["formula"], "model-rank")
-        self.assertIn("cooldown", order)
+        # gc 1.5.1 ignores cooldown on a condition order; the check holds it.
+        self.assertNotIn("cooldown", order)
+        self.assertEqual(model_rank.MIN_INTERVAL, timedelta(hours=1))
 
     def test_the_marble_unit_mounts_the_password_the_applier_needs(self):
         text = (CITY.parents[1] / "openclaw.quadlets").read_text()

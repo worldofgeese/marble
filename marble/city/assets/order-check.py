@@ -14,6 +14,11 @@ orders, and this check fires one only while no pass or request is open:
         started since <from>: a pass that comes due during a request starts
         when the request ends, if that is before <until>.
 
+A background workflow (model-rank) never holds a pass or a request back: a long
+one must not eat a scheduled window (bead home-manager-832c.11.17). It yields
+instead: model_rank.py --status asks background_waits() and stays not due while
+a pass or request is open or a scheduled pass is due.
+
 Exit 0 fires the order. Any error is "not due": the next tick checks again.
 """
 import json
@@ -32,6 +37,8 @@ TOKEN = Path("/run/secrets/factory_forgejo_token")
 # Only Tao's account opens requests: OpenClaw files them as kypris. Anyone
 # else's issue, labelled or not, is never a request.
 REQUESTER = "kypris"
+# Workflows that yield to the passes and requests instead of holding them back.
+BACKGROUND = {"model-rank"}
 
 
 def created(bead):
@@ -61,6 +68,28 @@ def scheduled_passes():
             yield args[3], args[4], args[5]
 
 
+def foreground(listed):
+    """The open workflows a pass or request waits for: not the background ones."""
+    return [b["id"] for b, name in listed if name not in BACKGROUND]
+
+
+def background_waits(now=None, listed=None, history=None):
+    """Why a background workflow must not start now, or None when it may."""
+    now = now or datetime.now(timezone.utc)
+    busy = foreground(workflows() if listed is None else listed)
+    if busy:
+        return f"{', '.join(busy)} is open"
+    if history is None:
+        roots = []
+
+        def history():
+            if not roots:
+                roots.extend(workflows(include_closed=True))
+            return roots
+    due = [f for f, s, u in scheduled_passes() if pass_due(now, history, f, s, u)]
+    return f"{due[0]} is due" if due else None
+
+
 def open_requests():
     req = urllib.request.Request(
         f"{FORGEJO}/issues?state=open&type=issues&labels=marble&created_by={REQUESTER}&limit=50",
@@ -79,7 +108,7 @@ def main(argv):
             roots.extend(workflows(include_closed=True))
         return roots
 
-    busy = [b["id"] for b, _ in workflows()]
+    busy = foreground(workflows())
     if busy:
         print(f"waits: {', '.join(busy)} is open")
         return 1
