@@ -19,7 +19,11 @@ the pattern but never a raw log line; a pattern that already has an issue,
 open or closed, gets none. An issue the survey opened is closed after 7
 consecutive passes without the pattern, and reopened (never duplicated) when
 the pattern returns; only issues whose body carries the pattern marker are
-touched. Captures older than the newest ten are deleted; every pass keeps its
+touched. A pass applies at most MAX_STALE_ACTIONS of these, reopens and then
+the oldest first, starts none after STALE_DEADLINE seconds and leaves the rest
+to the next pass; survey/stale.json records every decision before the first
+Forgejo call and after each one, so a killed step still leaves its audit.
+Captures older than the newest ten are deleted; every pass keeps its
 pattern list (survey/patterns.json).
 """
 import collections
@@ -30,6 +34,7 @@ import re
 import shutil
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,6 +46,15 @@ KEEP_CAPTURES = 10
 # Consecutive passes that ran the survey without matching a pattern, after
 # which the survey closes the issue it opened for that pattern.
 STALE_AFTER = 7
+# The stale drain's share of the step (bead home-manager-832c.11.10): pass
+# ma-c3510 had ~350 issues to close at ~1.8 s each and run-step killed the
+# step at 270 s. At most MAX_STALE_ACTIONS close/reopen actions per pass, and
+# none started after STALE_DEADLINE seconds of the step; the rest wait for the
+# next pass.
+MAX_STALE_ACTIONS = 60
+STALE_DEADLINE = 170
+clock = time.monotonic
+START = clock()
 # Part of every pattern id. A change to the matching or stripping below gives
 # the patterns it affects new ids (and new issues); bumping VERSION would re-key
 # every pattern and duplicate every issue.
@@ -257,46 +271,106 @@ def reopen_comment(a):
             f"({n} line{'' if n == 1 else 's'}, `{a['file']}`). Reopening this issue.")
 
 
-def apply_actions(actions):
-    """Comment, then change the issue state. A dry run only reports the intent."""
+def stale_path():
+    return PASS_DIR / "survey" / "stale.json"
+
+
+def record_of(a):
+    record = {"action": a["action"], "issue": a["issue"], "id": a["id"],
+              "result": a.get("result", "pending")}
+    if a["action"] == "close":
+        record.update(last_pass=a["last_pass"], last_file=a["last_file"],
+                      silent=a["silent"], passes=a["passes"])
+    else:
+        record.update({"pass": a["pass"], "lines": a["lines"], "file": a["file"]})
+    return record
+
+
+def write_stale(actions, skipped, errors, deferred=(), state="complete"):
+    """The pass's close/reopen decisions, for the report and for a rerun's audit.
+
+    apply_actions writes it before its first Forgejo call (state "running",
+    every action "pending") and again after every step of every action, so a
+    step killed mid-drain still leaves the record of what it did. Atomic: a
+    kill during the write leaves the previous record, never half a file."""
+    out = stale_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps({
+        "pass": PASS, "dry_run": DRY_RUN, "state": state,
+        "actions": [record_of(a) for a in actions],
+        "deferred": [{"action": a["action"], "issue": a["issue"], "id": a["id"]}
+                     for a in deferred],
+        "skipped": skipped, "errors": errors}, indent=1) + "\n")
+    tmp.replace(out)
+
+
+def earlier_results():
+    """issue -> (action, result) from this pass's own stale.json: a rerun of the
+    step after a kill between an issue's comment and its state change does not
+    comment twice."""
+    try:
+        data = json.loads(stale_path().read_text())
+        return {r["issue"]: (r["action"], r["result"]) for r in data.get("actions", [])
+                if isinstance(r, dict) and "issue" in r}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def budget(actions):
+    """The actions this pass applies, and the ones it defers to the next pass.
+
+    Reopens first (a returned pattern is news), then the oldest issues. At most
+    MAX_STALE_ACTIONS per pass: the next pass recomputes the same decisions from
+    Forgejo's state and the kept history, so whatever is deferred is picked up
+    there, and an issue closed here is no longer open to be acted on again."""
+    order = sorted(actions, key=lambda a: (a["action"] != "reopen", a["issue"]))
+    return order[:MAX_STALE_ACTIONS], order[MAX_STALE_ACTIONS:]
+
+
+def apply_actions(actions, skipped=()):
+    """Comment, then change the issue state. A dry run only reports the intent.
+
+    Stops starting new actions once STALE_DEADLINE seconds of the step have
+    passed (each action is two Forgejo calls of at most 30 s, so the step stays
+    inside run-step's STEP_TIMEOUT); the rest are deferred like those over the
+    cap. Returns (acted, errors, deferred)."""
+    skipped = list(skipped)
+    planned, deferred = budget(actions)
+    before = earlier_results()
     acted, errors = [], []
-    for a in actions:
-        body = close_comment(a) if a["action"] == "close" else reopen_comment(a)
-        a["body"] = body
+    for a in planned:
+        a["body"] = close_comment(a) if a["action"] == "close" else reopen_comment(a)
+    write_stale(planned, skipped, errors, deferred, state="running")
+    for index, a in enumerate(planned):
+        if not DRY_RUN and clock() - START > STALE_DEADLINE:
+            rest = planned[index:]
+            planned = planned[:index]
+            deferred = rest + deferred
+            break
         if DRY_RUN:
             a["result"] = "dry-run"
             acted.append(a)
+            write_stale(planned, skipped, errors, deferred, state="running")
             continue
+        issue = f"/repos/{REPO}/issues/{a['issue']}"
         try:
-            forgejo("POST", f"/repos/{REPO}/issues/{a['issue']}/comments", {"body": body})
-            forgejo("PATCH", f"/repos/{REPO}/issues/{a['issue']}",
+            if before.get(a["issue"]) != (a["action"], "commented"):
+                forgejo("POST", f"{issue}/comments", {"body": a["body"]})
+            a["result"] = "commented"
+            write_stale(planned, skipped, errors, deferred, state="running")
+            forgejo("PATCH", issue,
                     {"state": "closed" if a["action"] == "close" else "open"})
         except (HTTPError, URLError, OSError) as e:
+            a.setdefault("result", "error")  # "commented" when only the state change failed
             errors.append({"issue": a["issue"], "action": a["action"], "error": str(e)})
+            write_stale(planned, skipped, errors, deferred, state="running")
             continue
         a["result"] = "done"
         acted.append(a)
-    return acted, errors
-
-
-def write_stale(acted, skipped, errors):
-    """The pass's close/reopen decisions, for the report and for a rerun's audit."""
-    records = []
-    for a in acted:
-        record = {"action": a["action"], "issue": a["issue"], "id": a["id"],
-                  "result": a["result"]}
-        if a["action"] == "close":
-            record.update(last_pass=a["last_pass"], last_file=a["last_file"],
-                          silent=a["silent"], passes=a["passes"])
-        else:
-            record.update({"pass": a["pass"], "lines": a["lines"],
-                           "file": a["file"]})
-        records.append(record)
-    out = PASS_DIR / "survey" / "stale.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"pass": PASS, "dry_run": DRY_RUN,
-                               "actions": records, "skipped": skipped,
-                               "errors": errors}, indent=1) + "\n")
+        write_stale(planned, skipped, errors, deferred, state="running")
+    write_stale(planned, skipped, errors, deferred)
+    return acted, errors, deferred
 
 
 def fence(text):
@@ -366,12 +440,11 @@ def main():
     (PASS_DIR / "survey" / "opened.json").write_text(
         json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
-    closed, reopened, skipped, errors = [], [], [], []
+    closed, reopened, skipped, errors, deferred = [], [], [], [], []
     try:
         history = pass_history(PASS_DIR.parent, patterns)
         actions, skipped = stale_actions(listed, patterns, history)
-        acted, errors = apply_actions(actions)
-        write_stale(acted, skipped, errors)
+        acted, errors, deferred = apply_actions(actions, skipped)
         closed = [a for a in acted if a["action"] == "close"]
         reopened = [a for a in acted if a["action"] == "reopen"]
     except (HTTPError, URLError, OSError) as e:
@@ -402,13 +475,18 @@ def main():
                 if group:
                     summary.append(verb + ": " + ", ".join(
                         f"{FORGEJO_WEB}/{REPO}/issues/{a['issue']}" for a in group))
+    if deferred:
+        summary.append(f"Deferred {len(deferred)} stale pattern action(s) to the next pass "
+                       f"(at most {MAX_STALE_ACTIONS} per pass, none after "
+                       f"{STALE_DEADLINE}s).")
     summary += [f"Left issue #{s['issue']} open: {s['reason']}." for s in skipped]
     summary += [f"Could not {e['action']} #{e.get('issue', '?')}: {e['error']}" for e in errors]
     summary += [f"Warning: {w}" for w in warnings]
     metadata = {"marble.containers": len(containers), "marble.problem_lines": sum(lines.values()),
                 "marble.patterns": len(patterns), "marble.new_patterns": len(opened),
                 "marble.closed_patterns": len(closed),
-                "marble.reopened_patterns": len(reopened)}
+                "marble.reopened_patterns": len(reopened),
+                "marble.deferred_patterns": len(deferred)}
     if failed is not None:
         summary.append(f"Stopped opening issues after {len(opened)}: {failed}")
         done("fail", "\n".join(summary), metadata)

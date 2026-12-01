@@ -225,5 +225,131 @@ class StaleTest(unittest.TestCase):
         self.assertEqual({a["result"] for a in store["actions"]}, {"dry-run"})
 
 
+class Killed(BaseException):
+    """run-step's timeout: the process dies mid-call, no except clause runs."""
+
+
+def many(n, start=100):
+    return [issue(start + i, f"v1:{start + i:016x}", "open") for i in range(n)]
+
+
+class DrainBudgetTest(unittest.TestCase):
+    """Bead home-manager-832c.11.10: pass ma-c3510 timed out draining ~350
+    stale issues and left no stale.json."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "passes"
+        self.issues = many(400)
+        make_history_ids(self.root, [i["number"] for i in self.issues], 7)
+        (self.root / CURRENT / "survey").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def store(self):
+        return json.loads((self.root / CURRENT / "survey" / "stale.json").read_text())
+
+    def test_400_stale_issues_stay_under_the_cap_and_write_the_record(self):
+        client = ForgejoStub(self.issues)
+        result = run_main(self.root, client, [])
+        cap = survey.MAX_STALE_ACTIONS
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(client.patches(), [(100 + i, "closed") for i in range(cap)],
+                         "the oldest issues go first, at most the cap")
+        self.assertEqual(result.metadata["marble.closed_patterns"], cap)
+        self.assertEqual(result.metadata["marble.deferred_patterns"], 400 - cap)
+        self.assertIn(f"Deferred {400 - cap} stale pattern action(s)", result.summary)
+        store = self.store()
+        self.assertEqual(store["state"], "complete")
+        self.assertEqual(len(store["actions"]), cap)
+        self.assertEqual({a["result"] for a in store["actions"]}, {"done"})
+        self.assertEqual(len(store["deferred"]), 400 - cap)
+
+    def test_deadline_defers_the_rest(self):
+        client = ForgejoStub(self.issues)
+        ticks = iter(range(0, 10_000, 30))  # every action costs 30 s of step time
+        with mock.patch.object(survey, "clock", lambda: next(ticks)), \
+             mock.patch.object(survey, "START", 0):
+            result = run_main(self.root, client, [])
+        done = len(client.patches())
+        self.assertGreater(done, 0)
+        self.assertLessEqual(done * 30, survey.STALE_DEADLINE + 30)
+        self.assertEqual(result.metadata["marble.deferred_patterns"], 400 - done)
+        self.assertEqual(len(self.store()["actions"]), done)
+
+    def test_a_kill_mid_drain_leaves_the_record(self):
+        client = ForgejoStub(self.issues)
+        real = client.forgejo
+        calls = []
+
+        def dying(method, path, body=None):
+            calls.append(method)
+            if len(calls) == 8:  # the 4th action's state change
+                raise Killed()
+            return real(method, path, body)
+
+        client.forgejo = dying
+        with self.assertRaises(Killed):
+            run_main(self.root, client, [])
+        store = self.store()
+        self.assertEqual(store["state"], "running")
+        results = [a["result"] for a in store["actions"]]
+        self.assertEqual(results[:4], ["done", "done", "done", "commented"])
+        self.assertEqual(set(results[4:]), {"pending"})
+        self.assertEqual([a["issue"] for a in store["actions"][:4]], [100, 101, 102, 103])
+
+    def test_rerun_after_a_kill_resumes_without_a_second_comment(self):
+        client = ForgejoStub(self.issues)
+        real = client.forgejo
+        state = {"n": 0}
+
+        def dying(method, path, body=None):
+            state["n"] += 1
+            if state["n"] == 8:
+                raise Killed()
+            return real(method, path, body)
+
+        client.forgejo = dying
+        with self.assertRaises(Killed):
+            run_main(self.root, client, [])
+        client.forgejo = real
+        run_main(self.root, client, [])  # the step's retry in the same pass
+        self.assertEqual([n for n, _ in client.comments].count(103), 1)
+        self.assertIn((103, "closed"), client.patches())
+        closed = {n for n, st in client.patches() if st == "closed"}
+        self.assertEqual(len(closed), survey.MAX_STALE_ACTIONS + 3)
+
+    def test_next_passes_drain_the_rest_exactly_once(self):
+        client = ForgejoStub(self.issues)
+        for _ in range(-(-400 // survey.MAX_STALE_ACTIONS) + 1):
+            run_main(self.root, client, [])
+        self.assertEqual(sorted(n for n, _ in client.patches()),
+                         [i["number"] for i in self.issues])
+        self.assertEqual(len(client.comments), 400)
+        self.assertEqual(self.store()["deferred"], [])
+
+    def test_reopens_go_before_closes(self):
+        reopen = issue(999, "v1:00000000000003e7", "closed")
+        client = ForgejoStub(self.issues + [reopen])
+        current = [{"id": "v1:00000000000003e7", "container": "c1", "pattern": "p",
+                    "lines": 1}]
+        run_main(self.root, client, current)
+        self.assertEqual(client.patches()[0], (999, "open"))
+
+
+def make_history_ids(root, numbers, silent):
+    """Like make_history, for many patterns: ma-old saw every one."""
+    passes = [("ma-old", [f"v1:{n:016x}" for n in numbers])]
+    passes += [(f"ma-s{i}", []) for i in range(1, silent)]
+    base = 1_700_000_000
+    for index, (name, ids) in enumerate(passes):
+        path = root / name / "survey" / "patterns.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(
+            [{"id": pid, "container": "c1", "pattern": "p", "lines": 1} for pid in ids]))
+        os.utime(path, (base + index * 3600,) * 2)
+
+
 if __name__ == "__main__":
     unittest.main()
