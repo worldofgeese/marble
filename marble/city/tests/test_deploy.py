@@ -107,7 +107,7 @@ class HostScriptTest(unittest.TestCase):
                 self.assertEqual(error, FIXTURE["cases"][name]["error"])
                 self.assertEqual([script for script, _ in stub.calls],
                                  FIXTURE["cases"][name]["calls"])
-                self.assertEqual([timeout for _, timeout in stub.calls], [300])
+                self.assertEqual([timeout for _, timeout in stub.calls], [deploy.INSTALL_TIMEOUT])
 
     def test_quadlet_change_installs_prunes_reloads_then_restarts(self):
         script = deploy.host_script(CASES["quadlet-change"]["paths"],

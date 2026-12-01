@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,6 +22,39 @@ REPO = "kypris/openclaw-config"
 FORGEJO_TOKEN = "/run/secrets/factory_forgejo_token"
 GITHUB_API = "https://api.github.com"
 GITHUB_TOKEN = "/run/secrets/factory_github_token"
+# The wall-clock time (epoch seconds) by which this step must have printed its
+# result. assets/run-step.py sets it a margin before it kills the step's process
+# group (home-manager-832c.5.8); unset when a step is run by hand or in a test.
+try:
+    DEADLINE = float(os.environ["MARBLE_STEP_DEADLINE"])
+except (KeyError, ValueError):
+    DEADLINE = None
+
+
+def budget(timeout=None):
+    """timeout cut to what is left before DEADLINE. With no deadline it is
+    timeout unchanged; past the deadline it is a token 0.1 s, so the call
+    raises subprocess.TimeoutExpired at once instead of outliving the step."""
+    if DEADLINE is None:
+        return timeout
+    left = max(DEADLINE - time.time(), 0.1)
+    return left if timeout is None else min(timeout, left)
+
+
+_run = subprocess.run
+
+
+def _bounded_run(*args, timeout=None, **kwargs):
+    return _run(*args, timeout=budget(timeout), **kwargs)
+
+
+# Every subprocess.run in a step process (its own calls, git, bd, ssh, and the
+# modules it loads: native_worktree, backup_gate, zerobyte) gets at most the
+# time left, so no inner timeout outlives the step's deadline. Patching the one
+# entry point keeps that true for call sites that never heard of the deadline.
+# Without a deadline nothing is patched.
+if DEADLINE is not None:
+    subprocess.run = _bounded_run
 
 
 def done(outcome, summary, metadata=None, root_metadata=None):

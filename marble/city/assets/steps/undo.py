@@ -174,7 +174,10 @@ def redeploy(paths, units, kinds, root, head):
     script = deploy.host_script(paths, [], stack_root=root, quadlet_dir=root,
                                 unit_dir=Path(root) / "systemd" / "user",
                                 restart=units, kinds=kinds or None)
-    proc = deploy.host(script, timeout=300)
+    try:
+        proc = deploy.host(script, timeout=deploy.INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        return f"putting the old version back did not finish in the {e.timeout:.0f}s left to the undo step"
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
     if proc.returncode == 10:
         return "the fast-forward of the live checkout failed"

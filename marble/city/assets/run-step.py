@@ -21,16 +21,25 @@ kept in MARBLE_PASS_DIR/<step>.stderr.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 CITY = Path(os.environ.get("GC_CITY") or Path(__file__).resolve().parent.parent)
 STEPS = CITY / "assets" / "steps"
 PASSES = Path("/srv/marble/passes")
 # gc agent-script kills a shell action after 5 minutes. Stop the step before
-# that, so that it can still be closed as failed.
+# that, so that it can still be closed as failed. The clock starts when this
+# script does, so its own bd reads count against the same 5 minutes.
 STEP_TIMEOUT = 270
+START = time.time()
+# The step itself must print its result STEP_MARGIN seconds before it is
+# killed: _common.budget cuts every inner timeout to MARBLE_STEP_DEADLINE
+# (home-manager-832c.5.8). After SIGTERM the group gets KILL_GRACE seconds.
+STEP_MARGIN = 15
+KILL_GRACE = 5
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
@@ -239,16 +248,51 @@ def set_metadata(bead, metadata, notes=None):
         bd(*args)
 
 
+def kill_group(proc):
+    """Stop proc's whole process group: TERM, a grace period, then KILL. The
+    step runs in its own session, so this reaches the ssh, git and bd children
+    it started too, not just the step script (home-manager-832c.5.8)."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        if sig == signal.SIGTERM:
+            try:
+                proc.wait(timeout=KILL_GRACE)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def run_group(argv, timeout, **kwargs):
+    """subprocess.run in a new process group that is killed whole on timeout,
+    and swept when the leader exits so no child outlives the step."""
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True, text=True, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        try:
+            out, err = proc.communicate(timeout=KILL_GRACE)
+        except subprocess.TimeoutExpired:  # a child that left the group holds a pipe
+            out, err = "", ""
+        raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err) from None
+    kill_group(proc)
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 def run(step, env, pass_dir):
     script = STEPS / f"{step}.py"
     if not re.fullmatch(r"[a-z][a-z-]*", step) or not script.is_file():
         return {"outcome": "fail", "summary": f"Unknown step script {step!r}."}
+    deadline = START + STEP_TIMEOUT
+    env = dict(env, MARBLE_STEP_DEADLINE=f"{deadline - STEP_MARGIN:.3f}")
+    limit = max(deadline - time.time(), 1)
     try:
-        proc = subprocess.run([sys.executable, str(script)], env=env, cwd=CITY,
-                              capture_output=True, text=True, timeout=STEP_TIMEOUT)
+        proc = run_group([sys.executable, str(script)], limit, env=env, cwd=CITY)
     except subprocess.TimeoutExpired as e:
-        err = e.stderr or b""
-        (pass_dir / f"{step}.stderr").write_bytes(err if isinstance(err, bytes) else err.encode())
+        (pass_dir / f"{step}.stderr").write_text(e.stderr or "")
         return {"outcome": "fail", "summary": f"Step {step} timed out after {STEP_TIMEOUT}s."}
     (pass_dir / f"{step}.stderr").write_text(proc.stderr)
     try:

@@ -501,9 +501,17 @@ def city_apply(source, sha):
     return None
 
 
+# Under the step budget (run-step.py, home-manager-832c.5.8), and cut further
+# by _common.budget to what is left of it once the push is done.
+INSTALL_TIMEOUT = 240
+
+
 def deploy(paths, units, sha=None):
     """Fast-forward the live checkout and install what the commits touched."""
-    proc = host(host_script(paths, units), timeout=300)
+    try:
+        proc = host(host_script(paths, units), timeout=INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        return f"the install did not finish in the {e.timeout:.0f}s left to the deploy step"
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
     if proc.returncode == 10:
         notice("a deploy stopped: the fast-forward failed",
