@@ -4,9 +4,10 @@
 # store and its rig's into /srv/marble/city/.dolt-backup, a consistent copy that
 # the Zerobyte job "Marble Dolt Backup - Daily" backs up; Dolt's live files can
 # tear mid-copy. The host timer marble-dolt-backup.timer runs this before
-# Zerobyte's nightly jobs. It fails unless every scope synced.
+# Zerobyte's nightly jobs. It fails unless every scope synced. MARBLE_CITY is a
+# seam for tests/test_backup_dolt.py only (as in marble/city-apply.sh).
 set -euo pipefail
-cd /srv/marble/city
+cd "${MARBLE_CITY:-/srv/marble/city}"
 if ! out=$(gc order run mol-dog-backup 2>&1); then
   printf '%s\n' "$out" >&2
   exit 1
