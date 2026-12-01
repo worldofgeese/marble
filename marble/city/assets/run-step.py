@@ -75,16 +75,29 @@ def blockers(bead):
     return data
 
 
+# Gas City compiles a step with retry settings to a retry control and a
+# [steps.check] step to a ralph control. Attempts of both carry
+# gc.control_for, so the proof must see both kinds (home-manager-832c.11.29).
+CONTROL_KINDS = ("retry", "ralph")
+
+
 def controls(root_id):
-    """List root_id's candidate retry control beads."""
-    fields = ("gc.root_bead_id=" + root_id,
-              "gc.kind=retry")
-    out = bd("list", "--all", "--json", "--limit", "0", *(
-        arg for field in fields for arg in ("--metadata-field", field))).strip()
-    data = json.loads(out) if out else []
-    if not isinstance(data, list):
-        raise ValueError("bead list is not an array")
-    return data
+    """List root_id's candidate retry and ralph control beads, once each."""
+    found, seen = [], set()
+    for kind in CONTROL_KINDS:
+        fields = ("gc.root_bead_id=" + root_id, "gc.kind=" + kind)
+        out = bd("list", "--all", "--json", "--limit", "0", *(
+            arg for field in fields for arg in ("--metadata-field", field))).strip()
+        data = json.loads(out) if out else []
+        if not isinstance(data, list):
+            raise ValueError("bead list is not an array")
+        for item in data:
+            key = item.get("id") if isinstance(item, dict) else None
+            if key is not None and key in seen:
+                continue
+            seen.add(key)
+            found.append(item)
+    return found
 
 
 def base_step_ref(step_id):
@@ -113,10 +126,12 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
 
     A compiled cleanup teardown is a retry control whose attempt carries
     gc.control_for (a step name, or an older control bead id) and gc.step_id.
-    The control is found by listing root_id's retry beads and matching that
-    hint, the step ref and the root. Exactly one control must match. A retry
-    without gc.original_kind=cleanup and gc.scope_role=teardown is an ordinary
-    retry, not a teardown. A cleanup teardown must carry both markers and block
+    A [steps.check] step's attempts carry gc.control_for too, pointing at a
+    ralph control. The control is found by listing root_id's retry and ralph
+    beads and matching that hint, the step ref and the root. Exactly one
+    control must match. A retry or ralph control without
+    gc.original_kind=cleanup and gc.scope_role=teardown is an ordinary step,
+    not a teardown. A cleanup teardown must carry both markers and block
     that exact attempt. Both control and attempt must belong to root_id, which
     must have closed with pass or fail and not been interrupted. An ordinary
     step is simply not a teardown; any incomplete or ambiguous cleanup proof
@@ -204,7 +219,7 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
     if not isinstance(control_id, str) or not SAFE_ID.fullmatch(control_id):
         raise TeardownProofError(f"control {control_for} has no valid bead id")
     control_meta = control["metadata"]
-    if control_meta.get("gc.kind") != "retry":
+    if control_meta.get("gc.kind") not in CONTROL_KINDS:
         raise TeardownProofError(f"control {control_id} has wrong gc.kind")
     markers = {"gc.original_kind": "cleanup", "gc.scope_role": "teardown"}
     if any(control_meta.get(key) is None for key in markers):

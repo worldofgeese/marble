@@ -129,6 +129,39 @@ class SettledTeardownTest(unittest.TestCase):
             blocker_lookup=lambda bead_id: [], root_id="ma-jrivj",
         ), False)
 
+    def test_check_step_ralph_control_is_not_a_teardown(self):
+        """A [steps.check] attempt points at a ralph control: an ordinary step.
+
+        ma-e5fhd (home-manager-832c.11.29): attempt 1 names the step, later
+        attempts name the ralph bead id; a retry control of another step sits
+        beside it. Neither may fail the proof.
+        """
+        root_id = "ma-e5fhd"
+        settle = "post-update-pass.plan.item.1.settle"
+        ralph = bead("ma-ivssk", "open", {
+            "gc.kind": "ralph", "gc.step_id": settle, "gc.root_bead_id": root_id})
+        retry = bead("ma-ba717", "closed", {
+            "gc.kind": "retry", "gc.step_id": "factory-upgrade",
+            "gc.root_bead_id": root_id})
+        for hint in (settle, "ma-ivssk"):
+            step = bead(STEP, "in_progress", {
+                "gc.control_for": hint, "gc.step_id": settle,
+                "gc.root_bead_id": root_id, "gc.kind": "task"})
+            for root in (bead(root_id, "open", {"gc.kind": "workflow"}),
+                         workflow_root(root_id=root_id)):
+                self.assertIs(self.proof(
+                    step=step, root=root, lookup=list_lookup(retry, ralph),
+                    blocker_lookup=lambda bead_id: blocks("ma-ivssk"),
+                    root_id=root_id), False, hint)
+
+    def test_ralph_cleanup_teardown(self):
+        self.assertTrue(self.proof(control=cleanup_control(kind="ralph")))
+
+    def test_wrong_control_kind(self):
+        with self.assertRaises(runner.TeardownProofError) as caught:
+            self.proof(control=cleanup_control(kind="task"))
+        self.assertIn("wrong gc.kind", str(caught.exception))
+
     def test_step_name_control_exact_component_boundary(self):
         step = attempt(control="factory-upgrade",
                        step_id="post-update-pass.factory-upgrade.attempt.1")
@@ -280,7 +313,9 @@ class MainTest(unittest.TestCase):
         def fake_list(*args):
             if control_error is not None:
                 raise control_error
-            return json.dumps([control] if control is not None else [])
+            kind = args[-1].removeprefix("gc.kind=")
+            found = [control] if control is not None else []
+            return json.dumps([c for c in found if c["metadata"].get("gc.kind") == kind])
 
         def fake_status(bead_id):
             return step_bead.get("status")
@@ -345,6 +380,9 @@ class MainTest(unittest.TestCase):
             ("list", "--all", "--json", "--limit", "0",
              "--metadata-field", f"gc.root_bead_id={ROOT}",
              "--metadata-field", "gc.kind=retry"),
+            ("list", "--all", "--json", "--limit", "0",
+             "--metadata-field", f"gc.root_bead_id={ROOT}",
+             "--metadata-field", "gc.kind=ralph"),
             ("close", STEP, "--reason", "ok"),
         ])
         self.assertEqual(calls["set_metadata"][-1][1], {"gc.outcome": "pass"})
@@ -477,6 +515,89 @@ class MainTest(unittest.TestCase):
             deps_error=OSError("bd dep list failed"))
         self.assertEqual(rc, 0)
         self.assert_failed_proof(calls, "cannot read blocks edges")
+
+
+class ControlsTest(unittest.TestCase):
+    """controls() lists the root's retry and ralph controls, once each."""
+
+    def test_lists_retry_and_ralph(self):
+        by_kind = {"retry": [bead("ma-r1"), bead("ma-both")],
+                   "ralph": [bead("ma-both"), bead("ma-k1")]}
+        calls = []
+
+        def fake_bd(*args):
+            calls.append(args)
+            return json.dumps(by_kind[args[-1].removeprefix("gc.kind=")])
+
+        with patch.object(runner, "bd", fake_bd):
+            found = runner.controls(ROOT)
+        self.assertEqual([b["id"] for b in found], ["ma-r1", "ma-both", "ma-k1"])
+        self.assertEqual([c[-1] for c in calls], ["gc.kind=retry", "gc.kind=ralph"])
+        for call in calls:
+            self.assertIn(f"gc.root_bead_id={ROOT}", call)
+
+    def test_not_an_array(self):
+        with patch.object(runner, "bd", lambda *a: "{}"):
+            with self.assertRaises(ValueError):
+                runner.controls(ROOT)
+
+
+class RecordedPassReplayTest(unittest.TestCase):
+    """Replay the settle attempts of live pass ma-e5fhd through main().
+
+    Before home-manager-832c.11.29 both were closed without running:
+    attempt 1 'control ma-ba717 has wrong gc.step_id', attempt 2 'control
+    ma-ivssk was not returned'. The real controls() reads the recorded bd list
+    output, so the bd filter by gc.kind is replayed too.
+    """
+
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "ma-e5fhd-check-attempts.json"
+
+    def replay(self, attempt_id):
+        rec = json.loads(self.FIXTURE.read_text())
+        root = rec["root"]
+        beads = {root["id"]: root, **rec["attempts"]}
+        calls = {"run": [], "set_metadata": [], "close": []}
+
+        def fake_bd(*args):
+            if args[:3] == ("list", "--all", "--json"):
+                self.assertIn(f"gc.root_bead_id={root['id']}", args)
+                return json.dumps(rec["list"].get(args[-1].removeprefix("gc.kind="), []))
+            if args[0] == "close":
+                calls["close"].append(args)
+                return ""
+            raise AssertionError(f"unexpected bd {args}")
+
+        def fake_run(step_name, env, pass_dir):
+            calls["run"].append(step_name)
+            return {"outcome": "pass", "summary": "settled"}
+
+        env = {
+            "GC_SCRIPT_BEAD_ID": attempt_id,
+            "GC_SCRIPT_BEAD_METADATA_MARBLE_STEP": "settle",
+            "GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID": root["id"],
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, env, clear=False), \
+                patch.object(runner, "show", lambda b: beads[b]), \
+                patch.object(runner, "status", lambda b: beads[b]["status"]), \
+                patch.object(runner, "set_metadata",
+                             lambda b, m, notes=None: calls["set_metadata"].append((b, m, notes))), \
+                patch.object(runner, "bd", fake_bd), \
+                patch.object(runner, "blockers", lambda b: rec["blocks"][b]), \
+                patch.object(runner, "run", fake_run), \
+                patch.object(runner, "PASSES", Path(tmp)):
+            self.assertEqual(runner.main(), 0)
+        return calls
+
+    def test_settle_attempts_run_their_step(self):
+        for attempt_id in ("ma-uxl99", "ma-ah364"):
+            calls = self.replay(attempt_id)
+            self.assertEqual(calls["run"], ["settle"], attempt_id)
+            self.assertEqual(calls["set_metadata"][-1][:2],
+                             (attempt_id, {"gc.outcome": "pass"}), attempt_id)
+            for _, _, notes in calls["set_metadata"]:
+                self.assertNotIn("teardown proof failed", notes or "")
 
 
 if __name__ == "__main__":

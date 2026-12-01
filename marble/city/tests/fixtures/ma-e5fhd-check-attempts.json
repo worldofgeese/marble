@@ -1,0 +1,229 @@
+{
+ "_note": "Recorded from live post-update pass ma-e5fhd (2026-12-01, home-manager-832c.11.29). Beads trimmed to id, status and metadata. The two settle attempts and the root are replayed as they stood when the runner claimed the attempts (attempt in_progress, root open); every other field is verbatim.",
+ "attempts": {
+  "ma-ah364": {
+   "id": "ma-ah364",
+   "metadata": {
+    "gc.attempt": "2",
+    "gc.control_for": "ma-ivssk",
+    "gc.execution_routed_to": "runner",
+    "gc.idempotency_key": "ma-ivssk:attempt:2",
+    "gc.iteration": "2",
+    "gc.kind": "task",
+    "gc.logical_bead_id": "ma-ivssk",
+    "gc.native_step_dependencies.v1": "[\"post-update-pass.plan\"]",
+    "gc.outcome": "fail",
+    "gc.root_bead_id": "ma-e5fhd",
+    "gc.root_store_ref": "city:marble",
+    "gc.routed_to": "runner",
+    "gc.run_target": "runner",
+    "gc.step_defined_emitted": "2026-12-01T06:23:31Z",
+    "gc.step_id": "post-update-pass.plan.item.1.settle",
+    "gc.step_ref": "marble-change.post-update-pass.plan.item.1.settle.iteration.2",
+    "gc.workflow_expanded": "true",
+    "marble.change": "c1",
+    "marble.step": "settle"
+   },
+   "status": "in_progress"
+  },
+  "ma-uxl99": {
+   "id": "ma-uxl99",
+   "metadata": {
+    "gc.attempt": "1",
+    "gc.control_for": "post-update-pass.plan.item.1.settle",
+    "gc.dynamic_fragment": "true",
+    "gc.iteration": "1",
+    "gc.logical_bead_id": "ma-ivssk",
+    "gc.native_step_dependencies.v1": "[\"post-update-pass.plan\"]",
+    "gc.outcome": "fail",
+    "gc.ralph_step_id": "post-update-pass.plan.item.1.settle",
+    "gc.root_bead_id": "ma-e5fhd",
+    "gc.root_store_ref": "city:marble",
+    "gc.routed_to": "runner",
+    "gc.run_target": "runner",
+    "gc.step_defined_emitted": "2026-12-01T06:13:50Z",
+    "gc.step_id": "post-update-pass.plan.item.1.settle",
+    "gc.step_ref": "post-update-pass.plan.item.1.settle.iteration.1",
+    "marble.change": "c1",
+    "marble.step": "settle"
+   },
+   "status": "in_progress"
+  }
+ },
+ "blocks": {
+  "ma-ah364": [
+   {
+    "dependency_type": "blocks",
+    "id": "ma-ivssk"
+   }
+  ],
+  "ma-uxl99": [
+   {
+    "dependency_type": "blocks",
+    "id": "ma-ivssk"
+   }
+  ]
+ },
+ "list": {
+  "ralph": [
+   {
+    "id": "ma-3g4r6",
+    "metadata": {
+     "gc.attempt_log": "[{\"action\":\"fail\",\"attempt\":\"1\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-j3ooa already failed\"},{\"action\":\"fail\",\"attempt\":\"2\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-5zmi6 already failed\"},{\"action\":\"fail\",\"attempt\":\"3\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-h59wf already failed\"},{\"action\":\"fail\",\"attempt\":\"4\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-tl8t7 already failed\"},{\"action\":\"fail\",\"attempt\":\"5\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-4qthm already failed\"}]",
+     "gc.check_mode": "exec",
+     "gc.check_path": "assets/checks/health.py",
+     "gc.check_timeout": "60s",
+     "gc.control_epoch": 5,
+     "gc.controller_error": "",
+     "gc.controller_error_class": "",
+     "gc.controller_retry_count": "",
+     "gc.controller_retry_first_seen": "",
+     "gc.controller_retryable": "",
+     "gc.dynamic_fragment": "true",
+     "gc.execution_routed_to": "runner",
+     "gc.failed_attempt": 5,
+     "gc.kind": "ralph",
+     "gc.max_attempts": "5",
+     "gc.native_step_dependencies.v1": "[\"post-update-pass.plan.item.1.settle\"]",
+     "gc.outcome": "fail",
+     "gc.root_bead_id": "ma-e5fhd",
+     "gc.root_store_ref": "city:marble",
+     "gc.routed_to": "core.control-dispatcher",
+     "gc.run_target": "runner",
+     "gc.step_defined_emitted": "2026-12-01T06:13:48Z",
+     "gc.step_id": "post-update-pass.plan.item.1.undo",
+     "gc.step_ref": "marble-change.post-update-pass.plan.item.1.undo",
+     "marble.change": "c1",
+     "marble.step": "undo",
+     "marble.worktree_bead": "post-update-pass.plan.item.1.apply",
+     "marble.worktree_pass": "ma-e5fhd",
+     "marble.worktree_receipt": "post-update-pass.plan.item.1.apply"
+    },
+    "status": "closed"
+   },
+   {
+    "id": "ma-ivssk",
+    "metadata": {
+     "gc.attempt_log": "[{\"action\":\"fail\",\"attempt\":\"1\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-uxl99 already failed\"},{\"action\":\"fail\",\"attempt\":\"2\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-ah364 already failed\"},{\"action\":\"fail\",\"attempt\":\"3\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-0ik8t already failed\"},{\"action\":\"fail\",\"attempt\":\"4\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-beynd already failed\"},{\"action\":\"fail\",\"attempt\":\"5\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-iw72m already failed\"},{\"action\":\"fail\",\"attempt\":\"6\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-bt1vh already failed\"},{\"action\":\"fail\",\"attempt\":\"7\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-dlj3i already failed\"},{\"action\":\"fail\",\"attempt\":\"8\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-n1men already failed\"},{\"action\":\"fail\",\"attempt\":\"9\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-pz5j0 already failed\"},{\"action\":\"fail\",\"attempt\":\"10\",\"outcome\":\"fail\",\"reason\":\"attempt subject ma-ek9qg already failed\"}]",
+     "gc.check_mode": "exec",
+     "gc.check_path": "assets/checks/health.py",
+     "gc.check_timeout": "60s",
+     "gc.control_epoch": 10,
+     "gc.controller_error": "",
+     "gc.controller_error_class": "",
+     "gc.controller_retry_count": "",
+     "gc.controller_retry_first_seen": "",
+     "gc.controller_retryable": "",
+     "gc.dynamic_fragment": "true",
+     "gc.execution_routed_to": "runner",
+     "gc.failed_attempt": 10,
+     "gc.kind": "ralph",
+     "gc.max_attempts": "10",
+     "gc.native_step_dependencies.v1": "[\"post-update-pass.plan\"]",
+     "gc.outcome": "fail",
+     "gc.root_bead_id": "ma-e5fhd",
+     "gc.root_store_ref": "city:marble",
+     "gc.routed_to": "core.control-dispatcher",
+     "gc.run_target": "runner",
+     "gc.step_defined_emitted": "2026-12-01T06:13:49Z",
+     "gc.step_id": "post-update-pass.plan.item.1.settle",
+     "gc.step_ref": "marble-change.post-update-pass.plan.item.1.settle",
+     "marble.change": "c1",
+     "marble.step": "settle"
+    },
+    "status": "closed"
+   },
+   {
+    "id": "ma-kw6wc",
+    "metadata": {
+     "gc.attempt_log": "[{\"action\":\"fail\",\"attempt\":\"1\",\"outcome\":\"fail\"},{\"action\":\"close\",\"attempt\":\"2\",\"outcome\":\"pass\"}]",
+     "gc.check_mode": "exec",
+     "gc.check_path": "assets/checks/classify.py",
+     "gc.check_timeout": "60s",
+     "gc.control_epoch": 2,
+     "gc.controller_error": "",
+     "gc.controller_error_class": "",
+     "gc.controller_retry_count": "",
+     "gc.controller_retry_first_seen": "",
+     "gc.controller_retryable": "",
+     "gc.execution_routed_to": "maintainer",
+     "gc.kind": "ralph",
+     "gc.max_attempts": "3",
+     "gc.native_step_dependencies.v1": "[\"post-update-pass.context\"]",
+     "gc.outcome": "pass",
+     "gc.root_bead_id": "ma-e5fhd",
+     "gc.root_store_ref": "city:marble",
+     "gc.routed_to": "core.control-dispatcher",
+     "gc.run_target": "maintainer",
+     "gc.step_defined_emitted": "2026-12-01T05:15:19Z",
+     "gc.step_id": "classify",
+     "gc.step_ref": "post-update-pass.classify",
+     "marble.ready_since": "2026-12-01T06:11:17+00:00"
+    },
+    "status": "closed"
+   }
+  ],
+  "retry": [
+   {
+    "id": "ma-ba717",
+    "metadata": {
+     "gc.attempt_log": "[{\"action\":\"retry\",\"attempt\":\"1\",\"outcome\":\"transient\",\"reason\":\"volume_copy_failed\"},{\"action\":\"retry\",\"attempt\":\"2\",\"outcome\":\"transient\",\"reason\":\"volume_copy_failed\"},{\"action\":\"retry\",\"attempt\":\"3\",\"outcome\":\"transient\",\"reason\":\"volume_copy_failed\"}]",
+     "gc.control_epoch": 3,
+     "gc.controller_error": "",
+     "gc.controller_error_class": "",
+     "gc.controller_retry_count": "",
+     "gc.controller_retry_first_seen": "",
+     "gc.controller_retryable": "",
+     "gc.execution_routed_to": "runner",
+     "gc.failed_attempt": 3,
+     "gc.failure_class": "transient",
+     "gc.failure_reason": "volume_copy_failed",
+     "gc.final_disposition": "hard_fail",
+     "gc.kind": "retry",
+     "gc.max_attempts": "3",
+     "gc.native_step_dependencies.v1": "[\"post-update-pass.factory-build\"]",
+     "gc.on_exhausted": "hard_fail",
+     "gc.outcome": "fail",
+     "gc.root_bead_id": "ma-e5fhd",
+     "gc.root_store_ref": "city:marble",
+     "gc.routed_to": "core.control-dispatcher",
+     "gc.run_target": "runner",
+     "gc.step_defined_emitted": "2026-12-01T05:15:19Z",
+     "gc.step_id": "factory-upgrade",
+     "gc.step_ref": "post-update-pass.factory-upgrade",
+     "marble.step": "factory-upgrade"
+    },
+    "status": "closed"
+   }
+  ]
+ },
+ "root": {
+  "id": "ma-e5fhd",
+  "metadata": {
+   "gc.completion_facts_converged": "2026-12-01T06:39:11Z",
+   "gc.formula_contract": "graph.v2",
+   "gc.formula_name": "post-update-pass",
+   "gc.formula_source": "/srv/marble/city/formulas/post-update-pass.toml",
+   "gc.graphv2_vars.v1": "{\"focus\":\"\",\"gone\":\"\",\"kind\":\"post-update\"}",
+   "gc.kind": "workflow",
+   "gc.native_step_dependencies.v1": "[\"post-update-pass.workflow-finalize\"]",
+   "gc.outcome": "fail",
+   "gc.root_store_ref": "city:marble",
+   "gc.routed_to": "",
+   "gc.scope_kind": "city",
+   "gc.scope_ref": "marble",
+   "gc.session_name": "runner-ma-wisp-67dn4",
+   "gc.step_id": "post-update-pass",
+   "gc.var.kind": "post-update",
+   "gc.workflow_expanded": "true",
+   "marble.failing": "yes",
+   "marble.model": "omniroute/marble-free",
+   "marble.model.served": "minimaxai/minimax-m3.1-flash",
+   "marble.model_quota": "{\"opencode/deepseek-v4.1-flash-free\":{\"error_class\":\"QuotaRetry\",\"error_text\":\"\\u25a0\\u25a0\\u25a0\\u25a0\\u25a0\\u2b1d\\u2b1d\\u2b1d Free usage exceeded, subscribe to Go [retrying in 2h 28m attempt #1]\",\"pass\":\"manual\",\"source_session\":\"ma-wisp-ifpzos\",\"until\":\"2026-12-01T22:23:45Z\"}}",
+   "marble.model_requests": 144,
+   "marble.model_requests_peak_minute": 11,
+   "marble.model_requests_today": 153
+  },
+  "status": "open"
+ }
+}
