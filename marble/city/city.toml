@@ -47,23 +47,27 @@ skip = ["mol-dog-stale-db", "binding-snapshot"]
 max_dispatches_per_tick = 14
 
 # dolt-health, beads-health and gate-sweep (bd/core packs) ship a 30 s
-# cooldown, but a cooldown can only fire on a 30 s patrol tick that already sees
-# 30 s elapsed, so they ran every 60 s (p50 60 s over ~920 fires) and
-# order-firing-current called them overdue whenever their age passed 45 s.
-# 1 m states the cadence they actually get, so nothing runs less often. Lift these
-# overrides if the packs or patrol_interval change (bead home-manager-832c.11.9;
-# doctor grace is upstream bead home-manager-00vs).
+# cooldown, but a cooldown fires only on a 30 s patrol tick that already sees
+# the interval elapsed, so they ran every second tick (p50 60 s over ~920
+# fires) and order-firing-current called them overdue past 45 s (1.5x). A 1 m
+# override made it worse: the fire lands a few seconds after the tick, so two
+# ticks later only ~58 s have passed and they slipped to every third tick
+# (87-102 s, overdue again; measured 03:38-03:49 UTC 2026-12-01). 50 s keeps
+# the same every-second-tick cadence (fires once >= 50 s have passed, with
+# 10 s of slack for tick latency) and moves the overdue line to 75 s, above
+# the old p90 of 69-74 s. Lift these if the packs or patrol_interval change
+# (bead home-manager-832c.11.9; doctor grace is upstream bead home-manager-00vs).
 [[orders.overrides]]
 name = "dolt-health"
-interval = "1m"
+interval = "50s"
 
 [[orders.overrides]]
 name = "beads-health"
-interval = "1m"
+interval = "50s"
 
 [[orders.overrides]]
 name = "gate-sweep"
-interval = "1m"
+interval = "50s"
 
 # Retention (bead home-manager-832c.11.3). `gc doctor` fails the log at a
 # hardcoded 100 MB, but rotation defaults to 256 MiB, so the log crossed the
