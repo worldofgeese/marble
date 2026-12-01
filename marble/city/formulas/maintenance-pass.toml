@@ -94,7 +94,8 @@ fails.
 Focus for this pass: {{focus}}
 
 If `request.json` is in the pass's files, this pass is a request (a `marble` issue Tao opened
-through OpenClaw): its `title` and `body` are the focus. Plan exactly what it asks, under the
+through OpenClaw, or a `marble-self` bead a pass filed against the factory under ADR-0006):
+its `title` and `body` are the focus. Plan exactly what it asks, under the
 same rules as any change below, and nothing when it asks for no change or only for an answer.
 For a request, add `"answer"` to classify.json: two to five plain sentences to Tao saying what
 you found and what the pass will change, or why it changes nothing.

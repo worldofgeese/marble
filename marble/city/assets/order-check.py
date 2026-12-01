@@ -7,8 +7,10 @@ cron order can't wait. So requests and the scheduled passes are condition
 orders, and this check fires one only while no pass or request is open:
 
     order-check.py request
-        due when an open `marble` issue that kypris opened waits and no
-        scheduled pass is due: a pass that comes due first goes first.
+        due when a request waits -- an open `marble` issue that kypris opened
+        or an open `marble-self` bead Marble filed (assets/intake.py, ADR-0006
+        §3) -- and no scheduled pass is due: a pass that comes due first goes
+        first.
     order-check.py pass <formula> <from> <until>
         due from <from> to <until> (UTC, HH:MM) on a day when <formula> hasn't
         started since <from>: a pass that comes due during a request starts
@@ -37,14 +39,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import CITY, budget, deadline, workflows  # noqa: E402
+from workflows import CITY, budget, deadline, run, workflows  # noqa: E402
+import intake  # noqa: E402
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL, enable_events, report_broken  # noqa: E402
 
 FORGEJO = "https://paphos.hound-celsius.ts.net/api/v1/repos/kypris/openclaw-config"
 TOKEN = Path("/run/secrets/marble_forgejo_token")
-# Only Tao's account opens requests: OpenClaw files them as kypris. Anyone
-# else's issue, labelled or not, is never a request.
-REQUESTER = "kypris"
+# Only Tao's account opens issue requests: OpenClaw files them as kypris. Anyone
+# else's issue, labelled or not, is never a request. Marble's own requests are
+# `marble-self` beads (assets/intake.py).
+REQUESTER = intake.REQUESTER
 # Workflows that yield to the passes and requests instead of holding them back.
 BACKGROUND = {"model-rank"}
 # The check's deadline: orders/*-pass.toml and marble-request.toml check_timeout.
@@ -122,11 +126,17 @@ def open_requests():
     except OSError as e:
         raise Broken(f"no Forgejo token at {TOKEN} ({type(e).__name__})") from e
     req = urllib.request.Request(
-        f"{FORGEJO}/issues?state=open&type=issues&labels=marble&created_by={REQUESTER}&limit=50",
+        f"{FORGEJO}/issues{intake.ISSUE_QUERY}&limit=50",
         headers={"Authorization": f"token {token}", "Accept": "application/json",
                  "User-Agent": "marble"})
     with urllib.request.urlopen(req, timeout=budget(FORGEJO_TIMEOUT)) as res:
         return json.load(res)
+
+
+def self_filed():
+    """The open `marble-self` beads in the city store (ADR-0006 §3)."""
+    out = run("bd", *intake.SELF_QUERY, "--json").strip()
+    return json.loads(out) if out else []
 
 
 def check(argv):
@@ -146,9 +156,9 @@ def check(argv):
         if due:
             print(f"waits: {due[0]} is due")
             return EX_REFUSED
-        waiting = open_requests()
+        waiting = intake.requests(open_requests(), self_filed())
         if waiting:
-            print(f"due: request #{min(i['number'] for i in waiting)}")
+            print(f"due: request {intake.name(waiting[0][0])}")
             return EX_OK
         return EX_REFUSED
     raise Broken("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM>, "

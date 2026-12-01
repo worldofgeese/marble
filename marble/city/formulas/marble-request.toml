@@ -1,6 +1,8 @@
 # Marble's request (spec: Forgejo issue #27, "Requests"; built in issue #35).
 # The condition order marble-request (orders/marble-request.toml) fires it when
-# an open `marble` issue waits and no pass or request runs. It is the
+# a request waits -- an open `marble` issue Tao opened or an open `marble-self`
+# bead Marble filed (assets/intake.py, ADR-0006 §3) -- and no pass or request
+# runs. It is the
 # maintenance pass with one step in front: request takes the oldest open
 # request and writes it to request.json, which classify plans as its focus.
 # The report step comments the outcome on the issue, closes it and sends the
@@ -16,7 +18,7 @@ enum = ["request"]
 
 [[steps]]
 id = "request"
-title = "Request: take the oldest open marble issue"
+title = "Request: take the oldest open marble issue or marble-self bead"
 description = "assets/steps/request.py: writes request.json for classify; no request ends the pass."
 metadata = { "gc.run_target" = "runner", "marble.step" = "request" }
 

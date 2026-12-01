@@ -40,6 +40,9 @@ from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forg
 import limits  # noqa: E402
 import mother  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import intake  # noqa: E402
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds as holdlib  # noqa: E402
 
@@ -52,7 +55,7 @@ QUIET_FAILURES = {"model-temporary", "no-free-model"}
 # ADR-0006: a request Marble files against the factory carries this label and its
 # own pass id in the body; the Report names what the pass filed from the bead
 # store, so the line is derived rather than asserted.
-SELF_LABEL = "marble-self"
+SELF_LABEL = intake.SELF_LABEL
 # A plan prints under its change, wrapped and cut after this many lines, so one
 # long plan cannot crowd out the rest of the Report.
 PLAN_LINES = 6
@@ -241,8 +244,15 @@ def failing_notice_due(fails, was_failing, previous_causes):
     return not was_failing or previous_causes != causes(fails)
 
 
-def answer_request(number, lines, fails):
-    """Report the request's outcome; leave unsuccessful requests open for retry."""
+def answer_request(number, lines, fails, bd=None):
+    """Report the request's outcome; leave unsuccessful requests open for retry.
+
+    number is the root's marble.request: an issue number, or the id of a
+    `marble-self` bead (assets/intake.py), which is answered and closed in the
+    city store the same way an issue is on Forgejo."""
+    bead = intake.is_bead(number)
+    bd = bd or (lambda *args: subprocess.run(["bd", *args], cwd=CITY, capture_output=True, text=True,
+                                             timeout=60, check=True))
     try:
         classification = json.loads((PASS_DIR / "classify.json").read_text())
         answer = classification.get("answer") or ""
@@ -260,12 +270,18 @@ def answer_request(number, lines, fails):
     if DRY_RUN:
         return "request remains open: the pass did not finish" if fails else None
     try:
-        forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
+        if bead:
+            bd("comments", "add", str(number), "\n".join(body))
+        else:
+            forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
         if fails:
             return "request remains open: the pass did not finish"
-        forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
+        if bead:
+            bd("close", str(number), "--reason", f"carried out by pass {PASS}")
+        else:
+            forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
     except Exception as e:  # the request stays open and runs again
-        return f"cannot answer request #{number}: {e}"[:200]
+        return f"cannot answer request {intake.name(number)}: {e}"[:200]
     return None
 
 
@@ -615,7 +631,9 @@ def main():
         body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
         if request:
             title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
-            body += [f"Request #{request}, {title}: {FORGEJO_WEB}/{REPO}/issues/{request}"
+            where = ("a marble-self bead in the city store" if intake.is_bead(request)
+                     else f"{FORGEJO_WEB}/{REPO}/issues/{request}")
+            body += [f"Request {intake.name(request)}, {title}: {where}"
                      + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
         body += ["Changes:"] + (lines or ["- none"])
         if fails:
@@ -647,7 +665,7 @@ def main():
             body += [""] + held
         body += [""] + mother_lines(PASS_DIR)
         body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
-        mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
+        mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")
     was_failing, previous_causes = previous_verdict()
@@ -670,7 +688,7 @@ def main():
     if preexisting_line(steps):
         summary += " " + preexisting_line(steps)
     if request:
-        summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
+        summary = (f"Request {intake.name(request)}: " + (unanswered or "answered and closed") + ". ") + summary
     if recovered:
         summary += " " + recovered
     done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
