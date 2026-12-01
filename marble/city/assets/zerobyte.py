@@ -396,7 +396,9 @@ def load_schedule_plan(path=SCHEDULES_FILE):
     """Read the declarative file and derive one cron per job, in slot order.
 
     The order of `jobs` is the schedule: slot n runs at
-    `startHour + n * slotMinutes`. Keeping one number (slotMinutes) as the
+    `startHour + n * slotMinutes`. A disabled job may carry `pinnedCron`
+    instead: it keeps its slot in the order, but the applier holds it at that
+    exact cron. Keeping one number (slotMinutes) as the
     only spacing input makes the stagger checkable instead of copied by hand.
     """
     with Path(path).open("r", encoding="utf-8") as handle:
@@ -431,13 +433,28 @@ def load_schedule_plan(path=SCHEDULES_FILE):
         enabled = job.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ScheduleError(f"{name} enabled is not a boolean")
-        cron = cron_for(slot, start_hour, slot_minutes)
-        hour = int(cron.split()[1])
-        if hour >= NIGHT_END_HOUR:
-            raise ScheduleError(f"{name} would run at {cron}, past the night window")
+        pinned = job.get("pinnedCron")
+        if pinned is not None:
+            # A disabled job never fires on its cron, so a pin cannot rebuild
+            # the burst. The Mother checkpoint job needs one: its cron is part
+            # of the approved binding mother_checkpoint.py hashes, and the first
+            # stagger apply (2026-11-30) rewrote it and failed the checkpoint
+            # (bead home-manager-832c.8.9).
+            if enabled:
+                raise ScheduleError(f"{name} pins its cron but is enabled; "
+                                    "only a disabled job may stay outside the stagger")
+            cron = _string(pinned, f"{name} pinnedCron")
+            if len(cron.split()) != 5:
+                raise ScheduleError(f"{name} pinnedCron is not a five-field cron")
+        else:
+            cron = cron_for(slot, start_hour, slot_minutes)
+            hour = int(cron.split()[1])
+            if hour >= NIGHT_END_HOUR:
+                raise ScheduleError(f"{name} would run at {cron}, past the night window")
         planned.append({"name": name, "volume": _string(job.get("volume"), f"{name} volume"),
                         "repository": _string(job.get("repository"), f"{name} repository"),
                         "enabled": enabled, "cron": cron, "slot": slot,
+                        "pinned": pinned is not None,
                         "retention": job.get("retention", retention)})
     return {"timezone": timezone, "startHour": start_hour,
             "slotMinutes": slot_minutes, "jobs": planned}

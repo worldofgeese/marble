@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Desired Zerobyte job schedules. Slot order in `jobs` is the schedule: slot n runs at startHour + n * slotMinutes. Applied by `zerobyte.py schedules --apply` (bead home-manager-832c.8.2).",
+  "note": "Desired Zerobyte job schedules. Slot order in `jobs` is the schedule: slot n runs at startHour + n * slotMinutes. Applied by `zerobyte.py schedules --apply` (bead home-manager-832c.8.2). A disabled job with `pinnedCron` keeps that exact cron instead of its slot: the Mother checkpoint job's cron is part of the binding mother_checkpoint.py approves, so changing it fails every checkpoint (bead home-manager-832c.8.9).",
   "timezone": "Europe/Copenhagen",
   "startHour": 3,
   "slotMinutes": 6,
@@ -99,7 +99,8 @@
       "name": "Mother Recovery - Checkpoints",
       "volume": "Mother Recovery Staging",
       "repository": "Mother Recovery (l-k)",
-      "enabled": false
+      "enabled": false,
+      "pinnedCron": "0 3 * * *"
     },
     {
       "name": "Garage Metadata - Daily",

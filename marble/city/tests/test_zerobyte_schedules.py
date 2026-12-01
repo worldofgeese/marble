@@ -43,17 +43,24 @@ DAILY_NAMES = [
     "Copyparty Config - Daily", "Ignis App - Daily", "Ignis Data - Daily",
     "Forgejo Runner Data - Daily", "Home Assistant Config - Daily",
     "Mother Recovery - Checkpoints", "Garage Metadata - Daily", "Garage Data - Daily",
-    "Marble Dolt Backup - Daily", "Marble Passes - Daily",
+    "Marble Dolt Backup - Daily", "Marble Passes - Daily", "Vaultwarden Data - Daily",
 ]
+# The disabled Mother checkpoint job keeps the cron its approved binding hashes
+# (mother_checkpoint.py); the stagger rewrote it once and failed the checkpoint
+# (bead home-manager-832c.8.9).
+PINNED = "Mother Recovery - Checkpoints"
+PINNED_CRON = "0 3 * * *"
 RETIRED = "PG logical one-shot proof 20261126-f25e2a49"
 REPOSITORY_ID = "019edf3d-65b0-7000-ab81-5d0487178f4d"
 
 EXPECTED_CRON = [
     "0 3 * * *", "6 3 * * *", "12 3 * * *", "18 3 * * *", "24 3 * * *",
     "30 3 * * *", "36 3 * * *", "42 3 * * *", "48 3 * * *", "54 3 * * *",
-    "0 4 * * *", "6 4 * * *", "12 4 * * *", "18 4 * * *", "24 4 * * *",
-    "30 4 * * *", "36 4 * * *", "42 4 * * *", "48 4 * * *",
+    "0 4 * * *", "6 4 * * *", "12 4 * * *", "18 4 * * *", PINNED_CRON,
+    "30 4 * * *", "36 4 * * *", "42 4 * * *", "48 4 * * *", "54 4 * * *",
 ]
+# Jobs whose cron already matches the burst: slot 0 and the pinned job.
+UNCHANGED = {0, DAILY_NAMES.index(PINNED)}
 
 
 def raw():
@@ -147,13 +154,13 @@ class StaggerTest(unittest.TestCase):
         self.assertGreaterEqual(plan["slotMinutes"], 5)
         self.assertLessEqual(plan["slotMinutes"], 10)
         minutes = [int(cron.split()[1]) * 60 + int(cron.split()[0])
-                   for cron in (job["cron"] for job in plan["jobs"])]
+                   for cron in (job["cron"] for job in plan["jobs"] if not job["pinned"])]
         gaps = [later - earlier for earlier, later in zip(minutes, minutes[1:])]
         self.assertTrue(all(gap >= 5 for gap in gaps), gaps)
 
     def test_no_two_jobs_share_a_minute(self):
         plan = zerobyte.load_schedule_plan(SCHEDULES)
-        crons = [job["cron"] for job in plan["jobs"]]
+        crons = [job["cron"] for job in plan["jobs"] if job["enabled"]]
         self.assertEqual(len(crons), len(set(crons)))
 
     def test_the_whole_window_stays_in_the_night(self):
@@ -187,7 +194,8 @@ class PlanTest(unittest.TestCase):
         planned = zerobyte.plan_schedule_changes(self.plan, live_jobs())
         actions = [change["action"] for change in planned["changes"]]
         self.assertEqual(actions.count("create"), 0)
-        self.assertEqual(actions.count("update"), len(EXPECTED_CRON) - 1)
+        self.assertEqual(actions.count("update"), len(EXPECTED_CRON) - len(UNCHANGED))
+        self.assertNotIn(PINNED, [change["name"] for change in planned["changes"]])
         self.assertEqual(planned["stale"], [RETIRED])
 
     def test_an_applied_schedule_plans_nothing(self):
@@ -216,6 +224,27 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(creates), len(DAILY_NAMES))
         # Every renamed job and the retired one-shot are reported, none deleted.
         self.assertEqual(len(planned["stale"]), len(DAILY_NAMES) + 1)
+
+    def test_the_pinned_mother_job_is_held_at_its_approved_cron(self):
+        # The live state after the first stagger apply: Mother moved to its
+        # slot (24 4). The applier must move it back, and only it.
+        jobs = [dict(job, cronExpression=cron) for job, cron in zip(live_jobs(), EXPECTED_CRON)]
+        jobs[DAILY_NAMES.index(PINNED)]["cronExpression"] = "24 4 * * *"
+        planned = zerobyte.plan_schedule_changes(self.plan, jobs)
+        self.assertEqual([(c["name"], c["fields"]) for c in planned["changes"]],
+                         [(PINNED, {"cronExpression": PINNED_CRON})])
+
+    def test_an_enabled_job_cannot_pin_its_cron(self):
+        broken = dict(raw())
+        broken["jobs"] = [dict(job, pinnedCron="0 3 * * *") if job["name"] == "Wiki Vault - Daily"
+                          else job for job in broken["jobs"]]
+        path = Path(self.id().replace(".", "_") + ".json")
+        try:
+            path.write_text(json.dumps(broken), encoding="utf-8")
+            with self.assertRaises(zerobyte.ScheduleError):
+                zerobyte.load_schedule_plan(path)
+        finally:
+            path.unlink(missing_ok=True)
 
     def test_duplicate_live_names_fail_closed(self):
         jobs = live_jobs() + [dict(live_jobs()[0])]
@@ -265,7 +294,7 @@ class ApplyTest(unittest.TestCase):
         applied = zerobyte.apply_schedule_changes(self.plan, planned["changes"], "key",
                                                  call_fn=api)
         patches = [call for call in api.calls if call["method"] == "PATCH"]
-        self.assertEqual(len(patches), len(EXPECTED_CRON) - 1)
+        self.assertEqual(len(patches), len(EXPECTED_CRON) - len(UNCHANGED))
         first = patches[0]["body"]
         self.assertEqual(first["cronExpression"], "6 3 * * *")
         self.assertEqual(first["repositoryId"], REPOSITORY_ID)
@@ -277,10 +306,10 @@ class ApplyTest(unittest.TestCase):
         # One read per changed job, immediately before its write.
         reads = [call["path"] for call in api.calls
                  if call["method"] == "GET" and call["path"].startswith("/backups/")]
-        self.assertEqual(reads, [f"/backups/job{number}"
-                                 for number in range(2, len(EXPECTED_CRON) + 1)])
+        self.assertEqual(reads, [f"/backups/job{number + 1}"
+                                 for number in range(len(EXPECTED_CRON)) if number not in UNCHANGED])
         self.assertFalse([call for call in api.calls if call["method"] == "POST"])
-        self.assertEqual(len(applied), len(EXPECTED_CRON) - 1)
+        self.assertEqual(len(applied), len(EXPECTED_CRON) - len(UNCHANGED))
 
     def test_a_rejected_write_reports_the_server_body(self):
         # A job the server returns without repositoryId: the merge cannot invent
@@ -385,7 +414,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(code, 0)
         printed = json.loads(out.getvalue())
         self.assertTrue(printed["applied"])
-        self.assertEqual(len(printed["changes"]), len(EXPECTED_CRON) - 1)
+        self.assertEqual(len(printed["changes"]), len(EXPECTED_CRON) - len(UNCHANGED))
         self.assertTrue(printed["verify"]["ok"])
         self.assertEqual([job["cron"] for job in printed["verify"]["jobs"]],
                          EXPECTED_CRON)
