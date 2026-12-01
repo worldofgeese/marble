@@ -30,6 +30,47 @@
     "note": "The floor a classified model sits on. Classified models sort below every cited model whatever their floor, so a tier can never promote an unvouched model above measured evidence.",
     "scale": {"1": 70, "2": 60, "3": 50, "4": 40, "5": 30}
   },
+  "limits": {
+    "note": "What a combo member must serve, and the request limits that rule a model out (beads home-manager-832c.10.22, .10.17, .10.24). A model whose cited max_input is under the session's prompt_tokens, or whose max_output is under the session's max_tokens, answers 400 or 413 to every real Marble request, so it stays out of the combo and pick-model never chooses it. Each limit is a provider fact measured through the gateway, not a leaderboard snapshot, so it carries no expiry: delete the row when the provider lifts the limit.",
+    "session": {
+      "prompt_tokens": 64000,
+      "max_tokens": 32000,
+      "observed": "2026-12-01",
+      "note": "OpenCode 1.x sends max_tokens 32000 on every request to the omniroute provider (opencode.json sets no output limit) and its smallest prompt is ~15k tokens (system prompt plus 37 tool schemas, captured 2026-12-01); real Marble passes sent 62-97k-token prompts (gateway call log 2026-11-30 09Z to 2026-12-01 03:32Z), so 64k is the floor a member must take."
+    },
+    "models": {
+      "cohere/command-a-03-2025": {
+        "max_output": 8192,
+        "observed": "2026-12-01",
+        "note": "Gateway answer to max_tokens 32000: 400 'max tokens must be less than or equal to 8192, the maximum output length for this model'; the gateway passes max_tokens through unclamped."
+      },
+      "cohere/command-r-plus-08-2024": {
+        "max_output": 4096,
+        "observed": "2026-12-01",
+        "note": "Gateway answer to max_tokens 32000: 400 'max tokens must be less than or equal to 4096'."
+      },
+      "groq/openai/gpt-oss-120b": {
+        "max_input": 8000,
+        "observed": "2026-12-01",
+        "note": "Free tier 413 'Request too large ... tokens per minute (TPM): Limit 8000, Requested 14706' on OpenCode's smallest session prompt; a minute's budget caps one request."
+      },
+      "groq/qwen/qwen3.8-27b": {
+        "max_input": 7000,
+        "observed": "2026-12-01",
+        "note": "Free tier 413 'Request too large ... input tokens per minute (ITPM): Limit 7000, Requested 15287'."
+      },
+      "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+        "max_input": 24000,
+        "observed": "2026-12-01",
+        "note": "The gateway's /v1/models lists context_length 24000: it served a 15k-token prompt, but no 62k+ pass prompt fits."
+      },
+      "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct": {
+        "max_input": 32768,
+        "observed": "2026-12-01",
+        "note": "The gateway's /v1/models lists context_length 32768: it served a 15k-token prompt, but no 62k+ pass prompt fits."
+      }
+    }
+  },
   "models": {
     "gemini/gemini-3.8-flash": {
       "score": 100.45,

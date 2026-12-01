@@ -182,8 +182,11 @@ class AllowlistDerivation(unittest.TestCase):
                     for ref in ("cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                                 "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct")}
 
+        # The routing rule, not the session limits (which rule both @cf ids out
+        # of a session today, beads home-manager-832c.10.22 and .10.24).
         tried = []
-        with mock.patch.object(pick, "free_models", free_models):
+        with mock.patch.object(pick, "free_models", free_models), \
+                mock.patch.object(pick, "session_unfit", return_value={}):
             found = pick.candidates(set(), tried)
         self.assertEqual([(model, provider) for model, provider, _ in found],
                          [("omniroute/cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",

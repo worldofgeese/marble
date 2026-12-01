@@ -12,6 +12,10 @@ evidence:
     classified  a pass put the model on a tier with a recorded reason
     unranked    nothing vouches for it: last, in catalog order, never promoted
 
+A model the table's `limits` section rules out (a prompt or output cap under
+the session OpenCode sends) keeps its place in the order but stays out of the
+combo, with the reason under `unfit` (beads home-manager-832c.10.22, .10.24).
+
 `assets/model_catalog.py` writes the catalog this reads; when it is absent the
 checked-in evidence and the pass's own tier file still produce a ranking.
 
@@ -139,6 +143,69 @@ def evidence(table, today):
     return out
 
 
+def positive_int(value, what):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise Bad(f"{what}: {value!r} is not a positive whole number of tokens")
+    return value
+
+
+def request_limits(table):
+    """(session, limits): what a combo member must serve, and each model's caps.
+
+    beads home-manager-832c.10.22, .10.17 and .10.24: a model whose provider
+    caps the prompt (`max_input`: a free tier's tokens-per-minute budget or the
+    context window) under the session's `prompt_tokens`, or the output
+    (`max_output`) under the `max_tokens` OpenCode sends, answers 413 or 400 to
+    every real request. An absent section rules nothing out.
+    """
+    section = (table or {}).get("limits")
+    if section is None:
+        return None, {}
+    if not isinstance(section, dict):
+        raise Bad("model-rank.json: limits is not an object")
+    session = section.get("session")
+    if not isinstance(session, dict):
+        raise Bad("model-rank.json: limits has no session")
+    session = {"prompt_tokens": positive_int(session.get("prompt_tokens"), "limits.session.prompt_tokens"),
+               "max_tokens": positive_int(session.get("max_tokens"), "limits.session.max_tokens")}
+    out = {}
+    for ref, entry in (section.get("models") or {}).items():
+        if not isinstance(entry, dict):
+            raise Bad(f"limits: {ref} is not an object")
+        if not str(entry.get("note") or "").strip():
+            raise Bad(f"limits: {ref}: the note is blank, so the limit cannot be audited")
+        as_day(entry.get("observed"), f"limits: {ref}: observed")
+        caps = {key: positive_int(entry[key], f"limits: {ref}: {key}")
+                for key in ("max_input", "max_output") if key in entry}
+        if not caps:
+            raise Bad(f"limits: {ref} names neither max_input nor max_output")
+        out[ref] = caps
+    return session, out
+
+
+def unfit(session, limits):
+    """ref -> why that model cannot serve a session-sized request."""
+    if not session:
+        return {}
+    out = {}
+    for ref, caps in limits.items():
+        reasons = []
+        if caps.get("max_input", session["prompt_tokens"]) < session["prompt_tokens"]:
+            reasons.append(f"takes at most {caps['max_input']} prompt tokens a request, "
+                           f"under a {session['prompt_tokens']}-token session prompt")
+        if caps.get("max_output", session["max_tokens"]) < session["max_tokens"]:
+            reasons.append(f"caps output at {caps['max_output']} tokens, under the "
+                           f"{session['max_tokens']} max_tokens OpenCode sends")
+        if reasons:
+            out[ref] = "; ".join(reasons)
+    return out
+
+
+def session_unfit(evidence_file=EVIDENCE_FILE):
+    """The models no session can run on, from the checked-in table (pick-model)."""
+    return unfit(*request_limits(read_json(evidence_file, "evidence table")))
+
+
 def catalog_refs(catalog):
     """The catalog's refs in catalog order, and the ids it saw disappear."""
     order = []
@@ -217,6 +284,7 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
     """The ranking document. Deterministic: the same inputs give the same bytes."""
     sources = evidence_table
     cited = evidence(sources, today)
+    unserving = unfit(*request_limits(sources))
     order, retired = catalog_refs(catalog)
     allowed = allowlist() if allowed is None else list(allowed)
     rules = tier_rules(tiers_table, sources, today)
@@ -259,6 +327,8 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
                    "reason": "no entry in model-rank.json and no tier from a pass"}
             key = (3, 0, position[ref])
         row["catalog"] = ref in listed
+        if ref in unserving:
+            row["unfit"] = unserving[ref]
         rows.append((key, row))
 
     rows.sort(key=lambda pair: pair[0])
@@ -266,7 +336,9 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
     ranked = [row["ref"] for row in models if row["status"] != "unranked"]
     unranked = [row["ref"] for row in models if row["status"] == "unranked"]
     known = set(allowed)
-    combo = [ref for ref in ranked + unranked if ref in known]
+    # A model that fails every session-sized request is ranked but never routed
+    # to: it would only add a failover (and, on Groq, cool the account down).
+    combo = [ref for ref in ranked + unranked if ref in known and ref not in unserving]
     return {
         "schema": SCHEMA,
         "ranked_at": today.isoformat(),
@@ -280,6 +352,7 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
         "counts": {"models": len(models), "ranked": len(ranked),
                    "unranked": len(unranked), "combo": len(combo)},
         "dropped": sorted(known - set(combo)),
+        "unfit": {ref: unserving[ref] for ref in sorted(unserving) if ref in known},
     }
 
 

@@ -546,6 +546,25 @@ class NextFreeModelTest(unittest.TestCase):
         model, _, _ = self.pick_next({}, gone={DEEPSEEK})
         self.assertEqual(model, ZEN_OTHER)
 
+    def test_a_model_whose_limits_cannot_take_a_session_is_never_the_answer(self):
+        # Beads home-manager-832c.10.22/.10.24: Groq's free tier takes 7-8k
+        # tokens a minute and OpenCode's smallest prompt is ~15k, Cohere caps
+        # output under the max_tokens 32000 OpenCode sends, Workers AI holds
+        # 24-32k. The checked-in limits rule them out; Kilo can take a session.
+        groq, cohere = _allowed("groq"), _allowed("cohere")
+        cloudflare, kilo = _allowed("cloudflare-ai"), _allowed("kilo-gateway")
+        self.models.update({"groq": free(*groq), "cohere": free(*cohere),
+                            "cloudflare-ai": free(*cloudflare), "kilo-gateway": free(*kilo)})
+        blocked = {DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),
+                   NVIDIA: entry(later(6)), NVIDIA_OTHER: entry(later(6))}
+        model, provider, tried = self.pick_next(blocked)
+        self.assertEqual((model, provider), (pick.route("kilo-gateway", kilo[0]), "kilo-gateway"))
+        for ref in groq + cohere + cloudflare:
+            self.assertTrue(any(line.startswith(f"{pick.route(ref.split('/')[0], ref)}: "
+                                                "cannot serve a session") for line in tried), ref)
+        unfit = pick.session_unfit()
+        self.assertEqual(sorted(unfit), sorted(groq + cohere + cloudflare))
+
 
 if __name__ == "__main__":
     unittest.main()

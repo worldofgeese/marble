@@ -747,5 +747,78 @@ class TierStep(unittest.TestCase):
         self.assertFalse((self.state / "tiers.json").exists())
 
 
+def limits(models=None, prompt_tokens=64000, max_tokens=32000):
+    return {"note": "fixture limits", "session": {
+                "prompt_tokens": prompt_tokens, "max_tokens": max_tokens,
+                "observed": AA_DAY, "note": "fixture session"},
+            "models": models if models is not None else {
+                "groq/gpt-oss": {"max_input": 8000, "observed": AA_DAY,
+                                 "note": "413 TPM 8000 on a session prompt"},
+                "cohere/cmd-a": {"max_output": 8192, "observed": AA_DAY,
+                                 "note": "400 max tokens <= 8192"}}}
+
+
+class SessionLimits(State):
+    """Beads home-manager-832c.10.22, .10.17, .10.24: a member that fails every
+    session-sized request (413 on its prompt cap, 400 on its output cap) keeps
+    its rank but leaves the combo, with the reason recorded."""
+
+    def with_limits(self, section):
+        table = evidence_table()
+        table["limits"] = section
+        self.evidence.write_text(json.dumps(table))
+        self.store()
+
+    def test_a_model_that_cannot_take_a_session_leaves_the_combo_with_its_reason(self):
+        self.with_limits(limits())
+        document = self.render()
+        self.assertEqual(document["combo"], ["nvidia/nem-a", "gemini/gem-a", "cohere/cmd-unknown"])
+        self.assertIn("groq/gpt-oss", document["order"])
+        self.assertEqual(sorted(document["unfit"]), ["cohere/cmd-a", "groq/gpt-oss"])
+        self.assertIn("8000 prompt tokens", document["unfit"]["groq/gpt-oss"])
+        self.assertIn("output at 8192", document["unfit"]["cohere/cmd-a"])
+        self.assertEqual(document["dropped"], ["cohere/cmd-a", "groq/gpt-oss"])
+        row = next(row for row in document["models"] if row["ref"] == "groq/gpt-oss")
+        self.assertEqual(row["status"], "ranked")
+        self.assertIn("unfit", row)
+
+    def test_a_cap_that_takes_the_session_keeps_the_model(self):
+        self.with_limits(limits(prompt_tokens=6000, max_tokens=4096))
+        document = self.render()
+        self.assertEqual(document["combo"], ALLOWED)
+        self.assertEqual(document["unfit"], {})
+
+    def test_the_head_is_the_first_model_that_can_serve(self):
+        self.with_limits(limits(models={"nvidia/nem-a": {
+            "max_input": 1000, "observed": AA_DAY, "note": "tiny window"}}))
+        self.assertEqual(self.render()["head"], "gemini/gem-a")
+
+    def test_an_unauditable_limit_is_refused(self):
+        for bad in ({"max_input": 8000, "observed": AA_DAY, "note": " "},
+                    {"max_input": "8000", "observed": AA_DAY, "note": "n"},
+                    {"max_input": 0, "observed": AA_DAY, "note": "n"},
+                    {"max_input": 8000, "observed": "soon", "note": "n"},
+                    {"observed": AA_DAY, "note": "no cap at all"}):
+            self.with_limits(limits(models={"groq/gpt-oss": bad}))
+            with self.assertRaises(model_rank.Bad, msg=bad):
+                self.render()
+
+    def test_the_checked_in_limits_keep_every_combo_member_session_sized(self):
+        # The live table (2026-12-01 measurements through the gateway): Groq's
+        # 7-8k tokens a minute, Cohere's 8192/4096 output caps and Workers AI's
+        # 24-32k windows fail every session; NVIDIA, Gemini and Kilo stay.
+        table = model_rank.read_json(model_rank.EVIDENCE_FILE, "evidence table")
+        document = model_rank.build(table, {}, {}, TODAY)
+        self.assertEqual(sorted(document["unfit"]), [
+            "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct",
+            "cohere/command-a-03-2025", "cohere/command-r-plus-08-2024",
+            "groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"])
+        self.assertTrue(document["combo"])
+        self.assertFalse(set(document["combo"]) & set(document["unfit"]))
+        self.assertEqual({ref.split("/")[0] for ref in document["combo"]},
+                         {"nvidia", "gemini", "kilo-gateway"})
+
+
 if __name__ == "__main__":
     unittest.main()

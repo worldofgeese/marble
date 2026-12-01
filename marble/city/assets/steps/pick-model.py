@@ -23,6 +23,12 @@ Passes run only on free models, through OpenCode. The candidates, in order:
 8. Cloudflare Workers AI's free allocation: Llama 3.3 70B, then Qwen 2.5
    Coder. One account-wide neuron pool covers both.
 
+A model whose request limits in assets/model-rank.json (`limits`) cannot take
+the session OpenCode sends is skipped with its reason: today the Groq ids
+(7-8k tokens a minute against a 15k-token minimum prompt), the Cohere ids
+(output capped under OpenCode's max_tokens 32000) and the Workers AI ids
+(24-32k context). Beads home-manager-832c.10.22 and .10.24.
+
 Every provider after Zen is reached through the gateway (bead
 home-manager-832c.10.23): the pass mounts one inference key,
 factory_omniroute_api_key, and opencode.json holds one provider block,
@@ -64,6 +70,7 @@ names models to treat as gone, comma-separated, for rehearsals. A pass that
 ends here records marble.failure on its root bead, and run-step.py then skips
 its other steps except the request count.
 """
+import importlib.util
 import json
 import os
 import re
@@ -142,6 +149,10 @@ GATEWAY = "omniroute"
 # The gateway's definitions file: it names the providers the gateway serves only
 # through its combo (combo_only), which the pick cannot call directly.
 DEFS = Path(__file__).resolve().parents[1] / "omniroute-free.json"
+# The ranking's evidence table also holds each model's request limits; a model
+# whose cap is under the session OpenCode sends fails every request (beads
+# home-manager-832c.10.22, .10.24), so the pick never chooses it.
+MODEL_RANK = Path(__file__).resolve().parents[1] / "model_rank.py"
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
 PROBE_TIMEOUT = 60
 # run-step.py stops a step after 270 s: start no probe that can end after this.
@@ -396,6 +407,21 @@ def combo_only(path=None):
     return set(served) if isinstance(served, dict) else set()
 
 
+def session_unfit(path=None):
+    """ref -> why that model cannot serve a session (assets/model-rank.json limits).
+
+    A table the ranking cannot read rules nothing out here: the ranking's own
+    check refuses it, and the probe still stands between the pick and a model.
+    """
+    try:
+        spec = importlib.util.spec_from_file_location("marble_model_rank", path or MODEL_RANK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.session_unfit()
+    except Exception:  # noqa: BLE001 - see the docstring
+        return {}
+
+
 def candidates(gone, tried):
     """[(model, provider, metadata)] in order. Writes what it skips to tried.
 
@@ -404,6 +430,7 @@ def candidates(gone, tried):
     """
     out = []
     served = combo_only()
+    unfit = session_unfit()
     gone = {ref_of(g) for g in gone}
     lists = {}
     for provider, label, _, allowed in PROVIDERS:
@@ -426,6 +453,9 @@ def candidates(gone, tried):
         for mid in sorted(mid for mid in models if ref_of(mid) in gone):
             tried.append(f"{mid}: treated as gone")
         models = {mid: m for mid, m in models.items() if ref_of(mid) not in gone}
+        for mid in sorted(mid for mid in models if ref_of(mid) in unfit):
+            tried.append(f"{mid}: cannot serve a session: {unfit[ref_of(mid)]}")
+        models = {mid: m for mid, m in models.items() if ref_of(mid) not in unfit}
         if allowed is not None:
             order = [route(provider, ref) for ref in allowed
                      if route(provider, ref) in models]
