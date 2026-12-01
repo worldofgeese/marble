@@ -78,10 +78,15 @@ for rel in "${tracked[@]}"; do
 done
 
 # Files applied earlier but no longer tracked: an order left behind would keep firing.
+# A lookup table, not `printf | grep -q`: under pipefail grep's early exit
+# SIGPIPEs printf, which read as "not tracked" and removed a tracked file
+# (assets/runner.yaml, 2026-12-01).
+declare -A is_tracked=()
+for rel in "${tracked[@]}"; do is_tracked["$rel"]=1; done
 if [ -f "$manifest" ]; then
   while IFS= read -r rel; do
     case "$rel" in ''|'#'*) continue ;; esac
-    printf '%s\n' "${tracked[@]}" | grep -qxF -- "$rel" && continue
+    [ -n "${is_tracked["$rel"]:-}" ] && continue
     [ -e "$city/$rel" ] || continue
     changed=1
     if [ "$mode" = --check ]; then

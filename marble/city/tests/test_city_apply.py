@@ -212,6 +212,21 @@ class CityApplyTest(unittest.TestCase):
             self.assertEqual(oct((self.city / rel).stat().st_mode & 0o777),
                              oct((self.r.newer / "marble/city" / rel).stat().st_mode & 0o777))
 
+    def test_a_large_city_keeps_every_tracked_file(self):
+        """More tracked names than a pipe holds: the old `printf | grep -q` lookup
+        got SIGPIPE under pipefail and removed a tracked file it matched early."""
+        many = self.r.newer / "marble/city/assets/many"
+        for i in range(400):
+            write(many / f"{i:04d}-{'x' * 200}.toml", "")
+        self.r.commit(self.r.newer, "v3")
+        first = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        again = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertNotIn("removed", again.stdout)
+        self.assertTrue((self.city / "assets/many" / f"0000-{'x' * 200}.toml").exists())
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertIn("no drift", check.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
