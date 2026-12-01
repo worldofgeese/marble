@@ -9,8 +9,11 @@ the native gc import upgrade to rebuild packs.lock, commits those three files
 in the factory clone, pushes HEAD:main, fast-forwards the live checkout and
 applies the city files through deploy.deploy (city-apply.sh and gc reload).
 
-A failure after writing restores those three files and the clone's index, so a
-later pass starts from the same state. It refuses a clone with uncommitted
+A failure after writing and before the push restores those three files and the
+clone's index, so a later pass starts from the same state. Once main has the
+commit nothing is rolled back: a deploy that fails then is reported with the
+pushed SHA (bead home-manager-832c.9.5), and the next pass, finding the pins
+current, deploys them again. It refuses a clone with uncommitted
 edits in those files instead of committing them with the pack refresh.
 
 The gating variable is the one the step runner sets from the step's
@@ -144,6 +147,21 @@ def rollback(original, committed):
     return "; the clone is back at its pre-step files"
 
 
+def push(commit):
+    """Push the pin commit to main. A push that reports failure but whose
+    commit is main's head anyway (the reply was lost) counts as pushed, so the
+    caller never rolls back a commit main already has."""
+    try:
+        git(CLONE, "push", "-q", "origin", "HEAD:main")
+    except RuntimeError:
+        try:
+            remote = git(CLONE, "ls-remote", "origin", "refs/heads/main").split("\t", 1)[0]
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            remote = ""
+        if remote != commit:
+            raise
+
+
 def main():
     if os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_KIND", "post-update") not in PRE_UPDATE:
         done("pass", "Factory packs: skipped (not a pre-update pass).",
@@ -180,13 +198,24 @@ def main():
                 "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
             committed = True
             commit = git(CLONE, "rev-parse", "HEAD")
-            git(CLONE, "push", "-q", "origin", "HEAD:main")
-            err = deploy.deploy(list(COMMIT_FILES), [])
-            if err:
-                raise RuntimeError(err)
-        except Exception as e:  # every post-write failure must roll back
+            push(commit)
+        except Exception as e:  # every failure before the push lands must roll back
             recovery = rollback(original, committed)
             done("fail", f"Factory packs: {e}{recovery}", {**meta, "marble.result": "failed"})
+        # Main has the commit now, so the clone keeps it: resetting it would leave
+        # the clone behind origin while the step said nothing shipped (bead
+        # home-manager-832c.9.5). A failed deploy is reported as what it is; the
+        # next pass finds the pins current and deploys them again.
+        try:
+            err = deploy.deploy(list(COMMIT_FILES), [])
+        except Exception as e:  # still after the push: report it, roll nothing back
+            err = f"{type(e).__name__}: {e}"
+        if err:
+            done("fail", f"Factory packs: pushed {commit} to main, but the deploy failed: {err}. "
+                 "The clone and origin/main both hold the commit; the next pre-update pass finds the "
+                 "pins current and deploys them again.",
+                 {**meta, "marble.result": "failed", "marble.commit": commit, "marble.pushed": "yes",
+                  "gc.failure_class": "hard", "gc.failure_reason": "deploy_failed_after_push"})
     except Exception as e:
         done("fail", f"Factory packs: {e}", {**meta, "marble.result": "failed"})
 

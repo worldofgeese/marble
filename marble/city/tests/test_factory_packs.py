@@ -125,8 +125,10 @@ class StepCase(unittest.TestCase):
                 raise RuntimeError("stub git add failed")
             if fail_on == "commit" and args[0] == "commit":
                 raise RuntimeError("stub git commit failed")
-            if fail_on == "push" and args[0] == "push":
+            if fail_on in ("push", "push-lost") and args[0] == "push":
                 raise RuntimeError("stub git push failed")
+            if fail_on == "push-lost" and args[0] == "ls-remote":
+                return "cafebabe1234\trefs/heads/main"
             if args[0] == "status" and dirty:
                 return dirty
             if args[0] == "rev-parse":
@@ -316,8 +318,7 @@ class CommitTest(StepCase):
 
 class RecoveryTest(StepCase):
     def test_failure_after_writing_restores_all_three_files_and_the_index(self):
-        cases = (("import", False), ("add", False), ("commit", False),
-                 ("push", True), ("deploy", True))
+        cases = (("import", False), ("add", False), ("commit", False), ("push", True))
         for fail_on, committed in cases:
             with self.subTest(fail_on=fail_on):
                 before = self.snapshot()
@@ -332,11 +333,78 @@ class RecoveryTest(StepCase):
                     expected.append(("reset", "-q", "--soft", "HEAD~1"))
                 expected.append(("reset", "-q", "--", *factory_packs.COMMIT_FILES))
                 self.assertEqual(self.reset_calls, expected)
-                if fail_on in ("import", "add", "commit", "push"):
-                    self.assertEqual(self.push_calls, [] if fail_on != "push" else [("push", "-q", "origin", "HEAD:main")])
-                    self.assertEqual(self.deploy_calls, [])
-                else:
-                    self.assertEqual(len(self.deploy_calls), 1)
+                self.assertEqual(self.push_calls, [] if fail_on != "push" else [("push", "-q", "origin", "HEAD:main")])
+                self.assertEqual(self.deploy_calls, [])
+
+    def test_a_deploy_failure_after_the_push_rolls_nothing_back(self):
+        result = self.run_step(fail_on="deploy")
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(self.reset_calls, [])
+        self.assertIn("pushed cafebabe1234 to main, but the deploy failed: stub deploy failed", result.summary)
+        self.assertNotIn("back at its pre-step files", result.summary)
+        self.assertEqual(result.metadata["marble.commit"], "cafebabe1234")
+        self.assertEqual(result.metadata["gc.failure_class"], "hard")
+        self.assertEqual(result.metadata["gc.failure_reason"], "deploy_failed_after_push")
+
+    def test_a_push_whose_reply_was_lost_counts_as_pushed(self):
+        result = self.run_step(fail_on="push-lost")
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(self.reset_calls, [])
+        self.assertEqual(len(self.deploy_calls), 1)
+        self.assertEqual(result.metadata["marble.commit"], "cafebabe1234")
+
+
+
+class PushedThenDeployFailsTest(StepCase):
+    """Bead home-manager-832c.9.5, in real git: the push lands, the deploy
+    fails. The step names the pushed SHA and leaves the clone where origin is."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = self.root / "origin.git"
+        self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.sh("git", "-C", str(self.clone), "init", "-q", "-b", "main")
+        self.sh("git", "-C", str(self.clone), "remote", "add", "origin", str(self.origin))
+        self.sh("git", "-C", str(self.clone), "add", "-A")
+        self.sh("git", "-C", str(self.clone), "commit", "-q", "-m", "base")
+        self.sh("git", "-C", str(self.clone), "push", "-q", "origin", "HEAD:main")
+        self.base = self.head("HEAD")
+
+    def sh(self, *args):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Marble", "GIT_AUTHOR_EMAIL": "m@m",
+               "GIT_COMMITTER_NAME": "Marble", "GIT_COMMITTER_EMAIL": "m@m"}
+        return subprocess.run(args, check=True, capture_output=True, text=True, timeout=30, env=env).stdout.strip()
+
+    def head(self, ref, repo=None):
+        return self.sh("git", "-C", str(repo or self.clone), "rev-parse", ref)
+
+    def test_push_ok_deploy_fails(self):
+        def upgrade(city):
+            (Path(city) / "packs.lock").write_text(f"schema = 1\n# {NEW_GC} {NEW_PACKS}\n")
+
+        env = {"GC_SCRIPT_BEAD_METADATA_MARBLE_KIND": "pre-update",
+               "GIT_AUTHOR_NAME": "Marble", "GIT_AUTHOR_EMAIL": "m@m",
+               "GIT_COMMITTER_NAME": "Marble", "GIT_COMMITTER_EMAIL": "m@m"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(factory_packs, "upstream_head",
+                                  side_effect=lambda repo: NEW_GC if repo == factory_packs.SOURCES["gascity"]
+                                  else NEW_PACKS), \
+                mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
+                mock.patch.object(factory_packs.deploy, "deploy", return_value="city-apply.sh failed"), \
+                mock.patch.object(factory_packs.deploy, "live_claims", return_value=(set(), set())):
+            with self.assertRaises(StubbedDone) as caught:
+                factory_packs.main()
+        result = caught.exception
+        pushed = self.head("main", self.origin)
+        self.assertNotEqual(pushed, self.base, "the pin commit reached origin")
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn(f"pushed {pushed} to main, but the deploy failed: city-apply.sh failed", result.summary)
+        self.assertNotIn("back at its pre-step files", result.summary)
+        self.assertEqual(result.metadata["marble.commit"], pushed)
+        self.assertEqual(self.head("HEAD"), pushed, "the clone was not reset")
+        self.assertEqual(self.head("origin/main"), pushed)
+        self.assertEqual(self.sh("git", "-C", str(self.clone), "status", "--porcelain"), "")
+        self.assertIn(NEW_GC, (self.clone / "marble/city/pack.toml").read_text())
 
 
 class UpstreamTest(StepCase):
