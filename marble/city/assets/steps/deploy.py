@@ -56,6 +56,12 @@ import backup_gate  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
+# The directory name of the live host checkout (~/openclaw-config) that unit
+# files name in Volume=, EnvironmentFile= and ExecStart=. It is a fact about the
+# host, not about the copy being read: a pass worktree is named after its bead
+# (<worktrees>/<bead>), and a test copy may be named anything (ticket
+# home-manager-832c.11.14).
+STACK_NAME = "openclaw-config"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 
@@ -209,28 +215,29 @@ def _unit_texts(quadlet_dir, unit_dir):
     return {unit: "\n".join(parts) for unit, parts in sorted(texts.items())}
 
 
-def _in_stack(value, stack_root):
+def _in_stack(value):
     """The path inside the stack that a unit's file name points at, or None.
 
     Units name host files absolutely (/var/home/..., /home/..., %h/...), while a
     change's paths are relative to the repository that the live checkout holds
-    under the same directory name (openclaw-config). The remainder after that
-    directory name is the changed path, so calendar/radicale-config maps to the
-    unit whose Volume= names ~/openclaw-config/calendar/radicale-config.
+    under STACK_NAME (openclaw-config). The remainder after that directory name
+    is the changed path, so calendar/radicale-config maps to the unit whose
+    Volume= names ~/openclaw-config/calendar/radicale-config. The name of the
+    copy being read does not count: a pass worktree is named after
+    its bead.
     """
     value = value.strip().strip("\"'")
     value = value.replace("%h", "~").replace("${HOME}", "~")
     if not (value.startswith("/") or value.startswith("~/")):
         return None
     parts = [p for p in value.split("/") if p not in ("", ".", "~")]
-    name = Path(stack_root).name
     for i, part in enumerate(parts):
-        if part == name:
+        if part == STACK_NAME:
             return "/".join(parts[i + 1:]) or None
     return None
 
 
-def _stack_refs(text, stack_root):
+def _stack_refs(text):
     """(directive, stack path) for each stack file a unit's text reads: a Volume=
     or Mount= host source, an EnvironmentFile= or SeccompProfile=, and an
     absolute path in ExecStart*."""
@@ -243,16 +250,16 @@ def _stack_refs(text, stack_root):
         else:
             candidates = [value] + re.findall(r"[^\s'\"]+", value)
         for candidate in candidates:
-            rel = _in_stack(candidate.lstrip("-"), stack_root)
+            rel = _in_stack(candidate.lstrip("-"))
             # A whole ExecStart= value is a command line, so cut its arguments:
             # only the word that names a file is a path inside the stack.
             if rel and not re.search(r"\s", rel):
                 yield key, rel
 
 
-def _references(text, stack_root):
+def _references(text):
     """The stack files a unit's text reads, whichever directive names them."""
-    return {rel for _, rel in _stack_refs(text, stack_root)}
+    return {rel for _, rel in _stack_refs(text)}
 
 
 def _directive(text, key):
@@ -284,10 +291,9 @@ def _reading_map(paths, *, quadlet_dir, unit_dir, stack_root):
     a change names the units it needs); cascading would restart most of the stack
     from one shared.env change for no evidence that order needs it.
     """
-    stack_root = Path(stack_root)
     reasons = {}
     for unit, text in _unit_texts(quadlet_dir, unit_dir).items():
-        refs = _references(text, stack_root)
+        refs = _references(text)
         hits = [p for p in paths if any(p == r or p.startswith(r + "/") for r in refs)]
         if hits:
             reasons.setdefault(unit, []).extend(hits)
@@ -371,7 +377,7 @@ def unit_map(*, quadlet_dir=None, unit_dir=None, stack_root=None):
     kinds = unit_kinds(list(texts), quadlet_dir=qdir, unit_dir=udir)
     units = {}
     for unit, text in texts.items():
-        refs = list(_stack_refs(text, root))
+        refs = list(_stack_refs(text))
         units[unit] = {
             "section": _quadlet_kind(text),
             "image": _directive(text, "Image") or _directive(text, "ImageTag"),
@@ -427,10 +433,10 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     read = unit_kinds(restart, quadlet_dir=qdir, unit_dir=udir)
     kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
     script = ["set -u", "cd ~/openclaw-config",
-              "./quadlet-drift.py </dev/null >/tmp/marble-drift.$$ 2>&1; d=$?",
+              "drift=$(./quadlet-drift.py </dev/null 2>&1); d=$?",
               "git pull -q --ff-only || exit 10"]
     if quadlets:
-        script += ["[ $d -eq 0 ] || { cat /tmp/marble-drift.$$; exit 11; }",
+        script += ["[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }",
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
                    "./quadlet-drift.py --prune </dev/null >/dev/null || exit 12",
                    "systemctl --user daemon-reload || exit 12"]
@@ -470,7 +476,6 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
                    '  [ "$(systemctl --user show -P LoadState -- "$u")" = not-found ] || set -- "$@" "$u"',
                    "done",
                    '[ $# -eq 0 ] || systemctl --user restart -- "$@" || exit 13']
-    script += ["rm -f /tmp/marble-drift.$$"]
     return "\n".join(script)
 
 

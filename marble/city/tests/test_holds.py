@@ -16,6 +16,7 @@ import io
 import os
 import json
 import sys
+import shutil
 import tempfile
 import unittest
 import urllib.error
@@ -182,6 +183,7 @@ class TestRead(unittest.TestCase):
 
     def repo(self, bundle):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         (root / "openclaw.quadlets").write_text(bundle)
         return root
 
@@ -239,10 +241,12 @@ Image=docker.io/tomsquest/radicale:3.9.2
         path.write_text(json.dumps(UNITS))
         self.assertTrue(holds.read(path, root, factory=False)[0]["known"])
         empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
         self.assertEqual(holds.read({}, empty), [])
 
     def test_standalone_quadlet_and_systemd_unit(self):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         (root / "radicale.container").write_text(f"[Container]\n{STRUCTURED}\nImage=x:1\n")
         (root / "systemd" / "user").mkdir(parents=True)
         (root / "systemd" / "user" / "calendar.service").write_text(
@@ -337,6 +341,7 @@ class TestClassify(unittest.TestCase):
     def run_check(self, plan, units=None, repo=None):
         """Run the check over this plan the way Gas City does: MARBLE_PASS_DIR."""
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         pass_dir = root / "pass"
         pass_dir.mkdir()
         (pass_dir / "units.json").write_text(json.dumps(units or UNITS))
@@ -355,6 +360,7 @@ class TestClassify(unittest.TestCase):
 
     def test_a_lift_is_accepted(self):
         repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
         code, verdict, out = self.run_check(self.plan([self.lift()]), repo=repo)
         self.assertEqual(code, 0, out)
@@ -370,6 +376,7 @@ class TestClassify(unittest.TestCase):
                   "files": ["openclaw.quadlets"],
                   "units": ["radicale.service"]}
         repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
         code, verdict, out = self.run_check(self.plan([change]), repo=repo)
         self.assertEqual(code, 0, out)
@@ -384,6 +391,7 @@ class TestClassify(unittest.TestCase):
                   "files": ["openclaw.quadlets"],
                   "units": ["radicale.service"]}
         repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
         code, verdict, out = self.run_check(self.plan([change]), repo=repo)
         self.assertEqual(code, 1, out)
@@ -401,6 +409,7 @@ class TestClassify(unittest.TestCase):
                   "files": ["openclaw.quadlets"],
                   "units": ["ghost.service"]}
         repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
         code, verdict, out = self.run_check(self.plan([change]), repo=repo)
         self.assertEqual(code, 1, out)
@@ -410,6 +419,7 @@ class TestClassify(unittest.TestCase):
     def test_the_repositorys_own_legacy_line_may_be_quoted(self):
         """A lift of the Containerfile hold is class factory; its line is already there."""
         repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "marble").mkdir()
         (repo / "marble" / "Containerfile").write_text(LEGACY + "\n")
         self.assertIn(LEGACY.strip(), holds.known_lines(repo))
@@ -466,6 +476,7 @@ class TestReportLines(unittest.TestCase):
     def test_holds_lines(self):
         report = self.report()
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         (root / "freshness").mkdir()
         hold = holds.parse_line(STRUCTURED)
         hold["condition"] = "met"
@@ -478,6 +489,7 @@ class TestReportLines(unittest.TestCase):
     def test_no_file_and_no_holds(self):
         report = self.report()
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         self.assertEqual(report.holds_lines(root), [])
         (root / "freshness").mkdir()
         (root / "freshness" / "freshness.json").write_text(json.dumps({"holds": []}))

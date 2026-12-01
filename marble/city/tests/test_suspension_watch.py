@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -86,6 +87,7 @@ class Suspended(unittest.TestCase):
 class Flagged(unittest.TestCase):
     def city(self, text, mtime=None):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         agent = root / "agents" / "runner"
         agent.mkdir(parents=True)
         path = agent / "agent.toml"
@@ -105,7 +107,9 @@ class Flagged(unittest.TestCase):
             self.assertFalse(watch.flagged("runner"))
 
     def test_a_missing_agent_is_not_suspended(self):
-        with patch.object(watch, "CITY", Path(tempfile.mkdtemp())):
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        with patch.object(watch, "CITY", empty):
             self.assertFalse(watch.flagged("runner"))
 
 
@@ -132,7 +136,9 @@ class Holds(unittest.TestCase):
 
 class Main(unittest.TestCase):
     def setUp(self):
-        self.state = Path(tempfile.mkdtemp()) / "suspension-watch.json"
+        state_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state_dir, ignore_errors=True)
+        self.state = state_dir / "suspension-watch.json"
         started = patch.object(watch, "STATE", self.state)
         started.start()
         self.addCleanup(started.stop)
@@ -171,6 +177,7 @@ class Main(unittest.TestCase):
 
     def test_a_rewritten_config_keeps_grace_and_key(self):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         (root / "agents" / "runner").mkdir(parents=True)
         config = root / "agents" / "runner" / "agent.toml"
         config.write_text('name = "runner"\nsuspended = true\n')
@@ -265,6 +272,7 @@ class Mail(unittest.TestCase):
 
     def fake_gc(self, result):
         root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         log = root / "argv"
         script = root / "gc"
         script.write_text("#!/bin/sh\n"

@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import tomllib
 import unittest
@@ -484,6 +485,7 @@ class Unlisted(unittest.TestCase):
 
     def test_a_provider_without_a_listing_is_fresh_after_one_refresh(self):
         tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "catalog.json").write_text(json.dumps({"providers": {
             "cloudflare-ai": {"ok": False, "checked": "2026-11-30T00:00:00Z",
                               "source": "none", "models": [],
@@ -580,6 +582,7 @@ class Wiring(unittest.TestCase):
 
     def test_the_report_line_names_the_head_the_moves_and_the_unranked(self):
         tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "models").mkdir()
         movement = {"moved": 3, "previousHead": "gemini/gem-a",
                     "headChanged": True, "changed": True,
@@ -601,6 +604,7 @@ class Wiring(unittest.TestCase):
 
     def test_the_report_line_says_when_nothing_moved(self):
         tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         (tmp / "models").mkdir()
         (tmp / "models" / "ranking.json").write_text(json.dumps({
             "head": "nvidia/nem-a", "counts": {"ranked": 15, "unranked": 2},

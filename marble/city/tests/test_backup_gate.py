@@ -147,6 +147,7 @@ class ParserTest(unittest.TestCase):
 class LoadTest(unittest.TestCase):
     def write(self, data):
         handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        self.addCleanup(Path(handle.name).unlink, missing_ok=True)
         with handle as out:
             json.dump(data, out)
         return handle.name

@@ -32,19 +32,26 @@ PROMPT_FILES = (
     "marble/city/formulas/maintenance-pass.toml",
 )
 
-# A construct that resolves a secret value into text, not a bare path.
-RESOLVES_SECRET = re.compile(
-    r"--showsecret"
-    r"|\bgopass\s+show\b"
-    r"|\bpass\s+show\b"
-    r"|\b(?:cat|head|tail|less|more|base64|xxd|od|strings)\b[^\n]*?/run/secrets/"
-    r"|\$\(\s*(?:cat\s+)?<\s*/run/secrets/"
-    r"|\$\(\s*cat\s+[^\n]*?/run/secrets/"
-    r"|\{file:[^}\n]*/run/secrets/"
-    r"|\{\{[^}\n]*/run/secrets/"
-    r"|<\(\s*/run/secrets/"
-    r"<\s*/run/secrets/"
-)
+# A construct that resolves a secret value into text, not a bare path. One
+# alternative per tuple item, joined with "|": a missing "|" once glued the last
+# two into one alternative that matched nothing (ticket home-manager-832c.10.19),
+# and a missing comma would do the same, so ResolvesSecretTest has a line that
+# each alternative alone must catch.
+RESOLVES_SECRET = re.compile("|".join((
+    r"--showsecret",
+    r"\bgopass\s+show\b",
+    r"\bpass\s+show\b",
+    r"\b(?:cat|head|tail|less|more|base64|xxd|od|strings|sed|grep|jq|awk|diff|cut|tr)\b"
+    r"[^\n]*?/run/secrets/",
+    r"\$\(\s*(?:cat\s+)?<\s*/run/secrets/",
+    r"\$\(\s*cat\s+[^\n]*?/run/secrets/",
+    r"\{file:[^}\n]*/run/secrets/",
+    r"\{\{[^}\n]*/run/secrets/",
+    r"<\(\s*/run/secrets/",
+    r"<\s*/run/secrets/",
+    r"\bopen\(\s*[\"']/run/secrets/",
+    r"\bPath\(\s*[\"']/run/secrets/[^\n]*?\.read_(?:text|bytes)\(",
+)))
 
 
 def prompt_files():
@@ -81,6 +88,53 @@ class PromptPrivacyTest(unittest.TestCase):
                 failures.append(
                     f"{path.relative_to(REPO)}:{number}: {text!r} ({RULE})")
         self.assertEqual([], failures, "\n".join(failures))
+
+
+class ResolvesSecretTest(unittest.TestCase):
+    """One fixture line per construct, so a broken alternation fails here.
+
+    The check reads static prompt files only. Tool output that enters a prompt
+    at run time is covered by the agents' behaviour and the journal signal, not
+    by this test (ADR-0003, ruling line 1)."""
+
+    RESOLVING = (
+        "podman secret inspect --showsecret k",
+        "gopass show -o dev/token",
+        "pass show dev/token",
+        "cat /run/secrets/k",
+        "base64 -d /run/secrets/k",
+        "sed -n p /run/secrets/k",
+        "grep . /run/secrets/k",
+        "jq . /run/secrets/k",
+        "awk 1 /run/secrets/k",
+        "diff <(/run/secrets/a) b",
+        "cmd <(/run/secrets/k)",
+        "cmd < /run/secrets/k",
+        "python3 - < /run/secrets/a",
+        "TOKEN=$(< /run/secrets/k)",
+        "TOKEN=$(cat /run/secrets/k)",
+        "apiKey: {file:/run/secrets/k}",
+        "{{ /run/secrets/k }}",
+        "python3 -c \"print(open('/run/secrets/a').read())\"",
+        "Path('/run/secrets/a').read_text()",
+    )
+    NAMING = (
+        "Secrets are mounted at /run/secrets/<name>.",
+        "Secret=omniroute_key,type=mount,target=/run/secrets/omniroute_key",
+        "ls /run/secrets/",
+        "podman secret ls",
+        "test -s /run/secrets/k && echo present",
+    )
+
+    def test_every_construct_is_reported(self):
+        for line in self.RESOLVING:
+            with self.subTest(line=line):
+                self.assertIsNotNone(RESOLVES_SECRET.search(line), line)
+
+    def test_naming_a_secret_is_not_resolving_it(self):
+        for line in self.NAMING:
+            with self.subTest(line=line):
+                self.assertIsNone(RESOLVES_SECRET.search(line), line)
 
 
 if __name__ == "__main__":

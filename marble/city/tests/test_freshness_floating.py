@@ -69,11 +69,11 @@ def pending(unit, container_name, image):
 class FloatingFreshness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.pass_dir = self.tmp / "passes" / "ma-test"
         self.pass_dir.mkdir(parents=True)
         self.clone = self.tmp / "clone"
         (self.clone / "marble").mkdir(parents=True)
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         patchers = [
             mock.patch.object(freshness, "PASS_DIR", self.pass_dir),
             mock.patch.object(freshness, "CLONE", self.clone),

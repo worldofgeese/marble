@@ -9,8 +9,8 @@ readers drop any path git calls ignored, so neither a missing nor a stray
 ignore rule can turn a cache file into a claim.
 
 The ignore test runs in a clone of this repository, so it proves the rule is
-committed and not only present in the working tree. Run the suite in a clone
-named `openclaw-config`.
+committed and not only present in the working tree. In a copy without git
+history (a `git archive` extract) there is nothing to clone, so it is skipped.
 """
 import importlib.util
 import subprocess
@@ -42,6 +42,7 @@ def git(repo, *args):
 
 
 class IgnoreRuleTest(unittest.TestCase):
+    @unittest.skipUnless((REPO / ".git").exists(), "not a git checkout (git archive extract)")
     def test_stray_bytecode_is_ignored_and_clean(self):
         with tempfile.TemporaryDirectory() as tmp:
             clone = Path(tmp) / "openclaw-config"

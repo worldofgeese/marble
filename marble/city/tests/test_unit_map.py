@@ -8,8 +8,9 @@ what that map holds. These tests pin the map's facts for this repository's own
 bundle and systemd user units, and the sentences in the prompt that make the map
 the contract.
 
-The map keys off the stack root's directory name (`openclaw-config`), which is
-the name of this repository's checkout, so run the suite in a clone of it.
+The map keys off the live checkout's directory name (deploy.STACK_NAME,
+`openclaw-config`), not the name of the copy it reads, so the suite runs from a
+checkout or extract under any name (ticket home-manager-832c.11.14).
 """
 import importlib.util
 import json

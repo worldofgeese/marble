@@ -10,6 +10,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 import textwrap
 import time
@@ -117,6 +118,7 @@ class BudgetTest(unittest.TestCase):
 class ProcessGroupKillTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.pidfile = self.tmp / "child.pid"
 
     def stub(self, body):

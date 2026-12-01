@@ -448,6 +448,28 @@ class ReadingRuleTest(unittest.TestCase):
         self.assertNotIn("systemctl --user restart", script)
 
 
+class StackNameTest(unittest.TestCase):
+    """The map keys off the live checkout's name, not the copy's (ticket
+    home-manager-832c.11.14): a pass worktree is named after its bead, and the
+    units it reads still name ~/openclaw-config."""
+
+    def test_a_copy_named_after_a_bead_maps_like_the_live_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ma-0c4k"
+            users = root / "systemd" / "user"
+            users.mkdir(parents=True)
+            (root / deploy.BUNDLE).write_text(
+                "# FileName=radicale\n[Container]\nImage=x\n"
+                "Volume=%h/openclaw-config/calendar/radicale-config:/etc/radicale/config:ro,Z\n")
+            (users / "job.service").write_text(
+                "[Service]\nType=oneshot\nExecStart=%h/openclaw-config/scripts/job.sh\n")
+            reading = lambda p: deploy.units_reading([p], quadlet_dir=root, unit_dir=users,
+                                                     stack_root=root)
+            self.assertEqual(reading("calendar/radicale-config"), ["radicale.service"])
+            self.assertEqual(reading("scripts/job.sh"), ["job.service"])
+            self.assertEqual(deploy.STACK_NAME, "openclaw-config")
+
+
 class HostRunTest(unittest.TestCase):
     """Runs the emitted script against a fake stack: stub systemctl and podman on
     PATH record every call, and a local bare remote lets `git pull` succeed."""
@@ -506,9 +528,27 @@ class HostRunTest(unittest.TestCase):
                    PATH=f"{self.top / 'bin'}:{os.environ['PATH']}", GIT_TERMINAL_PROMPT="0")
         if fail_start:
             env["FAIL_START"] = "1"
-        proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=60)
+        with subprocess.Popen(["bash", "-c", script], env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            # The script's $$ is this pid: a file it names after $$ is findable.
+            self.drift_file = Path(f"/tmp/marble-drift.{child.pid}")
+            self.addCleanup(self.drift_file.unlink, missing_ok=True)
+            out, err = child.communicate(timeout=60)
+        proc = subprocess.CompletedProcess(child.args, child.returncode, out, err)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return proc, calls
+
+    def test_a_failing_deploy_leaves_no_drift_file(self):
+        """Every early exit (10-13) once left /tmp/marble-drift.$$ behind (ticket
+        home-manager-832c.11.28.3.2); the drift output is held in a variable."""
+        proc, _ = self.run_script(["scripts/once.sh"], fail_start=True)
+        self.assertEqual(proc.returncode, 13)
+        self.assertFalse(self.drift_file.exists(), "exit 13 left the drift file")
+        (self.stack / "quadlet-drift.py").write_text("#!/bin/sh\necho 'drift: app'\nexit 1\n")
+        proc, _ = self.run_script([deploy.BUNDLE])
+        self.assertEqual(proc.returncode, 11)
+        self.assertIn("drift: app", proc.stdout, "the drift report is still printed")
+        self.assertFalse(self.drift_file.exists(), "exit 11 left the drift file")
 
     def test_the_script_restarts_the_reader_and_starts_the_oneshot_once(self):
         proc, calls = self.run_script(["conf/app.toml", "scripts/once.sh", "scripts/nightly.sh",
