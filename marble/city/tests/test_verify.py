@@ -31,7 +31,8 @@ class TestVerify(unittest.TestCase):
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
 
-    def run_verify(self, failed=("mother-recovery-checkpoint.service",), unhealthy=(), bd_fails=False):
+    def run_verify(self, failed=("mother-recovery-checkpoint.service",), unhealthy=(), bd_fails=False,
+                   failure=None):
         health = "== failed\n" + "".join(f"{u}\n" for u in failed) \
             + "== unhealthy\n" + "".join(f"{c}\n" for c in unhealthy) + "== end\n"
         (self.tmp / "health.txt").write_text(health)
@@ -45,6 +46,9 @@ class TestVerify(unittest.TestCase):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "MARBLE_PASS": "ma-e5fhd",
                "MARBLE_PASS_DIR": str(self.pass_dir), "GC_CITY": str(self.tmp)}
         env.pop("MARBLE_STEP_DEADLINE", None)
+        env.pop("MARBLE_PASS_FAILURE", None)
+        if failure:
+            env["MARBLE_PASS_FAILURE"] = failure
         proc = subprocess.run([sys.executable, str(STEPS / "verify.py")], env=env,
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -57,6 +61,23 @@ class TestVerify(unittest.TestCase):
         self.assertEqual(out["metadata"]["marble.broke"], "")
         self.assertIn("Already failed before the pass and not touched by it: "
                       "mother-recovery-checkpoint.service (not caused by this pass).", out["summary"])
+
+    def test_a_pass_without_a_model_still_reads_health(self):
+        # home-manager-832c.11.38 M4: a failed model pick ran no context step,
+        # and verify now runs anyway: it reads the health and lists what is broken.
+        (self.pass_dir / "context.json").unlink()
+        (self.pass_dir / "plan.json").unlink()
+        out = self.run_verify(unhealthy=("blot",), failure="model-temporary")
+        self.assertEqual(out["outcome"], "pass", out["summary"])
+        self.assertIn("No model (model-temporary): the pass changed nothing.", out["summary"])
+        self.assertEqual(out["metadata"]["marble.preexisting"],
+                         "mother-recovery-checkpoint.service, blot")
+
+    def test_no_context_without_a_model_failure_still_fails(self):
+        (self.pass_dir / "context.json").unlink()
+        out = self.run_verify()
+        self.assertEqual(out["outcome"], "fail")
+        self.assertIn("No context to compare with", out["summary"])
 
     def test_new_failure_still_fails(self):
         out = self.run_verify(failed=("mother-recovery-checkpoint.service", "blot.service"))

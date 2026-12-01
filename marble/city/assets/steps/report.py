@@ -23,7 +23,10 @@ failure causes differs from the previous pass's (bead home-manager-832c.11.35:
 ma-e5fhd failed for four new reasons and said nothing because ma-c3510 had
 already failed); the same causes again stay quiet. A failed pass always mails
 its Report, changed or not. The first pass that works again says so, silently. A pass that ended on a temporary model error, or for
-lack of a free model, counts as neither: its pick step handled the message.
+lack of a free model, counts as neither for that streak, but it still mails its
+Report, which says plainly that no free model was available and what verify
+found (bead home-manager-832c.11.38: run-step.py runs verify and report
+without a model).
 A pass whose model stopped answering (marble.stalled, set by stall-watch.py,
 issue #228) counts as neither too. Its request stays open and runs again, and
 its Report, if it sends one, says where the model stopped.
@@ -510,6 +513,17 @@ def quota_recovery_line(root_meta):
             "model was left, so the pass did no more model work.")
 
 
+def no_model_line(root_meta, steps):
+    """The plain line for a pass whose model pick failed, or None."""
+    failure = root_meta.get("marble.failure")
+    if failure not in QUIET_FAILURES:
+        return None
+    pick = next((s for s in steps if (s.get("metadata") or {}).get("marble.step") == "pick-model"), {})
+    why = clip(pick.get("close_reason") or pick.get("notes") or "", 300)
+    return (f"No free model was available ({failure}), so the pass ran no model step and "
+            "changed nothing." + (f" The pick: {why}" if why else ""))
+
+
 def preexisting_line(steps):
     """The line naming units and containers that were already failed before the
     pass and that no change touched, from verify's marble.preexisting
@@ -627,8 +641,11 @@ def main():
         unanswered = answer_request(request, lines, request_failures(steps, fails)) if request else None
 
     sent = []
-    if changed or request or fails:
+    no_model = no_model_line(root_meta, steps)
+    if changed or request or fails or no_model:
         body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
+        if no_model:
+            body += [no_model, ""]
         if request:
             title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
             where = ("a marble-self bead in the city store" if intake.is_bead(request)
@@ -685,6 +702,8 @@ def main():
     summary = (f"{len([l for l in lines if l.startswith('- ') and not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
+    if no_model:
+        summary = no_model + " " + summary
     if preexisting_line(steps):
         summary += " " + preexisting_line(steps)
     if request:

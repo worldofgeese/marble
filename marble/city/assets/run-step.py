@@ -50,6 +50,8 @@ START = time.time()
 # (home-manager-832c.5.8). After SIGTERM the group gets KILL_GRACE seconds.
 STEP_MARGIN = 15
 KILL_GRACE = 5
+# Steps a pass runs even when its model pick failed (marble.failure).
+RUN_WITHOUT_MODEL = {"count", "verify", "report"}
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
@@ -458,11 +460,13 @@ def main():
             return 1
         return 0
     # A pass whose model pick failed (marble.failure) skips its other steps,
-    # except the request count and an approved settled teardown; its model
+    # except the request count, verify and report (they need no model: the
+    # stack's health and the Report still matter when no free model answered,
+    # bead home-manager-832c.11.38) and an approved settled teardown; its model
     # steps are closed here too.
     closed = pass_bead.get("status") == "closed"
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")
-    if failure and step != "count" and not settled:
+    if failure and step not in RUN_WITHOUT_MODEL and not settled:
         why = f"pass {root} was closed" if closed else failure
         print(f"run-step: {step} on {bead} does not run: {why}")
         if not closed:
@@ -487,6 +491,8 @@ def main():
     pass_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, MARBLE_PASS=root, MARBLE_PASS_DIR=str(pass_dir), MARBLE_STEP=step,
                PYTHONDONTWRITEBYTECODE="1")
+    if failure:
+        env["MARBLE_PASS_FAILURE"] = str(failure)
     saved = pass_dir / f"{bead}.result.json"
     result = saved_result(saved)
     if result is not None:

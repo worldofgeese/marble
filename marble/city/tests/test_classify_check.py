@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -46,8 +47,46 @@ GOOD = {
 }
 
 
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def git(*args):
+    subprocess.run(["git", *args], check=True, capture_output=True,
+                   env=dict(os.environ, **GIT_ENV))
+
+
+def commit_files(tree, names, message):
+    for name in names:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("")
+    git("-C", str(tree), "add", "-A")
+    git("-C", str(tree), "commit", "-q", "--allow-empty", "-m", message)
+
+
+def make_clone(root, files, ahead=(), stale=(), origin_main=True):
+    """A shared clone like /srv/marble/openclaw-config: `files` are on main when
+    it was cloned, `ahead` land on origin's main afterwards (the clone has not
+    pulled them), `stale` exist only in the clone's working tree."""
+    upstream, working = root / "upstream", root / "openclaw-config"
+    upstream.mkdir()
+    git("init", "-q", "-b", "main", str(upstream))
+    commit_files(upstream, files, "files")
+    git("clone", "-q", str(upstream), str(working))
+    (working / "marble").mkdir(exist_ok=True)
+    if ahead:
+        commit_files(upstream, ahead, "ahead")
+    for name in stale:
+        (working / name).parent.mkdir(parents=True, exist_ok=True)
+        (working / name).write_text("")
+    if not origin_main:
+        git("-C", str(working), "remote", "remove", "origin")
+    return working
+
+
 def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
-              claims=None, keep=None, context=None):
+              claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True):
     """Run the check over this plan; return (exit code, verdict, feedback, stdout).
 
     claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
@@ -57,11 +96,7 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
         root = Path(directory)
         pass_dir = root / "passes" / "p1"
         pass_dir.mkdir(parents=True)
-        working = root / "openclaw-config"
-        (working / "marble").mkdir(parents=True)
-        for name in files:
-            (working / name).parent.mkdir(parents=True, exist_ok=True)
-            (working / name).write_text("")
+        working = make_clone(root, files, ahead, stale, origin_main)
         if units is not None:
             (pass_dir / "units.json").write_text(json.dumps(units))
         (pass_dir / "context.json").write_text(json.dumps(
@@ -160,6 +195,22 @@ class NamesAndClassesTest(unittest.TestCase):
     def test_a_missing_file_is_refused_by_path(self):
         _, feedback = refused(dict(GOOD, files=["systemd/user/calender.service"]))
         self.assertIn("`systemd/user/calender.service` is not a file in openclaw-config", feedback)
+
+    def test_a_file_added_on_main_after_the_clone_passes(self):
+        # home-manager-832c.11.38 M3: the shared clone's working tree is behind
+        # main; a file main gained since then is real and must not be refused.
+        new = "systemd/user/new-thing.service"
+        code, verdict, feedback, _ = run_check(
+            {"changes": [dict(GOOD, files=[new], check=f"grep -q X ~/openclaw-config/{new}"
+                              .replace("~", "/home/worldofgeese"))]}, ahead=[new])
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+        self.assertIsNone(feedback)
+
+    def test_a_file_only_in_the_stale_working_tree_is_refused(self):
+        old = "systemd/user/gone.service"
+        code, _, feedback, _ = run_check({"changes": [dict(GOOD, files=[old])]}, stale=[old])
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn(f"`{old}` is not a file in openclaw-config's origin/main", feedback)
 
     def test_more_than_three_changes_are_refused(self):
         code, _, feedback, _ = run_check({"changes": [GOOD, GOOD, GOOD, GOOD]})
@@ -323,6 +374,21 @@ class CannotRunTest(unittest.TestCase):
     def test_a_missing_repository_cannot_run(self):
         code, _, _, _ = run_check({"changes": [GOOD]}, repo=False)
         self.assertEqual(code, classify.EX_CONFIG)
+
+    def test_a_missing_repository_still_leaves_a_verdict_and_feedback(self):
+        # home-manager-832c.11.38 M3: an exit 78 with no verdict made plan.py
+        # fail the pass as a bug; a refused verdict makes it report the reason.
+        code, verdict, feedback, _ = run_check({"changes": [GOOD]}, repo=False)
+        self.assertEqual(code, classify.EX_CONFIG)
+        self.assertIs(verdict["ok"], False)
+        self.assertIn("is not a directory", verdict["problems"][0])
+        self.assertIn("is not a directory", feedback)
+
+    def test_a_clone_without_origin_main_leaves_a_verdict(self):
+        code, verdict, feedback, _ = run_check({"changes": [GOOD]}, origin_main=False)
+        self.assertEqual(code, classify.EX_CONFIG)
+        self.assertIs(verdict["ok"], False)
+        self.assertIn("no origin/main", feedback)
 
     def test_a_missing_plan_is_a_refusal_not_a_crash(self):
         code, verdict, feedback, _ = run_check(ABSENT)

@@ -885,13 +885,13 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
     pass's, and every failed pass mails its Report (home-manager-832c.11.35:
     ma-e5fhd failed for new reasons after ma-c3510 and said 'Nothing to send')."""
 
-    def run_pass(self, pass_id, steps, previous_roots):
+    def run_pass(self, pass_id, steps, previous_roots, root_meta=None):
         """main() for one pass whose steps are `steps`, after `previous_roots`;
         returns (mail calls, the root metadata the pass recorded)."""
         with tempfile.TemporaryDirectory() as tmp:
             pass_dir = Path(tmp)
             (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
-            root = {"id": pass_id, "metadata": {"marble.model": "m"}}
+            root = {"id": pass_id, "metadata": root_meta or {"marble.model": "m"}}
             with patch.object(report, "bd_json", side_effect=[[root], steps, [], previous_roots]), \
                  patch.object(report, "mail") as mail, \
                  patch.object(report, "done") as done, \
@@ -945,6 +945,28 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
         calls, meta = self.run_pass("ma-clean", [], [])
         self.assertEqual(calls, [])
         self.assertEqual(meta["marble.failing_causes"], "[]")
+
+    def test_a_pass_without_a_free_model_mails_a_plain_report(self):
+        # home-manager-832c.11.38 M4: a failed model pick sent nothing at all.
+        for failure in ("model-temporary", "no-free-model"):
+            with self.subTest(failure=failure):
+                steps = [{"metadata": {"marble.step": "pick-model", "gc.outcome": "fail"},
+                          "close_reason": "Every candidate failed. The pass ends."},
+                         {"metadata": {"marble.step": "verify", "gc.outcome": "pass",
+                                       "marble.preexisting": "a.service"}}]
+                calls, meta = self.run_pass("ma-nomodel", steps, [],
+                                            {"marble.model": "none", "marble.failure": failure})
+                reports = [c for c in calls if c[0][0].startswith("Report for pass")]
+                self.assertEqual(len(reports), 1)
+                body = reports[0][0][1]
+                self.assertIn(f"No free model was available ({failure}), so the pass ran no "
+                              "model step and changed nothing.", body)
+                self.assertIn("Every candidate failed.", body)
+                self.assertIn("a.service", body)
+                self.assertFalse(reports[0][1].get("loud"))
+                # it still counts as neither failing nor working again
+                self.assertEqual([c for c in calls if c[1].get("loud")], [])
+                self.assertEqual(meta["marble.failing"], "no")
 
     def test_unrecorded_previous_causes_count_as_different(self):
         self.assertTrue(report.failing_notice_due(["verify: x"], True, None))

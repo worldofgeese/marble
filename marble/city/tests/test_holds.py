@@ -14,6 +14,7 @@ Report lines.
 import importlib.util
 import io
 import os
+import subprocess
 import json
 import sys
 import shutil
@@ -322,6 +323,20 @@ class TestEvaluate(unittest.TestCase):
         self.assertEqual(states, {ISSUE: "closed"})
 
 
+def publish(working, upstream):
+    """Make `working` a clone whose origin/main carries its files: the classify
+    check reads plan paths from origin/main (bead home-manager-832c.11.38)."""
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for args in (["init", "-q", "--bare", "-b", "main", str(upstream)],
+                 ["-C", str(working), "init", "-q", "-b", "main"],
+                 ["-C", str(working), "add", "-A"],
+                 ["-C", str(working), "commit", "-q", "-m", "files"],
+                 ["-C", str(working), "remote", "add", "origin", str(upstream)],
+                 ["-C", str(working), "push", "-q", "origin", "HEAD:main"]):
+        subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+
+
 class TestClassify(unittest.TestCase):
     """The check must accept a lift, and still refuse an unjustified hold."""
 
@@ -350,6 +365,7 @@ class TestClassify(unittest.TestCase):
         working = repo if repo is not None else root / "repo"
         working.mkdir(parents=True, exist_ok=True)
         (working / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
+        publish(working, root / "upstream.git")
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, {"MARBLE_PASS_DIR": str(pass_dir)}), \
                 patch.object(classify, "REPO", working), \

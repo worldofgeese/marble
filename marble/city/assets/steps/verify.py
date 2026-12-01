@@ -14,6 +14,12 @@ and the Report names it (home-manager-832c.11.32: pass ma-e5fhd failed on
 mother-recovery-checkpoint.service, failed since 00:30, before the pass began).
 When the touched units cannot be read, every pre-existing problem fails the
 step, as before.
+
+A pass whose model pick failed (MARBLE_PASS_FAILURE, from run-step.py's
+marble.failure) still runs this step, and its context step did not run: there
+is no baseline, and the pass changed nothing, so every failed unit and
+unhealthy container is listed as already broken, not caused by the pass (bead
+home-manager-832c.11.38).
 """
 import json
 import os
@@ -96,12 +102,15 @@ def judge(before, now, touched):
 
 
 def main():
+    no_model = os.environ.get("MARBLE_PASS_FAILURE", "")
     try:
         before = json.loads((PASS_DIR / "context.json").read_text())
         if not isinstance(before["failed_units"], list) or not isinstance(before["unhealthy_containers"], list):
             raise ValueError("invalid health baseline")
     except (OSError, ValueError, KeyError, TypeError) as e:
-        done("fail", f"No context to compare with: {e}")
+        if not no_model:
+            done("fail", f"No context to compare with: {e}")
+        before = None
     proc = host(READ, timeout=90)
     if proc.returncode != 0:
         done("fail", f"Cannot read the host's units: {proc.stderr.decode(errors='replace')[-200:]}")
@@ -116,6 +125,11 @@ def main():
             done("fail", "Cannot read the host's units: unexpected output.")
     if headers != ["failed", "unhealthy", "end"]:
         done("fail", "Cannot read the host's units: incomplete health output.")
+    if before is None:
+        # No model, no context step, no change: what is broken now was broken before.
+        before = {"failed_units": now["failed"], "unhealthy_containers": now["unhealthy"]}
+        outcome, summary, meta = judge(before, now, set())
+        done(outcome, f"No model ({no_model}): the pass changed nothing. " + summary, meta)
     touched, error = touched_units() if set(now["failed"]) & set(before["failed_units"]) or \
         set(now["unhealthy"]) & set(before["unhealthy_containers"]) else (set(), None)
     outcome, summary, meta = judge(before, now, touched)

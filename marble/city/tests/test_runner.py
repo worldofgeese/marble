@@ -301,7 +301,7 @@ class MainTest(unittest.TestCase):
 
     def run_main(self, step_bead, root_bead, step="cleanup", control=None,
                  deps=None, control_error=None, deps_error=None, run_error=None):
-        calls = {"set_metadata": [], "bd": [], "run": [], "skip_model_steps": []}
+        calls = {"set_metadata": [], "bd": [], "run": [], "skip_model_steps": [], "env": []}
 
         def fake_show(bead_id):
             if bead_id == STEP:
@@ -338,6 +338,7 @@ class MainTest(unittest.TestCase):
 
         def fake_run(step_name, env, pass_dir):
             calls["run"].append(step_name)
+            calls["env"].append(env)
             if run_error is not None:
                 raise run_error
             return {"outcome": "pass", "summary": "ok"}
@@ -467,11 +468,30 @@ class MainTest(unittest.TestCase):
 
     def test_marble_failure_skips_and_closes_model_steps(self):
         root = bead(ROOT, "open", {"gc.kind": "workflow", "marble.failure": "model-temporary"})
-        rc, calls = self.run_main(attempt(), root, step="verify",
+        rc, calls = self.run_main(attempt(), root, step="survey",
                                   control=cleanup_control())
         self.assertEqual(rc, 0)
         self.assert_skipped(calls)
         self.assertEqual(len(calls["skip_model_steps"]), 1)
+
+    def test_marble_failure_verify_and_report_still_run(self):
+        # home-manager-832c.11.38 M4: a failed model pick ran no verify and
+        # no Report; neither needs a model.
+        for step in ("verify", "report"):
+            with self.subTest(step=step):
+                root = bead(ROOT, "open", {"gc.kind": "workflow",
+                                           "marble.failure": "model-temporary"})
+                rc, calls = self.run_main(attempt(), root, step=step,
+                                          control=cleanup_control())
+                self.assertEqual(rc, 0)
+                self.assertEqual(calls["run"], [step])
+                self.assertEqual(calls["env"][0].get("MARBLE_PASS_FAILURE"), "model-temporary")
+
+    def test_marble_failure_verify_on_a_closed_pass_is_skipped(self):
+        root = bead(ROOT, "closed", {"gc.kind": "workflow", "marble.failure": "model-temporary"})
+        rc, calls = self.run_main(attempt(), root, step="verify", control=cleanup_control())
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls["run"], [])
 
     def test_marble_failure_count_step_still_runs(self):
         root = bead(ROOT, "open", {"gc.kind": "workflow", "marble.failure": "model-temporary"})

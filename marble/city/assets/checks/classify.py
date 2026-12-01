@@ -15,7 +15,9 @@ classify prompt tells the model to read first:
 
 Exit codes: 0 pass, 1 refused (a verdict, costs an attempt), 75 the city or bd
 did not answer (no verdict, no attempt), 78 the check cannot run here: no pass
-directory, no units.json, no repository clone. Gas City 1.5.1 re-runs only a 75
+directory, no units.json, no repository clone or no `origin/main` in it. A
+missing clone still writes a refused verdict and the feedback file, so plan.py
+reports the reason rather than a missing verdict. Gas City 1.5.1 re-runs only a 75
 without spending an attempt (internal/convergence/gate_infra.go
 ClassifyInfraBlind); it reads 78 like 1, so a 78 spends an attempt and, repeated,
 fails the step when `max_attempts` runs out. The 78 is for the record and for
@@ -38,8 +40,10 @@ form, docs/adr/0003 "free inference only"):
 - every class is known and not retired (`version-bump` is retired: an image
   floats or the unit carries a hold, nothing bumps a version);
 - every unit is a unit name and a key in units.json, the map the context step
-  wrote, and every file is a path inside the repository that exists in the
-  checkout;
+  wrote, and every file is a path inside the repository that exists on
+  `origin/main` of the shared clone, fetched first (`git cat-file -e
+  origin/main:<path>`): the clone's working tree can be behind main, and a file
+  added since then is real (bead home-manager-832c.11.38);
 - no change touches a file or unit another agent claims (context.json's
   `claims`, written by the same context step); AGENTS.md and GLOSSARY.md are
   shared and never count as claimed;
@@ -161,6 +165,61 @@ class Missing(Exception):
 
 class Unreachable(Exception):
     """The city or bd did not answer: no verdict, no attempt spent."""
+
+
+MAIN = "origin/main"
+
+
+class Main:
+    """The shared clone's `origin/main`, the tree plan paths are checked against.
+
+    The clone's working tree is whatever a step last checked out, often behind
+    main; `origin/main` after a fetch is what the deploy step rebases onto. A
+    failed fetch keeps the last fetched `origin/main` (still main, if older).
+    """
+
+    def __init__(self, repo):
+        self.repo = Path(repo)
+        self._seen = {}
+
+    def has(self, path):
+        if path not in self._seen:
+            self._seen[path] = git(self.repo, "cat-file", "-e", f"{MAIN}:{path}") is not None
+        return self._seen[path]
+
+
+def git(repo, *args, timeout=60):
+    """git's stdout, or None when it fails or cannot run."""
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def open_main(repo):
+    """Fetch the clone and return its Main; Missing when it has no origin/main."""
+    if not Path(repo).is_dir():
+        raise Missing(f"the repository clone {repo} is not a directory")
+    if git(repo, "fetch", "-q", "origin") is None:
+        print(f"git fetch in {repo} failed: checking paths against the last fetched {MAIN}",
+              file=sys.stderr)
+    if git(repo, "rev-parse", "--verify", "-q", MAIN + "^{commit}") is None:
+        raise Missing(f"the repository clone {repo} has no {MAIN} to check paths against")
+    return Main(repo)
+
+
+def tree_has(repo, path):
+    """Whether this repository path exists: on origin/main for a Main, on disk
+    for a plain directory (a test's checkout)."""
+    if isinstance(repo, Main):
+        return repo.has(path)
+    return (Path(repo) / path).exists()
+
+
+def repo_dir(repo):
+    return repo.repo if isinstance(repo, Main) else repo
 
 
 def clip(text, limit=200):
@@ -314,7 +373,7 @@ def hold_problems(change, units, repo):
     """
     text = text_of(change)
     problems_found = []
-    existing = holdlib.known_lines(repo) if repo is not None else set()
+    existing = holdlib.known_lines(repo_dir(repo)) if repo is not None else set()
     for line in text.splitlines():
         if holdlib.MARK not in line:
             continue
@@ -545,7 +604,7 @@ def host_path_known(path, repo):
         return True
     if rest.startswith(CHECKOUT + "/"):
         inner = clean_path(rest[len(CHECKOUT) + 1:])
-        return bool(inner) and (repo is None or (Path(repo) / inner).exists())
+        return bool(inner) and (repo is None or tree_has(repo, inner))
     return False
 
 
@@ -689,9 +748,9 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
         if path is None:
             problems.append(f"{label}: `{str(raw).strip() or '(empty)'}` is not a path inside "
                             "the repository.")
-        elif repo is not None and not (Path(repo) / path).exists():
-            problems.append(f"{label}: `{path}` is not a file in openclaw-config. Name a path "
-                            "that exists there.")
+        elif repo is not None and not tree_has(repo, path):
+            problems.append(f"{label}: `{path}` is not a file in openclaw-config's {MAIN}. "
+                            "Name a path that exists there.")
 
     check = str(change.get("check") or "")
     if "is-active" in check.lower() and not BEHAVIOUR.search(check):
@@ -803,9 +862,26 @@ def main():
         print(f"units.json in {pass_dir} carries no images: the context step wrote an empty map",
               file=sys.stderr)
         return EX_CONFIG
-    repo = REPO if REPO.is_dir() else None
-    if repo is None:
-        print(f"the repository clone {REPO} is not a directory", file=sys.stderr)
+    try:
+        repo = open_main(REPO)
+    except Missing as e:
+        # No tree to check paths against: refuse with a verdict and feedback, so
+        # plan.py reports the reason and does not fail on a missing verdict.
+        problem = (f"{clip(e)}. The check cannot test the plan's paths, so no plan passes "
+                   "until the clone is back; write classify.json again on the next attempt.")
+        print(problem, file=sys.stderr)
+        try:
+            raw = (pass_dir / "classify.json").read_bytes()
+        except OSError:
+            raw = None
+        try:
+            write_json(pass_dir / VERDICT, {
+                "ok": False, "pass": pass_id, "problems": [problem],
+                "checked": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "plan_sha256": plan_digest(raw) if raw is not None else None})
+            (pass_dir / FEEDBACK).write_text(feedback_text(pass_id, [problem]))
+        except OSError as w:
+            print(f"cannot write the verdict in {pass_dir}: {clip(w)}", file=sys.stderr)
         return EX_CONFIG
 
     try:
