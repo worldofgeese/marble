@@ -430,6 +430,31 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertTrue(any(line.startswith("podman volume inspect --format") for line in lines), lines)
 
+    def test_rehearsal_mounts_every_secret_the_entrypoint_reads(self):
+        # The rehearsal runs the image's own entrypoint, which reads Forgejo's
+        # token at every start; without the secret fj login fails (bead
+        # home-manager-832c.12.20).
+        repo = Path(__file__).resolve().parents[3]
+        entry = (repo / "marble" / "entrypoint.sh").read_text()
+        read = set(re.findall(r"/run/secrets/([A-Za-z0-9_]+)", entry))
+        self.assertIn("marble_forgejo_token", read)
+        start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
+        mounted = set(re.findall(r"--secret ([A-Za-z0-9_]+),", start))
+        self.assertLessEqual(read, mounted)
+        self.assertNotIn("factory_forgejo_token", REHEARSE)
+
+    def test_image_entrypoint_is_the_checkout_entrypoint(self):
+        # The Containerfile bakes marble/entrypoint.sh at the path the quadlet
+        # bind-mounts the checkout's copy over, so a factory build ships the
+        # entrypoint the live factory runs (bead home-manager-832c.12.20).
+        repo = Path(__file__).resolve().parents[3]
+        containerfile = (repo / "marble" / "Containerfile").read_text()
+        entrypoint = re.search(r'^ENTRYPOINT \["([^"]+)"\]', containerfile, re.M).group(1)
+        self.assertRegex(containerfile, r"(?m)^COPY entrypoint\.sh " + re.escape(entrypoint) + "$")
+        quadlets = (repo / "openclaw.quadlets").read_text()
+        self.assertIn("/openclaw-config/marble/entrypoint.sh:" + entrypoint + ":ro", quadlets)
+        self.assertNotIn("factory_forgejo_token", (repo / "marble" / "entrypoint.sh").read_text())
+
     def test_store_files_are_taken_last_manifest_index_journal(self):
         root = self.tree()
         proc, lines = self.rehearsal(tar_root=root)
