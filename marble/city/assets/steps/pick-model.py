@@ -9,14 +9,14 @@ assets/providers.json, in its order (each row says why it is there):
    models, newest first. Without a key, OpenCode lists only free Zen models.
 2. The OmniRoute gateway's combo, `omniroute/marble-free`: the combo routes
    only free upstream models (omniroute-free.json, omniroute-free.py).
-3. The NVIDIA API catalog: the models in FALLBACKS, in order. Each one did a
+3. The NVIDIA API catalog: the models its row lists, in order. Each one did a
    whole classify in a probe before it went on the list. The catalog's trial
    endpoints have rate limits and send no bill.
 4. The Groq free tier: gpt-oss-120b first, then Qwen3.8 27B. Groq caps each
    model per day and each minute, so one cap never covers the other id (bead
    home-manager-832c.10.4).
-5. Google AI Studio's free tier: Flash 3 Preview, then Flash Lite 3.1. The
-   free tier caps each model on its own counters.
+5. Google AI Studio: Flash 3 Preview, then Flash Lite 3.1. AI Studio caps
+   each free model on its own counters.
 6. The Cohere trial tier: Command A, then Command R Plus. One monthly token
    pool covers both ids.
 7. The Kilo Gateway free tier: Kilo's free router, then Nemotron 3.5
@@ -63,7 +63,7 @@ it. The city sets no `option_defaults` model, so Gas City passes no --model.
 The pick closes the maintainer's open sessions first: a session started for
 an earlier pass keeps the model it started with. The stall order asks this
 module for `next_free_model()` when a running session is stuck on a long quota
-retry, so the order and the pick choose from the same PROVIDERS rows and the
+retry, so the order and the pick choose from the same providers.json rows and the
 same quota blocks (bead home-manager-832c.10.6). The pick also goes to the
 root bead as marble.model. When it differs from the previous pass's model,
 one silent Notice tells Tao the model and the provider. The formula var `gone`
@@ -114,7 +114,7 @@ PROBE_TIMEOUT = 60
 DEADLINE = 230
 PROBE_TITLE = "marble-probe"  # count.py: a titled session costs no title request
 QUOTA = re.compile(r"usage limit|usage exceeded|rate limit|quota", re.I)
-# A long limit, not an ordinary short rate limit: OpenCode's free tier, and the
+# A long limit, not an ordinary short rate limit: OpenCode Zen's free limit, and the
 # OpenAI-compatible shapes the gateway and the NVIDIA catalog use.
 QUOTA_LONG = re.compile(r"\bfree usage (?:limit reached|exceeded)\b|\binsufficient_quota\b"
                         r"|\bexceeded your current quota\b", re.I)

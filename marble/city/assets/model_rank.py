@@ -161,7 +161,7 @@ def request_limits(table):
     """(session, limits): what a combo member must serve, and each model's caps.
 
     beads home-manager-832c.10.22, .10.17 and .10.24: a model whose provider
-    caps the prompt (`max_input`: a free tier's tokens-per-minute budget or the
+    caps the prompt (`max_input`: a provider's free tokens-per-minute budget or the
     context window) under the session's `prompt_tokens`, or the output
     (`max_output`) under the `max_tokens` OpenCode sends, answers 413 or 400 to
     every real request. An absent section rules nothing out.

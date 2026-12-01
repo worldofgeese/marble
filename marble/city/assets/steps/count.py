@@ -26,7 +26,7 @@ from _common import PASS, done  # noqa: E402
 DB = Path.home() / ".local/share/opencode/opencode.db"
 PROBE_TITLE = "marble-probe"  # pick-model.py
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
-# openrouter/free for an account that has bought credits (the key is not free tier).
+# openrouter/free for an account that has bought credits (that key can send a bill).
 LIMITS = {"openrouter/": (20, 1000)}
 
 

@@ -10,7 +10,7 @@ worktree it does not own.
 
 The native cleanup refuses dirty work, unreachable commits and commits that are
 not merged into the base. On refusal it marks cleanup pending in the receipt,
-so a human can inspect the directory; nothing is deleted by fallback code.
+so a human can inspect the directory; nothing is deleted by recovery code.
 """
 import json
 import os
