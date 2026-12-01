@@ -14,13 +14,13 @@ Host loving-kypris host
     StrictHostKeyChecking yes
     ServerAliveInterval 30
 
-# mother (Synology DSM) is read-only (ADR-0005; bead home-manager-832c.12.1):
-# its authorized_keys entry pins this key to one `from=` pair and forces
-# marble/city/assets/host-shell.sh, which logs to journal tag marble-ro and admits
-# only df, free, uptime, uname, `systemctl is-active`, bounded journalctl, podman
-# ps and /etc/os-release-class reads. The key lives on the work volume because a
-# new Secret= mount cannot join a running container; 0600, owned by the marble
-# uid. There is no Paphos host entry: Paphos is reached through the Forgejo API.
+# mother (Synology DSM): Marble has the owner's reach (ADR-0007; bead
+# home-manager-832c.12.23). Its authorized_keys entry pins this key with from=
+# (loving-kypris's LAN and tailnet address: it only stops a stolen copy) and names
+# marble/city/assets/host-shell.sh, which logs each command to journal tag
+# marble-ro and ~/marble-remote.log and then runs it unchanged, sudo included.
+# The key lives on the work volume because a new Secret= mount cannot join a
+# running container; 0600, owned by the marble uid.
 Host mother
     HostName mother.hound-celsius.ts.net
     Port 2235
@@ -30,3 +30,17 @@ Host mother
     UserKnownHostsFile /etc/ssh/marble_known_hosts
     StrictHostKeyChecking yes
     ServerAliveInterval 30
+
+# Paphos (NixOS, Forgejo's host): the same key logs in as kypris, who has
+# passwordless sudo, with the owner's reach (ADR-0007; bead
+# home-manager-832c.12.24). The entry is declared in the home-manager repo
+# (modules/paphos/_keys.nix, system.nix): from= pinned to loving-kypris and a
+# logging shim, journal tag marble on Paphos (`journalctl -t marble`).
+Host paphos
+    HostName paphos.hound-celsius.ts.net
+    Port 22
+    User kypris
+    IdentityFile /srv/marble/state/ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
