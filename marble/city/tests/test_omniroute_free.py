@@ -772,6 +772,8 @@ class RefusedNewProvider(unittest.TestCase):
         with mock.patch.object(omniroute_free, "Api", FakeApi), \
                 mock.patch.object(omniroute_free, "read_secret",
                                   lambda name, root=None: PLACEHOLDER), \
+                mock.patch.object(omniroute_free, "RANKING_FILE",
+                                  Path("/nonexistent/model-ranking.json")), \
                 mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(output), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -905,6 +907,28 @@ class StaleKey(unittest.TestCase):
         self.assertEqual(broken, {"cohere": 200})
         self.assertFalse(tests["cohere"]["ok"])
 
+    def test_a_valid_false_answer_counts_as_a_refusal(self):
+        # The live gateway's shape (2026-12-01): HTTP 200, the verdict in `valid`.
+        stale = {"valid": False, "error": "Invalid API key",
+                 "diagnosis": {"type": "upstream_auth_error", "code": "auth_failed"}}
+        broken, tests = self.probe({"nvidia": (200, stale)})
+        self.assertEqual(broken, {"nvidia": 200})
+        self.assertFalse(tests["nvidia"]["ok"])
+        plan = omniroute_free.plan_changes(self.defs, self.models, self.state, broken)
+        self.assertEqual([want["provider"] for want in plan["update"]], ["nvidia"])
+        self.assertTrue(plan["update"][0]["rekey"])
+
+    def test_the_test_verdict_reads_both_payload_shapes(self):
+        ok = omniroute_free.test_ok
+        self.assertTrue(ok(200, {"success": True}))
+        self.assertTrue(ok(200, {"valid": True, "latencyMs": 120}))
+        self.assertTrue(ok(200, None))
+        self.assertFalse(ok(200, {"success": False}))
+        self.assertFalse(ok(200, {"valid": False}))
+        self.assertFalse(ok(200, {"diagnosis": {"type": "upstream_auth_error"}}))
+        self.assertFalse(ok(200, {"diagnosis": {"code": "auth_failed"}}))
+        self.assertFalse(ok(401, {"success": True}))
+
     def test_an_unreachable_provider_is_reported_but_not_repaired(self):
         def send(ident):
             raise omniroute_free.Unreachable("timed out")
@@ -981,6 +1005,92 @@ class RankedOrder(unittest.TestCase):
     def test_a_missing_ranking_is_refused(self):
         with self.assertRaises(omniroute_free.Drift):
             omniroute_free.ranking_models(self.path, self.allow)
+
+    def test_with_no_flag_the_stored_ranking_decides_the_order(self):
+        chosen = list(reversed(self.allow))
+        self.ranking(chosen)
+        models, order = omniroute_free.combo_order(self.allow, None, self.path)
+        self.assertEqual(models, chosen)
+        self.assertEqual(order["source"], "ranking")
+
+    def test_no_ranking_on_disk_falls_back_to_providers_order_with_a_note(self):
+        models, order = omniroute_free.combo_order(self.allow, None, self.path)
+        self.assertEqual(models, self.allow)
+        self.assertEqual(order["source"], "providers")
+        self.assertIn(str(self.path), order["note"])
+
+    def test_no_ranking_flag_opts_out(self):
+        self.ranking(list(reversed(self.allow)))
+        models, order = omniroute_free.combo_order(self.allow, None, None)
+        self.assertEqual(models, self.allow)
+        self.assertEqual(order["source"], "providers")
+
+    def run_main(self, argv, gateway):
+        class Session:
+            def __init__(self_inner, base, password, timeout=None):
+                self_inner.base = base
+                self_inner.opener = None
+
+            def login(self_inner):
+                return None
+
+            def call(self_inner, method, path, body=None, timeout=None):
+                if method == "GET" and path == "/api/providers":
+                    return {"connections": gateway.state["connections"]}
+                if method == "GET" and path == "/api/combos":
+                    combo = gateway.state["combo"]
+                    return {"combos": [combo] if combo else []}
+                return gateway.call(method, path, body, timeout)
+
+        output = io.StringIO()
+        with mock.patch.object(omniroute_free, "Api", Session), \
+                mock.patch.object(omniroute_free, "read_secret",
+                                  lambda name, root=None: PLACEHOLDER), \
+                mock.patch.object(omniroute_free, "probe_connections",
+                                  lambda api, state, defs: ({}, {})), \
+                mock.patch.object(omniroute_free, "RANKING_FILE", self.path), \
+                mock.patch.object(sys, "argv", ["omniroute-free.py", *argv]), \
+                contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = omniroute_free.main()
+        return code, json.loads(output.getvalue())
+
+    def test_a_plain_apply_keeps_the_ranked_order_and_a_second_is_a_no_op(self):
+        chosen = list(reversed(self.allow))
+        self.ranking(chosen)
+        gateway = FakeGateway(live_state(load_defs(), {
+            "id": "marble-free", "name": "marble-free", "strategy": "priority",
+            "models": [{"model": ref} for ref in self.allow]}))
+        code, result = self.run_main(["--apply"], gateway)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["order"]["source"], "ranking")
+        self.assertEqual(omniroute_free.combo_model_refs(gateway.state["combo"]), chosen)
+        self.assertEqual(result["remaining"]["combo"], "unchanged")
+        writes = len(gateway.writes)
+        code, result = self.run_main(["--apply"], gateway)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["plan"]["combo"]["action"], "unchanged")
+        self.assertEqual(gateway.writes[writes:], [])
+
+    def test_verify_fails_when_the_live_order_is_not_the_ranking(self):
+        self.ranking(list(reversed(self.allow)))
+        gateway = FakeGateway(live_state(load_defs(), {
+            "id": "marble-free", "name": "marble-free", "strategy": "priority",
+            "models": [{"model": ref} for ref in self.allow]}))
+        with mock.patch.object(omniroute_free, "request",
+                               lambda *a, **k: (200, {"valid": True})), \
+                mock.patch.object(omniroute_free, "guard_proof",
+                                  lambda *a, **k: {"ok": True}), \
+                mock.patch.object(omniroute_free, "SECRETS", Path(self._tmp.name)):
+            (Path(self._tmp.name) / omniroute_free.INFERENCE_SECRET).write_text("x")
+            code, result = self.run_main(["--verify"], gateway)
+            self.assertEqual(code, 1)
+            self.assertFalse(result["comboOrder"]["ok"])
+            gateway.state["combo"]["models"] = [{"model": ref}
+                                                for ref in reversed(self.allow)]
+            code, result = self.run_main(["--verify"], gateway)
+        self.assertEqual(code, 0)
+        self.assertTrue(result["comboOrder"]["ok"])
 
     def test_a_ranking_that_is_not_json_is_refused(self):
         self.path.write_text("{not json")

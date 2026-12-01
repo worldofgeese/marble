@@ -8,13 +8,14 @@ cost, no payment method, no sign-up).  This helper derives the gateway's
 cannot drift from the allowlist by hand and there is no second model list to
 maintain, and it keeps the provider connections that serve those models:
 
-    omniroute-free.py [--ranking FILE]
+    omniroute-free.py [--ranking FILE | --no-ranking]
                                   plan the gateway changes; write nothing
-    omniroute-free.py --apply [--ranking FILE]
+    omniroute-free.py --apply [--ranking FILE | --no-ranking]
                                   create missing connections, re-push a stored
                                   key the gateway's own test refuses, upsert
                                   the combo
-    omniroute-free.py --verify    read the state back and prove the guard
+    omniroute-free.py --verify    read the state back, prove the guard and that
+                                  the live combo holds the ranked order
     omniroute-free.py --check-free-only [--catalog FILE]
                                   reject any connection or combo model that is
                                   off the allowlist or reports a non-zero cost
@@ -27,6 +28,11 @@ the model ranking the city renders (`/srv/marble/state/models/model-ranking.json
 the ranking decides which allowlist model comes first, and PROVIDERS still
 decides which models may be in the combo at all.  A ranking that names no
 allowlist model is refused rather than silently falling back to provider order.
+The ranking is the single source of ORDER (bead home-manager-832c.10.12): with
+no flag the applier reads that file when it exists, so a plain `--apply` keeps
+the ranked order; `--no-ranking` opts out, and with no ranking on disk the order
+is PROVIDERS' and the report's `order.note` says so.  `--verify` fails when the
+live combo's order differs from the one this run derived.
 
 A PROVIDERS entry with an explicit model list becomes combo models verbatim;
 those ids already carry their `provider/model` prefix.  An entry with no model
@@ -86,6 +92,7 @@ unreachable, 4 pending.
 """
 import ast
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -104,6 +111,14 @@ PROBE_PROMPT = "Reply with the single word ok."
 READ_TIMEOUT = 60
 SHORT_TIMEOUT = 20
 PENDING_EXIT = 4
+# The ranking the model-rank formula renders: the single source of the combo's
+# ORDER (PROVIDERS stays the source of its MEMBERSHIP).  Read by default when it
+# exists, so a plain `--apply` cannot revert the ranked order (bead 832c.10.12).
+RANKING_FILE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models") \
+    / "model-ranking.json"
+# A connection test answering 200 can still refuse the key: the gateway reports
+# `{"valid": false, "diagnosis": {"type": "upstream_auth_error", ...}}`.
+AUTH_FAILURES = {"upstream_auth_error", "auth_failed", "invalid_api_key"}
 COST_KEYS = ("input", "output", "prompt", "completion")
 CONNECTION_KEYS = {"provider", "name", "url", "secret", "account_secret"}
 # The definitions key that names a second secret, and the body field it fills.
@@ -370,14 +385,55 @@ def ranking_models(path, allow):
     return chosen
 
 
+def test_ok(status, payload):
+    """Whether one connection test proves the stored key works.
+
+    The gateway answers its test with HTTP 200 either way and puts the verdict
+    in the body: older builds send `success`, current ones `valid` plus a
+    `diagnosis` (bead home-manager-832c.10.21).  Any of them saying no is a
+    refusal; a 200 with neither field is taken at its status.
+    """
+    if status != 200:
+        return False
+    body = payload if isinstance(payload, dict) else {}
+    if body.get("success") is False or body.get("valid") is False:
+        return False
+    diagnosis = body.get("diagnosis")
+    if isinstance(diagnosis, dict) and (
+            {diagnosis.get("type"), diagnosis.get("code")} & AUTH_FAILURES):
+        return False
+    return True
+
+
+def combo_order(allow, ranking=None, default=RANKING_FILE):
+    """(models, order): the combo's order and where it came from.
+
+    The ranking is the one source of ORDER (bead home-manager-832c.10.12): an
+    explicit `--ranking FILE` must be readable, and with no flag the ranking the
+    city renders is read when it exists, so a plain `--apply` keeps the ranked
+    order instead of reverting to PROVIDERS order.  `default=None` (the
+    `--no-ranking` flag) opts out.  With no ranking the order is PROVIDERS'
+    and the report says so.
+    """
+    if ranking is not None:
+        return ranking_models(ranking, allow), {"source": "ranking", "ranking": str(ranking)}
+    if default is not None and Path(default).exists():
+        return ranking_models(default, allow), {"source": "ranking", "ranking": str(default)}
+    note = ("--no-ranking: PROVIDERS order" if default is None else
+            f"no ranking at {default}: PROVIDERS order until the model-rank formula renders one")
+    return list(allow), {"source": "providers", "ranking": None, "note": note}
+
+
 def probe_connections(api, state, defs, send=None):
     """Test each stored connection's own credential; (broken, tests).
 
     The gateway's connection test is the only witness to a stored key: the
     secret the deployment mounts can be right while the connection holds an
     older one, and `call_logs` then shows 401 until someone re-pushes it. A
-    provider whose test answers anything but 401, 403 or success=false is left
-    alone, so a healthy gateway still reports nothing to change.
+    provider whose test answers anything but 401, 403 or a refusing 200 is left
+    alone, so a healthy gateway still reports nothing to change.  `test_ok`
+    reads the verdict from the body, so a 200 that says `valid: false` is a
+    refusal too.
     """
     send = send or (lambda ident: request(
         f"{api.base}/api/providers/{ident}/test", "POST", {},
@@ -394,7 +450,7 @@ def probe_connections(api, state, defs, send=None):
         except Unreachable:
             tests[provider] = {"status": None, "ok": False}
             continue
-        ok = status == 200 and (payload or {}).get("success") is not False
+        ok = test_ok(status, payload)
         tests[provider] = {"status": status, "ok": ok}
         if status in (401, 403) or (status == 200 and not ok):
             broken[provider] = status
@@ -711,7 +767,7 @@ def guard_proof(inference, key, combo, models):
 
 def main():
     args = sys.argv[1:]
-    defs_path, catalog_path, ranking_path = DEFS_FILE, None, None
+    defs_path, catalog_path, ranking_path, default_ranking = DEFS_FILE, None, None, RANKING_FILE
     apply, verify, check, check_config, gateway = False, False, False, False, None
     while args:
         arg = args.pop(0)
@@ -729,6 +785,8 @@ def main():
             catalog_path = Path(args.pop(0))
         elif arg == "--ranking" and args:
             ranking_path = Path(args.pop(0))
+        elif arg == "--no-ranking":
+            default_ranking = None
         elif arg == "--gateway" and args:
             gateway = args.pop(0)
         else:
@@ -753,7 +811,7 @@ def main():
         defs = read_defs(defs_path)
         entries = read_providers(PICK_MODEL)
         allowlist = combo_models(entries, defs)
-        models = ranking_models(ranking_path, allowlist) if ranking_path else allowlist
+        models, order = combo_order(allowlist, ranking_path, default_ranking)
     except (Drift, OSError, ValueError) as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return 1
@@ -775,7 +833,7 @@ def main():
         state = read_state(api, defs)
         broken, tests = probe_connections(api, state, defs)
         plan = plan_changes(defs, models, state, broken)
-        result = {"applied": False, "models": models, "plan": plan,
+        result = {"applied": False, "models": models, "plan": plan, "order": order,
                   "connectionTests": tests,
                   "droppedByRanking": sorted(set(allowlist) - set(models))}
         if check:
@@ -808,10 +866,13 @@ def main():
                 status, payload = request(
                     f"{api.base}/api/providers/{ident}/test", "POST", {},
                     timeout=SHORT_TIMEOUT, opener=api.opener)
-                tests[provider] = {"status": status,
-                                   "ok": status == 200 and
-                                         (payload or {}).get("success") is not False}
+                tests[provider] = {"status": status, "ok": test_ok(status, payload)}
             result["connectionsTested"] = tests
+            # The live combo must hold the order this run derived (the ranking's
+            # when there is one): a combo another applier reverted fails here.
+            live = combo_model_refs(state.get("combo") or {})
+            result["comboOrder"] = {"ok": live == list(models), "source": order["source"],
+                                    "live": live, "want": list(models)}
             if Path(SECRETS, INFERENCE_SECRET).exists():
                 result["guard"] = guard_proof(defs["inference"],
                                               read_secret(INFERENCE_SECRET),
@@ -822,7 +883,7 @@ def main():
         print(json.dumps(result, sort_keys=True))
         if verify:
             return 0 if result.get("guard", {}).get("ok") and \
-                not result.get("failed") and \
+                not result.get("failed") and result["comboOrder"]["ok"] and \
                 all(item["ok"] for item in result["connectionsTested"].values()) else 1
         if result.get("failed"):
             print(f"omniroute-free: {len(result['failed'])} connection(s) failed; the combo "
