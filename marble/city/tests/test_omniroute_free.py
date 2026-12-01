@@ -700,8 +700,9 @@ class DeferredProviders(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "defs.json")
             defs = json.loads(DEFS.read_text())
-            defs["connections"].append({"provider": "github-models",
-                                        "url": "https://models.github.ai"})
+            defs["deferred"]["example-deferred"] = "no working route yet"
+            defs["connections"].append({"provider": "example-deferred",
+                                        "url": "https://example.invalid"})
             path.write_text(json.dumps(defs))
             with self.assertRaises(omniroute_free.Drift):
                 omniroute_free.read_defs(path)
@@ -819,8 +820,7 @@ class NoSecretInOutput(unittest.TestCase):
         for marker in ("apiKey", "Bearer", "Authorization", "x-goog-api-key"):
             self.assertNotIn(marker, raw)
         for name in ("omniroute_gemini_key", "omniroute_cohere_key", "omniroute_kilo_key",
-                     "omniroute_cloudflare_key", "omniroute_cloudflare_account",
-                     "omniroute_github_models_key"):
+                     "omniroute_cloudflare_key", "omniroute_cloudflare_account"):
             self.assertIn(name, raw)  # the name may appear; the value may not
 
 

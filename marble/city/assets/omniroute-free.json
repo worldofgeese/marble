@@ -46,9 +46,7 @@
       "account_secret": "omniroute_cloudflare_account"
     }
   ],
-  "deferred": {
-    "github-models": "Podman secret omniroute_github_models_key holds a fine-grained PAT with Models: Read (GET https://api.github.com/user answers 200). Not connected: the gateway has no native GitHub Models provider (its `github` id is GitHub Copilot, OAuth + https://api.githubcopilot.com), and models.github.ai answers every path, including POST /inference/chat/completions, with a 4-byte text/plain `OK` from GitHub's load balancer, so no OpenAI-compatible endpoint is served there. The legacy host models.inference.ai.azure.com does not resolve."
-  },
+  "deferred": {},
   "combo_only": {
     "cloudflare-ai": "The gateway's cloudflare-ai executor ignores the connection url's chat path and builds <url>/<account>/ai/run/<model> itself, taking the account from providerSpecificData.accountId (secret omniroute_cloudflare_account). The marble container mounts neither cloudflare secret, so OpenCode has no token to call and marble/city/opencode.json must hold no block for it: the models reach the pass only through marble-free. Its 10k neurons/day is one account-wide pool across every Workers AI model, so PROVIDERS marks it shared."
   },

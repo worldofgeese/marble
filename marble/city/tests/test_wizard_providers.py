@@ -36,13 +36,12 @@ WRITE_GROUP_ID = "bacc64e0f6c34fc0883a1223f938a104"
 PROBE_PATH = "ai/run/@cf/meta/llama-3.2-3b-instruct"
 PROBE_BODY = '{"prompt":"Say OK","max_tokens":4}'
 
-# Every declared stage, in order, after SambaNova was removed.
+# Every declared stage, in order, after SambaNova and GitHub Models were removed.
 STAGES = [
     "Preflight: reach $KYPRIS",
     "Groq: verify the key already stored",
     "Google AI Studio: Gemini API key",
     "Cloudflare Workers AI: account id + token",
-    "GitHub Models: fine-grained PAT",
     "Cohere: trial API key",
     "Kilo (optional)",
     "Finish",
@@ -125,6 +124,17 @@ class SambaNovaRemoved(unittest.TestCase):
 
     def test_readme_has_no_sambanova_secret(self):
         self.assertNotIn("omniroute_sambanova_key", README.read_text())
+
+
+class GitHubModelsRemoved(unittest.TestCase):
+    # GitHub Models was retired upstream on 2026-07-30 (bead home-manager-832c.10.14).
+    def test_wizard_has_no_github_models_stage(self):
+        text = wizard_text()
+        self.assertNotIn("models.github.ai", text)
+        self.assertNotIn("omniroute_github_models_key", text)
+
+    def test_readme_has_no_github_models_secret(self):
+        self.assertNotIn("omniroute_github_models_key", README.read_text())
 
 
 class StageList(unittest.TestCase):
