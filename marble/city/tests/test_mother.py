@@ -32,7 +32,13 @@ DF = {"/": "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
                   "/dev/vg1000/lv 17134026240 9663676416 7301349376 58% /volume1\n"}
 
 
-def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n"):
+DOCKER_PS = "".join(json.dumps(row) + "\n" for row in (
+    {"Names": "gluetun", "State": "running", "Status": "Up 6 hours (healthy)"},
+    {"Names": "sonarr", "State": "running", "Status": "Up 30 hours"},
+    {"Names": "tang", "State": "running", "Status": "Up 2 days"}))
+
+
+def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=DOCKER_PS):
     units = units or {}
     calls = []
 
@@ -54,6 +60,8 @@ def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n"):
         if argv[:2] == ["systemctl", "is-active"]:
             state = units.get(argv[2], "active")
             return (0 if state == "active" else 3), state + "\n", ""
+        if command == mother.CONTAINERS:
+            return 0, docker, ""
         if argv[0] == "journalctl":
             if journal is None:  # DSM: the reason on stderr, the marker on stdout
                 return 0, "-- No entries --\n", "No journal files were found.\n"
@@ -69,9 +77,11 @@ class Collect(unittest.TestCase):
         self.assertTrue(data["reached"])
         self.assertEqual(data["refused"], 0)
         self.assertTrue(all(c["exit"] in (0, 3) for c in data["commands"]))
-        allowed = ("cat /", "df -P -k /", "systemctl is-active ", "journalctl -u ")
+        allowed = ("cat /", "df -P -k /", "systemctl is-active ", "journalctl -u ",
+                   "docker ps -a --format json")
         self.assertTrue(all(c.startswith(allowed) for c in calls), calls)
-        self.assertFalse(any(c.startswith(("podman", "docker")) for c in calls))
+        self.assertFalse(any(c.startswith("podman") for c in calls))
+        self.assertIn("docker ps -a --format json", calls)
         self.assertEqual(journals, {})
 
     def test_parses_dsm_output(self):
@@ -82,6 +92,16 @@ class Collect(unittest.TestCase):
         self.assertEqual(data["disks"]["/"]["used_pct"], 67)
         self.assertEqual(data["units"]["sshd"], "active")
         self.assertEqual(set(data["journal"].values()), {"unreadable"})
+        self.assertEqual([c["name"] for c in data["containers"]], ["gluetun", "sonarr", "tang"])
+        self.assertEqual(data["containers"][0]["status"], "Up 6 hours (healthy)")
+
+    def test_container_listing_failure_is_named_not_guessed(self):
+        data, _ = mother.collect(dsm(docker="not json\n")[0])
+        self.assertIn("not surveyed", data["containers"])
+        run = dsm()[0]
+        data, _ = mother.collect(lambda c: (96, "", "refused\n") if c.startswith("docker") else run(c))
+        self.assertEqual(data["containers"], "not surveyed (`docker ps -a --format json` exit 96)")
+        self.assertEqual(mother.findings(dict(data, load=None)), [])
 
     def test_connection_failure_stops_and_is_recorded(self):
         calls = []
@@ -114,6 +134,18 @@ class Findings(unittest.TestCase):
         data, _ = mother.collect(dsm(units={"nginx": "failed"})[0])
         self.assertEqual(mother.findings(data), ["unit nginx is not active",
                                                  "15-minute load average above 2 per CPU"])
+
+    def test_stopped_and_unhealthy_containers(self):
+        docker = DOCKER_PS + json.dumps({"Names": "radarr", "State": "exited",
+                                         "Status": "Exited (1) 2 hours ago"}) + "\n" + \
+            json.dumps({"Names": "jellyfin", "State": "running",
+                        "Status": "Up 2 days (unhealthy)"}) + "\n"
+        data, _ = mother.collect(dsm(docker=docker, load="0.1 0.1 0.1 1/1 1\n")[0])
+        self.assertEqual(mother.findings(data), ["container jellyfin is unhealthy",
+                                                 "container radarr is not running"])
+        text = "\n".join(mother.lines(data))
+        self.assertIn("Containers: 4 of 5 running (1 healthy); jellyfin Up 2 days (unhealthy); "
+                      "radarr Exited (1) 2 hours ago.", text)
 
     def test_healthy_host_has_none(self):
         data, _ = mother.collect(dsm(load="0.50 0.40 0.30 1/100 1\n")[0])
@@ -166,7 +198,7 @@ class Lines(unittest.TestCase):
         self.assertTrue(out[0].startswith("mother (DSM 7.4.1-90080 Update 2)"))
         self.assertIn("load 4.69, 5.17, 4.27 on 2 CPUs", text)
         self.assertIn("/volume1 58% used", text)
-        self.assertIn("Containers: not surveyed", text)
+        self.assertIn("Containers: 3 of 3 running (1 healthy).", text)
         self.assertIn("Journal: not readable", text)
         self.assertIn("(https://forgejo/issues/12)", text)
         self.assertIn("0 refused", out[-1])

@@ -39,7 +39,7 @@ class HostShellGrammar(unittest.TestCase):
         logger.chmod(0o755)
         # One stub per grammar verb: prints its argv and succeeds.
         for name in ("df", "free", "uptime", "uname", "systemctl",
-                     "journalctl", "podman", "cat"):
+                     "journalctl", "docker", "tail", "sudo", "cat"):
             stub = self.bin / name
             stub.write_text(f'#!/bin/sh\necho "{name} $*"\n')
             stub.chmod(0o755)
@@ -104,8 +104,13 @@ class HostShellGrammar(unittest.TestCase):
             ("systemctl is-active container-station", "systemctl is-active"),
             ("journalctl -u container-station -n 50 --no-pager", "journalctl"),
             ("journalctl --no-pager -n 50 -u container-station", "journalctl"),
-            ("podman ps", "podman ps"),
-            ("podman ps -a", "podman ps -a"),
+            ("docker ps", "docker ps"),
+            ("docker ps -a --format json", "docker ps -a --format json"),
+            ("docker ps --no-trunc --all", "docker ps --no-trunc --all"),
+            ("docker logs --tail 200 gluetun", "docker logs --tail 200 gluetun"),
+            ("docker logs -t gluetun --tail 1", "docker logs -t gluetun --tail 1"),
+            ("tail -n 200 /var/log/messages", "tail -n 200 /var/log/messages"),
+            ("tail -n 1 /var/log/kern.log", "tail -n 1 /var/log/kern.log"),
             ("cat /etc/os-release", "cat /etc/os-release"),
             ("cat /proc/loadavg", "cat /proc/loadavg"),
         ]
@@ -160,7 +165,24 @@ class HostShellGrammar(unittest.TestCase):
             ("journalctl -u x -n 0 --no-pager", "-n <1-500>"),
             ("journalctl -u x -n 501 --no-pager", "-n <1-500>"),
             ("journalctl -u x -n 10", "--no-pager"),
-            ("podman restart marble", "podman is limited"),
+            ("podman ps", "not in the read-only grammar"),
+            ("docker restart gluetun", "docker is limited"),
+            ("docker rm -f gluetun", "docker is limited"),
+            ("docker exec gluetun id", "docker is limited"),
+            ("docker stop gluetun", "docker is limited"),
+            ("docker compose up -d", "docker is limited"),
+            ("docker ps --format {{.Names}}", "docker is limited"),
+            ("docker ps -a -a", "docker is limited"),
+            ("docker logs gluetun", "docker is limited"),
+            ("docker logs -f --tail 10 gluetun", "docker is limited"),
+            ("docker logs --tail 501 gluetun", "docker is limited"),
+            ("docker logs --tail 10 a b", "docker is limited"),
+            ("docker logs --tail 10 ../x", "docker is limited"),
+            ("tail -n 10 /etc/shadow", "fixed list of /var/log"),
+            ("tail -n 10 /var/log/auth.log", "fixed list of /var/log"),
+            ("tail -f /var/log/messages", "fixed list of /var/log"),
+            ("tail -n 501 /var/log/messages", "fixed list of /var/log"),
+            ("tail -n 10 /var/log/messages /var/log/kern.log", "fixed list of /var/log"),
             ("cat /etc/shadow", "/etc/os-release-class"),
             ("cat /etc/passwd", "/etc/os-release-class"),
             ("df relative/path", "df takes"),
@@ -173,6 +195,26 @@ class HostShellGrammar(unittest.TestCase):
         for command, reason in cases:
             with self.subTest(command=command):
                 self.assert_refused(command, reason)
+
+    def test_root_only_logs_are_read_through_sudo(self):
+        # DSM keeps its journal and /var/log root/group-log only (bead
+        # home-manager-832c.12.17), so the wrapper, not the caller, adds sudo -n
+        # and the absolute binary to the argv it has already checked.
+        for command, expected in (
+                ("journalctl -u sshd -n 5 --no-pager",
+                 "sudo -n /usr/bin/journalctl -u sshd -n 5 --no-pager"),
+                ("tail -n 5 /var/log/messages",
+                 "sudo -n /usr/bin/tail -n 5 /var/log/messages")):
+            with self.subTest(command=command):
+                done = self.run_wrapper(command)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.strip(), expected)
+
+    def test_other_verbs_do_not_use_sudo(self):
+        for command in ("docker ps -a", "uptime", "cat /proc/loadavg"):
+            with self.subTest(command=command):
+                done = self.run_wrapper(command)
+                self.assertFalse(done.stdout.startswith("sudo"), done.stdout)
 
     def test_refusal_never_runs_the_program(self):
         marker = Path(self.tmp.name) / "ran"

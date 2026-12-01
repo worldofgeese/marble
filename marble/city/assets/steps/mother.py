@@ -7,17 +7,20 @@ in that grammar, so a refusal means the grammar on mother changed, not that a
 step asked for more.
 
 collect() runs the commands and returns what it learned plus the reach record:
-each command and its exit status (ADR-0005 decision 7). The grammar has no
-container verb that works on DSM (`podman` is not installed and `docker` is not
-in the grammar), so containers are named as not surveyed rather than guessed.
-The journal of each unit is read with `journalctl -u`; DSM lets only root and
-group `log` read it, so for the read-only user it prints "No journal files were
-found", which is recorded as unreadable, not as a quiet log.
+each command and its exit status (ADR-0005 decision 7). Containers are listed
+with `docker ps -a --format json` (DSM has no podman; the wrapper names docker by
+its absolute path, bead home-manager-832c.12.16); one that is not running or
+reports unhealthy is a finding. The journal of each unit is read with
+`journalctl -u`; DSM lets only root and group `log` read it, so the wrapper runs
+it through `sudo -n` (bead home-manager-832c.12.17). If that ever stops working
+journalctl prints "No journal files were found", which is recorded as
+unreadable, not as a quiet log.
 
 findings() turns the health numbers into stable sentences, which the survey
 handles like log patterns: one Forgejo issue each, closed when they go away.
 lines() renders the Report's mother section from survey/mother.json.
 """
+import json
 import re
 import subprocess
 import time
@@ -31,8 +34,8 @@ REFUSED = 96
 NO_JOURNAL = "No journal files were found"
 PROOF = ("on mother, `sudo journalctl -t marble-ro --no-pager` "
          "and ~taohansen/marble-remote.log")
-CONTAINERS_GAP = ("not surveyed: podman is not installed on DSM and docker is not "
-                  "in the read-only grammar")
+CONTAINERS_GAP = "not surveyed"
+CONTAINERS = "docker ps -a --format json"
 
 # Thresholds for findings. A finding's text has no numbers, so it keeps its
 # pattern id (and its issue) while the condition lasts.
@@ -83,6 +86,23 @@ def parse_df(text):
         return None
 
 
+def parse_containers(text):
+    """`docker ps -a --format json`: one JSON object per line. None if unparsable."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(row, dict) or not row.get("Names"):
+            return None
+        out.append({"name": row["Names"], "state": row.get("State", ""),
+                    "status": row.get("Status", "")})
+    return sorted(out, key=lambda c: c["name"])
+
+
 def collect(run=ssh, clock=time.monotonic):
     """Survey mother through the grammar. Stops at the first connection failure
     (exit 255 or no exit status): a host that refuses the key is not asked again."""
@@ -95,6 +115,7 @@ def collect(run=ssh, clock=time.monotonic):
             ("meminfo", "cat /proc/meminfo")]
     plan += [("df", f"df -P -k {m}") for m in MOUNTS]
     plan += [("unit", f"systemctl is-active {u}") for u in UNITS]
+    plan += [("containers", CONTAINERS)]
     plan += [("journal", f"journalctl -u {u} -n {JOURNAL_LINES} --no-pager") for u in UNITS]
     for kind, command in plan:
         if clock() - start > BUDGET:
@@ -128,6 +149,10 @@ def collect(run=ssh, clock=time.monotonic):
                 data["disks"][arg] = disk
         elif kind == "unit":
             data["units"][arg] = out.strip() or f"exit {rc}"
+        elif kind == "containers":
+            parsed = parse_containers(out) if rc == 0 else None
+            data["containers"] = parsed if parsed is not None else \
+                f"{CONTAINERS_GAP} (`{CONTAINERS}` exit {rc})"
         elif kind == "journal":
             unit = command.split()[2]
             if rc != 0:
@@ -156,6 +181,12 @@ def findings(data):
     if mem.get("MemTotal") and "MemAvailable" in mem \
             and mem["MemAvailable"] / mem["MemTotal"] < MEM_AVAILABLE_MIN:
         found.append(f"available memory below {MEM_AVAILABLE_MIN:.0%}")
+    containers = data.get("containers")
+    for c in containers if isinstance(containers, list) else ():
+        if c["state"] != "running":
+            found.append(f"container {c['name']} is not running")
+        elif "(unhealthy)" in c["status"]:
+            found.append(f"container {c['name']} is unhealthy")
     for mount, disk in data.get("disks", {}).items():
         if disk["used_pct"] >= DISK_USED_MAX:
             found.append(f"filesystem {mount} at or above {DISK_USED_MAX}% used")
@@ -179,6 +210,21 @@ def reach_line(data):
     if skipped:
         line += f", {skipped} skipped (time budget)"
     return line + f"; proof {PROOF}."
+
+
+def containers_line(containers):
+    if not isinstance(containers, list):
+        return containers or CONTAINERS_GAP
+    if not containers:
+        return "none"
+    running = [c for c in containers if c["state"] == "running"]
+    line = f"{len(running)} of {len(containers)} running"
+    healthy = sum(1 for c in running if "(healthy)" in c["status"])
+    if healthy:
+        line += f" ({healthy} healthy)"
+    other = [f"{c['name']} {c['status'] or c['state']}" for c in containers
+             if c["state"] != "running" or "(unhealthy)" in c["status"]]
+    return line + (f"; {'; '.join(other)}" if other else "")
 
 
 def lines(data, issue_url=None):
@@ -216,7 +262,7 @@ def lines(data, issue_url=None):
         other = [f"{u} {s}" for u, s in units.items() if s != "active"]
         parts = ([", ".join(active) + " active"] if active else []) + other
         out.append("- Units: " + "; ".join(parts) + ".")
-    out.append(f"- Containers: {data.get('containers') or CONTAINERS_GAP}.")
+    out.append(f"- Containers: {containers_line(data.get('containers'))}.")
     journal = data.get("journal") or {}
     if journal:
         unreadable = [u for u, s in journal.items() if s == "unreadable"]

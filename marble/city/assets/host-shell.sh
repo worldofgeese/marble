@@ -22,6 +22,14 @@
 # The private key is Marble's own, at /srv/marble/state/ssh/id_ed25519 inside the
 # container. This file is the other half of that credential; changing the
 # grammar is an owner act on mother, not a city change.
+#
+# Two verbs run with more than taohansen's own rights, because DSM keeps the data
+# root-only (beads home-manager-832c.12.16, .12.17): journalctl reads the journal
+# (root and group log only) and tail reads a fixed list of /var/log files (mode
+# 0660 system:log). Both run as `sudo -n <absolute binary> <validated argv>`;
+# the argv is checked here first, and neither binary writes.
+# docker runs as taohansen, who is in group docker; DSM keeps it off sshd's PATH,
+# so it is named by its absolute path when that exists.
 
 set -u
 
@@ -131,12 +139,63 @@ journal_ok() {
   [ "$lines" -ge 1 ] && [ "$lines" -le 500 ]
 }
 
-podman_ok() {
-  [ "$#" -ge 1 ] && [ "$1" = ps ] || return 1
+name_ok() {
+  [ "${#1}" -le 128 ] || return 1
+  case $1 in
+    ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) return 1 ;;
+  esac
+  return 0
+}
+
+lines_ok() {
+  case $1 in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 3 ] && [ "$1" -ge 1 ] && [ "$1" -le 500 ]
+}
+
+# docker ps [-a|--all] [--no-trunc] [--format json]
+# docker logs --tail <1-500> [-t|--timestamps] <container name>
+docker_ok() {
+  [ "$#" -ge 1 ] || return 1
+  local verb=$1 all=0 notrunc=0 format=0 tail='' ts=0 name=''
   shift
-  case $# in
-    0) return 0 ;;
-    1) case $1 in -a|--all|--no-trunc) return 0 ;; esac ;;
+  case $verb in
+    ps)
+      while [ "$#" -gt 0 ]; do
+        case $1 in
+          -a|--all) [ "$all" -eq 0 ] || return 1; all=1; shift ;;
+          --no-trunc) [ "$notrunc" -eq 0 ] || return 1; notrunc=1; shift ;;
+          --format)
+            [ "$format" -eq 0 ] && [ "$#" -ge 2 ] && [ "$2" = json ] || return 1
+            format=1; shift 2 ;;
+          *) return 1 ;;
+        esac
+      done
+      return 0 ;;
+    logs)
+      while [ "$#" -gt 0 ]; do
+        case $1 in
+          --tail)
+            [ -z "$tail" ] && [ "$#" -ge 2 ] || return 1
+            tail=$2; shift 2 ;;
+          -t|--timestamps) [ "$ts" -eq 0 ] || return 1; ts=1; shift ;;
+          -*) return 1 ;;
+          *) [ -z "$name" ] || return 1; name=$1; shift ;;
+        esac
+      done
+      lines_ok "$tail" && name_ok "$name" ;;
+    *) return 1 ;;
+  esac
+}
+
+# tail -n <1-500> <one of the DSM logs below>
+tail_ok() {
+  [ "$#" -eq 3 ] && [ "$1" = -n ] || return 1
+  lines_ok "$2" || return 1
+  case $3 in
+    /var/log/messages|/var/log/kern.log|/var/log/disk.log|\
+    /var/log/datascrubbing.log|/var/log/partition.log|/var/log/iscsi.log) return 0 ;;
   esac
   return 1
 }
@@ -160,12 +219,24 @@ case $prog in
     refuse "systemctl is limited to 'is-active <unit>' (no --user, no restart)" ;;
   journalctl) journal_ok "${rest[@]}" ||
     refuse "journalctl is limited to -u <unit> -n <1-500> --no-pager" ;;
-  podman) podman_ok "${rest[@]}" ||
-    refuse "podman is limited to 'ps [-a|--all|--no-trunc]'" ;;
+  docker) docker_ok "${rest[@]}" ||
+    refuse "docker is limited to 'ps [-a] [--no-trunc] [--format json]' and 'logs --tail <1-500> [-t] <name>'" ;;
+  tail) tail_ok "${rest[@]}" ||
+    refuse "tail is limited to -n <1-500> and a fixed list of /var/log files" ;;
   cat) cat_ok "${rest[@]}" ||
     refuse "cat is limited to /etc/os-release-class reads" ;;
   *) refuse "'$prog' is not in the read-only grammar" ;;
 esac
 
+run=("$prog" "${rest[@]}")
+case $prog in
+  journalctl) run=(sudo -n /usr/bin/journalctl "${rest[@]}") ;;
+  tail) run=(sudo -n /usr/bin/tail "${rest[@]}") ;;
+  docker)
+    docker=/var/packages/ContainerManager/target/usr/bin/docker
+    [ -x "$docker" ] || docker=docker
+    run=("$docker" "${rest[@]}") ;;
+esac
+
 logline "$cmd"
-exec "$prog" "${rest[@]}"
+exec "${run[@]}"
