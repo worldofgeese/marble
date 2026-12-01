@@ -50,6 +50,11 @@ def temp_allowlist(entries):
     return Path(handle.name)
 
 
+def NO_CATALOG(api, defs):
+    """No live catalog in a test: every member stays, unverified."""
+    return None, lambda provider: (None, "no catalog in the test")
+
+
 KEY_ROW = {"id": "key-1", "name": "marble", "isActive": True,
            "modelAccessMode": "restricted", "allowedModels": [],
            "allowedCombos": ["combo/marble-free"]}
@@ -815,6 +820,7 @@ class RefusedNewProvider(unittest.TestCase):
                                   lambda name, root=None: PLACEHOLDER), \
                 mock.patch.object(omniroute_free, "RANKING_FILE",
                                   Path("/nonexistent/model-ranking.json")), \
+                mock.patch.object(omniroute_free, "live_catalogs", NO_CATALOG), \
                 mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(output), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -1089,6 +1095,8 @@ class RankedOrder(unittest.TestCase):
                 mock.patch.object(omniroute_free, "probe_connections",
                                   lambda api, state, defs: ({}, {})), \
                 mock.patch.object(omniroute_free, "RANKING_FILE", self.path), \
+                mock.patch.object(omniroute_free, "live_catalogs",
+                                  getattr(self, "catalogs", NO_CATALOG)), \
                 mock.patch.object(sys, "argv", ["omniroute-free.py", *argv]), \
                 contextlib.redirect_stdout(output), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -1140,6 +1148,78 @@ class RankedOrder(unittest.TestCase):
         self.path.write_text("{not json")
         with self.assertRaises(omniroute_free.Drift):
             omniroute_free.ranking_models(self.path, self.allow)
+
+
+class CatalogMembers(unittest.TestCase):
+    """A combo member its provider's own catalog does not list leaves the combo
+    with a recorded reason (bead home-manager-q1kv); the gateway's model map
+    alone never drops one, because it omits ids the gateway routes."""
+
+    setUp, tearDown = RankedOrder.setUp, RankedOrder.tearDown
+    ranking, run_main = RankedOrder.ranking, RankedOrder.run_main
+    MINIMAX = "nvidia/minimaxai/minimax-m3.1-flash"
+    NEMOTRON = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
+
+    def upstream(self, listings):
+        asked = []
+
+        def fetch(provider):
+            asked.append(provider)
+            ids = listings.get(provider)
+            return (ids, None) if ids is not None else (None, "no credential mounted")
+        return fetch, asked
+
+    def test_a_member_its_provider_does_not_list_is_dropped_with_a_reason(self):
+        fetch, _ = self.upstream({"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b"]})
+        kept, dropped, unverified = omniroute_free.catalog_members(
+            [self.MINIMAX, self.NEMOTRON], {"nvidia": []}, fetch)
+        self.assertEqual(kept, [self.NEMOTRON])
+        self.assertEqual([item["model"] for item in dropped], [self.MINIMAX])
+        self.assertIn("does not list 'minimaxai/minimax-m3.1-flash'", dropped[0]["reason"])
+        self.assertEqual(unverified, [])
+
+    def test_the_gateway_map_omitting_a_routable_id_does_not_drop_it(self):
+        # The live state on 2026-12-01: /api/pricing/models lists 12 nvidia ids
+        # without MiniMax; NVIDIA's own /v1/models lists it and the gateway
+        # routes it (200).
+        fetch, asked = self.upstream({"nvidia": ["minimaxai/minimax-m3.1-flash",
+                                                 "nvidia/nemotron-3-ultra-550b-a55b"]})
+        kept, dropped, _ = omniroute_free.catalog_members(
+            [self.MINIMAX, self.NEMOTRON],
+            {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b"]}, fetch)
+        self.assertEqual(kept, [self.MINIMAX, self.NEMOTRON])
+        self.assertEqual(dropped, [])
+        self.assertEqual(asked, ["nvidia"])  # one listing per provider, only when needed
+
+    def test_an_unreadable_provider_catalog_keeps_the_member_unverified(self):
+        fetch, _ = self.upstream({})
+        kept, dropped, unverified = omniroute_free.catalog_members(
+            [self.MINIMAX], None, fetch)
+        self.assertEqual((kept, dropped), ([self.MINIMAX], []))
+        self.assertIn("no credential mounted", unverified[0]["reason"])
+
+    def test_a_combo_with_no_listed_member_is_refused(self):
+        fetch, _ = self.upstream({"nvidia": ["something/else"]})
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.catalog_members([self.MINIMAX], None, fetch)
+
+    def test_apply_drops_the_unlisted_member_and_records_why(self):
+        chosen = list(self.allow)
+        self.ranking(chosen)
+        listings = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b"]}
+        self.catalogs = lambda api, defs: (None, self.upstream(listings)[0])
+        gateway = FakeGateway(live_state(load_defs()))
+        code, result = self.run_main(["--apply"], gateway)
+        self.assertEqual(code, 0)
+        live = omniroute_free.combo_model_refs(gateway.state["combo"])
+        self.assertNotIn(self.MINIMAX, live)
+        self.assertEqual(live, [ref for ref in chosen if ref != self.MINIMAX])
+        self.assertEqual([item["model"] for item in result["droppedByCatalog"]],
+                         [self.MINIMAX])
+        self.assertTrue(result["droppedByCatalog"][0]["reason"])
+        # The restricted key still names the whole allowlist: pick-model.py's
+        # per-provider routes are not the combo's business.
+        self.assertIn(self.MINIMAX, gateway.state["keys"][0]["allowedModels"])
 
 
 if __name__ == "__main__":

@@ -49,6 +49,15 @@ A connection the gateway refuses is reported under `failed` and left out of the
 combo, so the combo keeps serving the providers the gateway does hold instead
 of routing to a connection that is not there (bead home-manager-832c.10.4).
 
+Before planning, every ranked combo member is checked against its provider's
+catalog (bead home-manager-q1kv): a member the gateway's model map lists stays;
+otherwise the provider's own models endpoint is asked (model_catalog.UPSTREAM,
+with the connection's secret), and a member that listing does not name leaves
+the combo, reported under `droppedByCatalog` with its reason.  The gateway's
+map alone never drops a member, because it omits ids the gateway routes; a
+provider whose listing cannot be read keeps its member under
+`unverifiedInCatalog`.  The restricted key's models stay the whole allowlist.
+
 The one exception is the entry that reaches the gateway itself, named by
 `gateway_provider` in the definitions: its ids are the gateway's own routes
 (`omniroute/marble-free`), not upstream models, so they cannot join the combo
@@ -431,6 +440,57 @@ def combo_order(allow, ranking=None, default=RANKING_FILE):
     note = ("--no-ranking: PROVIDERS order" if default is None else
             f"no ranking at {default}: PROVIDERS order until the model-rank formula renders one")
     return list(allow), {"source": "providers", "ranking": None, "note": note}
+
+
+def catalog_members(models, gateway, upstream):
+    """(kept, dropped, unverified): the combo members their provider's catalog lists.
+
+    `gateway` is provider -> ids from the gateway's own model map (None when no
+    route answered); `upstream(provider)` is (ids, reason) from the provider's
+    own models endpoint (model_catalog.fetch_upstream).  A member the gateway
+    lists is kept without asking further.  The gateway's map is not the
+    provider's catalog: it omits ids the gateway routes (NVIDIA's
+    minimaxai/minimax-m3.1-flash answered 200 through the gateway while absent
+    from /api/pricing/models, bead home-manager-q1kv), so only the provider's
+    own listing answering without the id drops a member, with the reason
+    recorded.  A provider whose listing cannot be read (no endpoint, no
+    credential mounted, an outage) keeps its member under `unverified`: an
+    unproven absence never empties the combo.
+    """
+    kept, dropped, unverified, asked = [], [], [], {}
+    for ref in models:
+        provider, _, model = ref.partition("/")
+        if model in ((gateway or {}).get(provider) or ()):
+            kept.append(ref)
+            continue
+        if provider not in asked:
+            asked[provider] = upstream(provider)
+        ids, reason = asked[provider]
+        if ids is None:
+            kept.append(ref)
+            unverified.append({"model": ref, "reason": "the gateway's catalog does not "
+                               f"list it and the provider's could not be read: {reason}"})
+        elif model in ids:
+            kept.append(ref)
+        else:
+            dropped.append({"model": ref, "reason": f"{provider}'s own catalog "
+                            f"({len(ids)} ids) does not list {model!r}"})
+    if not kept:
+        raise Drift("no combo member is in its provider's catalog: "
+                    + "; ".join(item["reason"] for item in dropped))
+    return kept, dropped, unverified
+
+
+def live_catalogs(api, defs):
+    """(gateway map or None, upstream fetcher) read live, credentials unprinted."""
+    import model_catalog  # here: model_catalog loads this file as its dashboard client
+    this = sys.modules[__name__]
+    found = model_catalog.fetch_gateway(api, this)
+    secrets = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
+
+    def upstream(provider):
+        return model_catalog.fetch_upstream(provider, secrets.get(provider), this)
+    return (found[1] if found else None), upstream
 
 
 def probe_connections(api, state, defs, send=None):
@@ -916,10 +976,20 @@ def main():
         api.login()
         state = read_state(api, defs)
         broken, tests = probe_connections(api, state, defs)
+        ranked = models
+        if not check:
+            # Bead home-manager-q1kv: a member its provider no longer lists
+            # leaves the combo with its reason instead of becoming a dead
+            # fallback; the restricted key keeps the allowlist unchanged.
+            models, dropped, unverified = catalog_members(
+                ranked, *live_catalogs(api, defs))
         plan = plan_changes(defs, models, state, broken, allowed)
         result = {"applied": False, "models": models, "plan": plan, "order": order,
                   "connectionTests": tests,
-                  "droppedByRanking": sorted(set(allowlist) - set(models))}
+                  "droppedByRanking": sorted(set(allowlist) - set(ranked))}
+        if not check:
+            result["droppedByCatalog"] = dropped
+            result["unverifiedInCatalog"] = unverified
         if check:
             violations, notes = check_free_only(
                 entries, defs, api.call("GET", "/api/pricing/models", timeout=SHORT_TIMEOUT),
@@ -986,7 +1056,7 @@ def main():
     except Unreachable as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return EX_TEMPFAIL
-    except Rejected as e:
+    except (Rejected, Drift) as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return 1
 

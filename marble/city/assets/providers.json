@@ -26,7 +26,7 @@
         "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
         "nvidia/minimaxai/minimax-m3.1-flash"
       ],
-      "why": "The NVIDIA API catalog's trial endpoints have rate limits and send no bill. Each model did a whole classify in a probe before it went on the list; each has its own limit."
+      "why": "The NVIDIA API catalog's trial endpoints have rate limits and send no bill. Each model did a whole classify in a probe before it went on the list; each has its own limit. MiniMax M3.1 Flash is absent from the gateway's own model map but NVIDIA's /v1/models lists it and the gateway routes it (200 on 2026-12-01), so the applier's catalog check keeps it (bead home-manager-q1kv)."
     },
     {
       "id": "groq",
