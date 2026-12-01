@@ -517,6 +517,152 @@ class MainTest(unittest.TestCase):
         self.assert_failed_proof(calls, "cannot read blocks edges")
 
 
+class FlakyBd:
+    """An in-memory bd whose show, update or close calls fail on demand.
+
+    fail[verb] (or fail["verb:bead"]) is how many calls of that verb fail before it works again
+    (-1: every call). A failure is what bd's subprocess.run raises: a
+    CalledProcessError, or TimeoutExpired with timeout=True."""
+
+    def __init__(self, beads, fail=None, timeout=False):
+        self.beads = {b["id"]: json.loads(json.dumps(b)) for b in beads}
+        self.fail = dict(fail or {})
+        self.timeout = timeout
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        verb = args[0]
+        key = next((k for k in (f"{verb}:{args[1]}", verb) if self.fail.get(k)), None)
+        if key:
+            self.fail[key] -= 1
+            if self.timeout:
+                raise subprocess.TimeoutExpired(["bd", *args], 60)
+            raise subprocess.CalledProcessError(
+                1, ["bd", *args], stderr="Error: dolt sql-server: connection refused\n")
+        bead_ = self.beads[args[1]]
+        if verb == "show":
+            return json.dumps([bead_])
+        if verb == "update":
+            rest = list(args[2:])
+            while rest:
+                flag, value = rest.pop(0), rest.pop(0)
+                if flag == "--notes":
+                    bead_["notes"] = value
+                elif flag == "--set-metadata":
+                    key, _, val = value.partition("=")
+                    bead_["metadata"][key] = val
+            return ""
+        if verb == "close":
+            if bead_["status"] != "closed":
+                bead_["status"] = "closed"
+                bead_["close_reason"] = args[3]
+            return ""
+        raise AssertionError(f"unexpected bd {args}")
+
+
+class BdFailureTest(unittest.TestCase):
+    """A step is never left open when bd fails before or after the work, and a
+    step whose result was saved is never run twice (home-manager-832c.5.11)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.runs = []
+
+    def main(self, fake, outcome="pass"):
+        def fake_run(step_name, env, pass_dir):
+            self.runs.append(step_name)
+            return {"outcome": outcome, "summary": "deployed",
+                    "metadata": {"marble.deployed": "abc"}}
+
+        env = {
+            "GC_SCRIPT_BEAD_ID": STEP,
+            "GC_SCRIPT_BEAD_METADATA_MARBLE_STEP": "deploy",
+            "GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID": ROOT,
+        }
+        with patch.dict(os.environ, env, clear=False), \
+                patch.object(runner, "bd", fake), \
+                patch.object(runner, "run", fake_run), \
+                patch.object(runner, "PASSES", Path(self.tmp.name)):
+            return runner.main()
+
+    def beads(self):
+        return [bead(STEP), bead(ROOT, metadata={"gc.kind": "workflow"})]
+
+    def assert_failed_close(self, fake):
+        step = fake.beads[STEP]
+        self.assertEqual(step["status"], "closed")
+        self.assertEqual(step["metadata"]["gc.outcome"], "fail")
+        self.assertTrue(step["close_reason"].startswith("run-step could not record: "),
+                        step["close_reason"])
+        self.assertIn("connection refused", step["close_reason"])
+
+    def test_show_fails_once_is_retried(self):
+        fake = FlakyBd(self.beads(), fail={"show": 1})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, ["deploy"])
+        self.assertEqual(fake.beads[STEP]["metadata"]["gc.outcome"], "pass")
+        self.assertEqual(fake.beads[STEP]["close_reason"], "deployed")
+
+    def test_step_show_fails_closes_failed_without_running(self):
+        fake = FlakyBd(self.beads(), fail={"show": -1})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, [])
+        self.assert_failed_close(fake)
+        self.assertIn(f"cannot read step {STEP}", fake.beads[STEP]["close_reason"])
+
+    def test_root_show_fails_closes_failed_without_running(self):
+        fake = FlakyBd(self.beads(), fail={f"show:{ROOT}": 2})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, [])
+        self.assert_failed_close(fake)
+        self.assertIn(f"cannot read pass {ROOT}", fake.beads[STEP]["close_reason"])
+
+    def test_show_timeout_closes_failed(self):
+        fake = FlakyBd(self.beads(), fail={"show": -1}, timeout=True)
+        self.assertEqual(self.main(fake), 0)
+        step = fake.beads[STEP]
+        self.assertEqual((step["status"], step["metadata"]["gc.outcome"]), ("closed", "fail"))
+        self.assertIn("timed out", step["close_reason"])
+
+    def test_close_fails_after_work_closes_failed_once_run(self):
+        # The step's close fails and its retry too; the fail close goes through.
+        fake = FlakyBd(self.beads(), fail={"close": 2})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, ["deploy"])
+        self.assert_failed_close(fake)
+
+    def test_update_fails_after_work_closes_failed(self):
+        # The step's metadata write fails, and its retry too.
+        fake = FlakyBd(self.beads(), fail={f"update:{STEP}": 2})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, ["deploy"])
+        self.assert_failed_close(fake)
+
+    def test_bd_down_after_work_never_reruns_the_step(self):
+        fake = FlakyBd(self.beads(), fail={"close": -1})
+        self.assertEqual(self.main(fake), 1)  # nothing could close the step
+        self.assertEqual(self.runs, ["deploy"])
+        self.assertEqual(fake.beads[STEP]["status"], "open")
+        # The step is claimed again once bd is back: its saved result is
+        # recorded, the deploy is not run a second time.
+        fake.fail = {}
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, ["deploy"])
+        step = fake.beads[STEP]
+        self.assertEqual((step["status"], step["close_reason"]), ("closed", "deployed"))
+        self.assertEqual(step["metadata"]["gc.outcome"], "pass")
+        self.assertEqual(step["metadata"]["marble.deployed"], "abc")
+
+    def test_skip_close_fails_closes_failed(self):
+        beads = [bead(STEP), bead(ROOT, status="closed", metadata={"gc.kind": "workflow"})]
+        fake = FlakyBd(beads, fail={"close": 2})
+        self.assertEqual(self.main(fake), 0)
+        self.assertEqual(self.runs, [])
+        self.assert_failed_close(fake)
+
+
 class ControlsTest(unittest.TestCase):
     """controls() lists the root's retry and ralph controls, once each."""
 

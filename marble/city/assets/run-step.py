@@ -13,6 +13,11 @@ This script writes the summary to the step's notes, sets gc.outcome and the
 metadata on the step (root_metadata on the pass's root bead) and closes the
 step, so the pass's finalize step can grade the run. A crash, a timeout or an
 unreadable result closes the step as failed: a step is never left open.
+A bd call that fails is retried once; when it fails again the step is closed
+with gc.outcome=fail and the reason "run-step could not record: ..."
+(home-manager-832c.5.11). The step's result is saved in
+MARBLE_PASS_DIR/<bead>.result.json before it is recorded, so a step claimed
+again after bd failed records that result instead of running twice.
 
 The step script runs with MARBLE_PASS (the pass's root bead), MARBLE_PASS_DIR
 (/srv/marble/passes/<root>, for its files) and MARBLE_STEP set; its stderr is
@@ -50,9 +55,36 @@ class TeardownProofError(Exception):
     """A cleanup teardown's control evidence is missing, malformed or ambiguous."""
 
 
+# gc agent-script kills this script AGENT_LIMIT seconds after it starts. A bd
+# call never runs past RECORD_MARGIN seconds before that, so a retry or the
+# fail close still gets its turn.
+AGENT_LIMIT = 300
+RECORD_MARGIN = 5
+BD_TIMEOUT = 60
+BD_ERRORS = (subprocess.SubprocessError, OSError, ValueError)
+
+
 def bd(*args):
+    left = START + AGENT_LIMIT - RECORD_MARGIN - time.time()
     return subprocess.run(["bd", *args], cwd=CITY, check=True, capture_output=True,
-                          text=True, timeout=60).stdout
+                          text=True, timeout=min(BD_TIMEOUT, max(left, 1))).stdout
+
+
+def bd_error(e):
+    """A bd failure on one short line: the last stderr line of a failed call."""
+    text = getattr(e, "stderr", None) if isinstance(e, subprocess.CalledProcessError) else None
+    text = (text or "").strip().splitlines()
+    text = text[-1] if text else str(e)
+    return " ".join(text.split())[:150]
+
+
+def retry(fn, *args, **kwargs):
+    """fn(*args, **kwargs), called a second time when bd fails the first time."""
+    try:
+        return fn(*args, **kwargs)
+    except BD_ERRORS as e:
+        print(f"run-step: bd failed, retrying once: {bd_error(e)}", file=sys.stderr)
+        return fn(*args, **kwargs)
 
 
 def show(bead):
@@ -263,6 +295,56 @@ def set_metadata(bead, metadata, notes=None):
         bd(*args)
 
 
+def fail_closed(bead, why):
+    """Last resort when bd failed twice: close bead with gc.outcome=fail and
+    why as its reason, each bd call again retried once. True when the close went through. bd close of a closed
+    bead keeps its first reason, so closing again is harmless."""
+    reason = f"run-step could not record: {why}"
+    print(f"run-step: {bead}: {reason}", file=sys.stderr)
+    try:
+        retry(set_metadata, bead, {"gc.outcome": "fail"}, notes=reason)
+    except BD_ERRORS as e:
+        print(f"run-step: cannot write gc.outcome=fail on {bead}: {bd_error(e)}", file=sys.stderr)
+    try:
+        retry(bd, "close", bead, "--reason", reason[:200])
+        return True
+    except BD_ERRORS as e:
+        print(f"run-step: cannot close {bead}; it stays open: {bd_error(e)}", file=sys.stderr)
+        return False
+
+
+def finish(bead, outcome, notes, reason, metadata=None):
+    """Write outcome, metadata and notes on bead and close it, each bd call
+    retried once; when that fails, fail_closed. True when bead is closed."""
+    try:
+        retry(set_metadata, bead, {"gc.outcome": outcome, **(metadata or {})}, notes=notes)
+        retry(bd, "close", bead, "--reason", reason[:200])
+        return True
+    except BD_ERRORS as e:
+        return fail_closed(bead, bd_error(e))
+
+
+def is_closed(bead):
+    """True when bead reads as closed. An unreadable bead counts as open, so
+    the caller goes on to close it: a closed bead's close reason survives."""
+    try:
+        return retry(status, bead) == "closed"
+    except BD_ERRORS as e:
+        print(f"run-step: cannot read the status of {bead}: {bd_error(e)}", file=sys.stderr)
+        return False
+
+
+def saved_result(path):
+    """The result an earlier run of this step saved before bd failed, or None."""
+    try:
+        result = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(result, dict) or result.get("outcome") not in ("pass", "fail", "skipped"):
+        return None
+    return result
+
+
 def kill_group(proc):
     """Stop proc's whole process group: TERM, a grace period, then KILL. The
     step runs in its own session, so this reaches the ssh, git and bd children
@@ -332,13 +414,19 @@ def main():
     root = os.environ.get("GC_SCRIPT_BEAD_METADATA_GC_ROOT_BEAD_ID", "")
     if not SAFE_ID.fullmatch(root):
         root = bead
-    step_bead = show(bead)
+    try:
+        step_bead = retry(show, bead)
+    except BD_ERRORS as e:
+        return 0 if fail_closed(bead, f"cannot read step {bead}: {bd_error(e)}") else 1
     # A step can close after it is claimed (a pass interrupted). Never run it,
     # write its metadata or close it again, whatever the state of its root.
     if step_bead.get("status") == "closed":
         print(f"run-step: {bead} is closed; {step} does not run")
         return 0
-    pass_bead = show(root) if root != bead else {}
+    try:
+        pass_bead = retry(show, root) if root != bead else {}
+    except BD_ERRORS as e:
+        return 0 if fail_closed(bead, f"cannot read pass {root}: {bd_error(e)}") else 1
     # Prove the teardown exception before either skip gate. A failed proof is
     # reported as a failed step, never as an ordinary skip.
     try:
@@ -346,9 +434,8 @@ def main():
     except TeardownProofError as e:
         why = f"cleanup teardown proof failed: {e}"
         print(f"run-step: {step} on {bead} does not run: {why}", file=sys.stderr)
-        if status(bead) != "closed":
-            set_metadata(bead, {"gc.outcome": "fail"}, notes=f"Not run: {why}.")
-            bd("close", bead, "--reason", f"Not run: {why}."[:200])
+        if not is_closed(bead) and not finish(bead, "fail", f"Not run: {why}.", f"Not run: {why}."):
+            return 1
         return 0
     # A pass whose model pick failed (marble.failure) skips its other steps,
     # except the request count and an approved settled teardown; its model
@@ -363,9 +450,8 @@ def main():
                 skip_model_steps(root, why)
             except (subprocess.SubprocessError, ValueError) as e:
                 print(f"run-step: cannot close the model steps of {root}: {e}", file=sys.stderr)
-        if status(bead) != "closed":
-            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
-            bd("close", bead, "--reason", f"Not run: {why}.")
+        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}."):
+            return 1
         return 0
     # A runner that restarts with the factory can reach a step of a pass that
     # close-interrupted has closed: never run it, never reopen its result. A
@@ -374,33 +460,39 @@ def main():
     if closed and not settled:
         why = f"pass {root} was closed"
         print(f"run-step: {step} on {bead} does not run: {why}")
-        if status(bead) != "closed":
-            set_metadata(bead, {"gc.outcome": "skipped"}, notes=f"Not run: {why}.")
-            bd("close", bead, "--reason", f"Not run: {why}.")
+        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}."):
+            return 1
         return 0
     pass_dir = PASSES / root
     pass_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, MARBLE_PASS=root, MARBLE_PASS_DIR=str(pass_dir), MARBLE_STEP=step,
                PYTHONDONTWRITEBYTECODE="1")
-    try:
-        result = run(step, env, pass_dir)
-    except Exception as e:  # never leave the step open
-        result = {"outcome": "fail", "summary": f"Step {step} did not run: {e}"}
+    saved = pass_dir / f"{bead}.result.json"
+    result = saved_result(saved)
+    if result is not None:
+        print(f"run-step: {step} on {bead} ran before and bd failed; its saved result is recorded")
+    else:
+        try:
+            result = run(step, env, pass_dir)
+        except Exception as e:  # never leave the step open
+            result = {"outcome": "fail", "summary": f"Step {step} did not run: {e}"}
+        try:
+            saved.write_text(json.dumps(result))
+        except (OSError, TypeError, ValueError) as e:
+            print(f"run-step: cannot save the result of {step}: {e}", file=sys.stderr)
     outcome = result["outcome"]
     summary = str(result.get("summary") or outcome).strip()
     print(f"run-step: {step} on {bead}: {outcome}: {summary.splitlines()[0]}")
-    if status(bead) == "closed":
+    if is_closed(bead):
         print(f"run-step: {bead} was closed while {step} ran (pass interrupted). The result is dropped")
         return 0
     try:
-        set_metadata(root, result.get("root_metadata") or {})
-    except (subprocess.SubprocessError, OSError) as e:
-        summary += f"\n\nCannot write the pass's metadata: {e}"
+        retry(set_metadata, root, result.get("root_metadata") or {})
+    except BD_ERRORS as e:
+        summary += f"\n\nCannot write the pass's metadata: {bd_error(e)}"
         outcome = "fail"
-    metadata = {"gc.outcome": outcome, **(result.get("metadata") or {})}
-    set_metadata(bead, metadata, notes=summary)
-    bd("close", bead, "--reason", summary.splitlines()[0][:200])
-    return 0
+    metadata = result.get("metadata") or {}
+    return 0 if finish(bead, outcome, summary, summary.splitlines()[0], metadata) else 1
 
 
 if __name__ == "__main__":
