@@ -4,12 +4,20 @@
 # and named by the single command= option on mother's authorized_keys line for
 # marble@loving-kypris.
 #
-# This is not a shell. It logs the requested command, admits a fixed read-only
-# grammar and runs the matching argv directly, so no quote, pipe or redirection
-# ever reaches one. Anything outside the grammar exits 96 and never runs.
+# This is not a shell. It admits a fixed read-only grammar and runs the matching
+# argv directly, so no quote, pipe or redirection ever reaches one. Anything
+# outside the grammar exits 96 and never runs. Every request is logged once,
+# after the decision and before anything runs: an allowed line just before the
+# exec, a refused line in place of it.
 #
 # Log lines: <UTC timestamp> <remote user> <command>; a refusal appends
-# " (refused: <reason>)". Read them on mother with: tail -n 50 ~/marble-remote.log
+# " (refused: <reason>)". CR, LF and backslash in the command are written as
+# \r, \n and \\, so one request is always one line. Each line goes to the host
+# journal under tag marble-ro (owner-readable on mother with
+# `sudo journalctl -t marble-ro --no-pager`; Marble's key cannot reach it) and
+# to marble-remote.log two directories above this script (~/marble-remote.log
+# when installed as ~/.local/bin/marble-host-shell.sh). The log path is fixed by
+# where the script lives, never by the environment.
 #
 # The private key is Marble's own, at /srv/marble/state/ssh/id_ed25519 inside the
 # container. This file is the other half of that credential; changing the
@@ -17,20 +25,25 @@
 
 set -u
 
-log=${MARBLE_REMOTE_LOG:-}
-if [ -z "$log" ]; then
-  if : 2>/dev/null >>/var/log/marble-remote.log; then
-    log=/var/log/marble-remote.log
-  else
-    log=${HOME:-/tmp}/marble-remote.log
-  fi
-fi
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || here=/nonexistent
+log=$here/../../marble-remote.log
 
 user=$(id -un 2>/dev/null || echo unknown)
 cmd=${SSH_ORIGINAL_COMMAND-}
 
+# One request, one line: escape the characters that could start a forged one.
+escape() {
+  local s=${1//\\/\\\\}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  printf '%s' "$s"
+}
+
 logline() {
-  printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$user" "$1" \
+  local line
+  line=$(escape "$1")
+  logger -t marble-ro -p auth.info -- "$user $line" 2>/dev/null || true
+  printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$user" "$line" \
     >>"$log" 2>/dev/null || true
 }
 

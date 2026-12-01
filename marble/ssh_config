@@ -14,7 +14,7 @@ Host loving-kypris host
 
 # mother (Synology DSM) is read-only (ADR-0005; bead home-manager-832c.12.1):
 # its authorized_keys entry pins this key to one `from=` pair and forces
-# marble/city/assets/host-shell.sh, which logs to ~/marble-remote.log and admits
+# marble/city/assets/host-shell.sh, which logs to journal tag marble-ro and admits
 # only df, free, uptime, uname, `systemctl is-active`, bounded journalctl, podman
 # ps and /etc/os-release-class reads. The key lives on the work volume because a
 # new Secret= mount cannot join a running container; 0600, owned by the marble

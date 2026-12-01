@@ -118,6 +118,12 @@
       "volume": "Marble Dolt Backup",
       "repository": "Mother NAS",
       "enabled": true
+    },
+    {
+      "name": "Marble Passes - Daily",
+      "volume": "Marble Passes",
+      "repository": "Mother NAS",
+      "enabled": true
     }
   ]
 }

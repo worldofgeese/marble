@@ -43,7 +43,7 @@ DAILY_NAMES = [
     "Copyparty Config - Daily", "Ignis App - Daily", "Ignis Data - Daily",
     "Forgejo Runner Data - Daily", "Home Assistant Config - Daily",
     "Mother Recovery - Checkpoints", "Garage Metadata - Daily", "Garage Data - Daily",
-    "Marble Dolt Backup - Daily",
+    "Marble Dolt Backup - Daily", "Marble Passes - Daily",
 ]
 RETIRED = "PG logical one-shot proof 20261126-f25e2a49"
 REPOSITORY_ID = "019edf3d-65b0-7000-ab81-5d0487178f4d"
@@ -52,7 +52,7 @@ EXPECTED_CRON = [
     "0 3 * * *", "6 3 * * *", "12 3 * * *", "18 3 * * *", "24 3 * * *",
     "30 3 * * *", "36 3 * * *", "42 3 * * *", "48 3 * * *", "54 3 * * *",
     "0 4 * * *", "6 4 * * *", "12 4 * * *", "18 4 * * *", "24 4 * * *",
-    "30 4 * * *", "36 4 * * *", "42 4 * * *",
+    "30 4 * * *", "36 4 * * *", "42 4 * * *", "48 4 * * *",
 ]
 
 

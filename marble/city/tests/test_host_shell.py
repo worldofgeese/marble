@@ -4,8 +4,9 @@
 `marble/city/assets/host-shell.sh` is the `command=` half of Marble's mother
 credential. These tests run it with a fake `SSH_ORIGINAL_COMMAND` and a PATH of
 stub programs, so they pin the grammar itself: which commands run, which are
-refused with 96, and that a refusal leaves a log line. They do not touch mother
-and need no key.
+refused with 96, and that every request leaves exactly one log line, both in
+the file beside the install and through `logger -t marble-ro` (journald on
+mother). They do not touch mother and need no key.
 """
 import os
 import shutil
@@ -24,9 +25,18 @@ class HostShellGrammar(unittest.TestCase):
         root = Path(self.tmp.name)
         self.bin = root / "bin"
         self.bin.mkdir()
-        self.log = root / "marble-remote.log"
         self.home = root / "home"
-        self.home.mkdir()
+        # Installed the way mother has it: ~/.local/bin/marble-host-shell.sh,
+        # which fixes the log at ~/marble-remote.log.
+        install = self.home / ".local" / "bin"
+        install.mkdir(parents=True)
+        self.wrapper = install / "marble-host-shell.sh"
+        shutil.copy2(WRAPPER, self.wrapper)
+        self.log = self.home / "marble-remote.log"
+        self.journal = root / "journal"
+        logger = self.bin / "logger"
+        logger.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >>"{self.journal}"\n')
+        logger.chmod(0o755)
         # One stub per grammar verb: prints its argv and succeeds.
         for name in ("df", "free", "uptime", "uname", "systemctl",
                      "journalctl", "podman", "cat"):
@@ -37,23 +47,29 @@ class HostShellGrammar(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_wrapper(self, command):
+    def run_wrapper(self, command, **extra):
         env = {
             "PATH": f"{self.bin}:{os.path.dirname(BASH)}:/usr/bin:/bin",
             "HOME": str(self.home),
-            "MARBLE_REMOTE_LOG": str(self.log),
+            **extra,
         }
         if command is not None:
             env["SSH_ORIGINAL_COMMAND"] = command
-        return subprocess.run([str(WRAPPER)], env=env,
+        return subprocess.run([str(self.wrapper)], env=env,
                               capture_output=True, text=True, timeout=10)
 
     def lines(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def journal_lines(self):
+        if not self.journal.exists():
+            return []
+        return self.journal.read_text().splitlines()
+
     def reset_log(self):
-        if self.log.exists():
-            self.log.unlink()
+        for path in (self.log, self.journal):
+            if path.exists():
+                path.unlink()
 
     def assert_allowed(self, command, expected):
         self.reset_log()
@@ -63,6 +79,9 @@ class HostShellGrammar(unittest.TestCase):
         self.assertEqual(len(self.lines()), 1)
         self.assertIn(command, self.lines()[0])
         self.assertNotIn("refused", self.lines()[0])
+        self.assertEqual(len(self.journal_lines()), 1)
+        self.assertIn(command, self.journal_lines()[0])
+        self.assertNotIn("refused", self.journal_lines()[0])
 
     def assert_refused(self, command, reason):
         self.reset_log()
@@ -72,6 +91,8 @@ class HostShellGrammar(unittest.TestCase):
         self.assertIn(reason, done.stderr)
         self.assertEqual(len(self.lines()), 1)
         self.assertIn("refused", self.lines()[0])
+        self.assertEqual(len(self.journal_lines()), 1)
+        self.assertIn("refused", self.journal_lines()[0])
 
     def test_allowed_grammar(self):
         cases = [
@@ -98,6 +119,33 @@ class HostShellGrammar(unittest.TestCase):
         self.assertRegex(ts, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertTrue(user)
         self.assertEqual(command, "uptime")
+
+    def test_journal_tag(self):
+        self.run_wrapper("uptime")
+        self.assertRegex(self.journal_lines()[0],
+                         r"^-t marble-ro -p auth\.info -- \S+ uptime$")
+
+    def test_crlf_cannot_forge_a_line(self):
+        forged = "2026-01-01T00:00:00Z taohansen uptime"
+        for sep in ("\n", "\r", "\r\n"):
+            with self.subTest(sep=repr(sep)):
+                self.reset_log()
+                done = self.run_wrapper(f"rm -rf /{sep}{forged}\\x")
+                self.assertEqual(done.returncode, 96)
+                for lines in (self.lines(), self.journal_lines()):
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertIn("refused", lines[0])
+                    self.assertIn(forged, lines[0])
+                    self.assertIn("\\\\x", lines[0])
+                escaped = sep.replace("\r", "\\r").replace("\n", "\\n")
+                self.assertIn(escaped + forged, self.lines()[0])
+
+    def test_log_path_ignores_environment(self):
+        elsewhere = Path(self.tmp.name) / "elsewhere.log"
+        self.reset_log()
+        self.run_wrapper("uptime", MARBLE_REMOTE_LOG=str(elsewhere))
+        self.assertFalse(elsewhere.exists())
+        self.assertEqual(len(self.lines()), 1)
 
     def test_refused_grammar(self):
         cases = [
