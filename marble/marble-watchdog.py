@@ -5,10 +5,14 @@ Spec: Forgejo issue #27, "Watchdog" (decided in issues #9 and #11, built in
 #37). marble-watchdog.timer runs this every hour on loving-kypris, outside
 the factory container. It speaks when:
 
-- no pass has reached its last step (the `count` step) for 24 hours. A pass
-  whose model pick failed ends early and doesn't count, and neither does a pass
-  whose model stopped answering (marble.stalled, issue #228), so a long
-  free-model outage counts as no pass;
+- no pass has finished for 24 hours. A pass is finished when it reached its
+  last step (the `count` step) and its root closed with gc.outcome = pass and
+  no marble.failure. A pass whose model pick failed ends early and doesn't
+  count, and neither does a pass whose model stopped answering (marble.stalled,
+  issue #228), so a long free-model outage counts as no pass;
+- the last 2 scheduled passes (opened by the controller) both failed;
+- a pass or other workflow has been open for 6 hours (a hung pass blocks the
+  next scheduled slots);
 - `human` mail has waited unsent for an hour (the relay isn't sending);
 - it can't reach the factory (`podman exec marble` fails or hangs).
 
@@ -20,7 +24,9 @@ restarts the factory: from outside, a stuck pass looks like a long migration.
 
 State: $STATE_DIRECTORY/state.json (~/.local/state/marble-watchdog). A
 message that Telegram didn't take is sent again on the next run, and the unit
-fails. Rehearsal only: MARBLE_WATCHDOG_NOW=<ISO time> sets the clock.
+fails. Rehearsal only: MARBLE_WATCHDOG_NOW=<ISO time> sets the clock, and the
+watchdog reads the history as it stood then. `--dry-run` prints what it would
+say and sends and saves nothing.
 """
 import json
 import os
@@ -37,6 +43,9 @@ CONTAINER = "marble"
 CITY = "/srv/marble/city"
 RUN_PAGE = "https://marble.hound-celsius.ts.net/city/marble/runs/"
 STALE = timedelta(hours=24)
+OPEN_TOO_LONG = timedelta(hours=6)
+FAILS_IN_A_ROW = 2
+SCHEDULED = ("pre-update-pass", "post-update-pass", "maintenance-pass")
 MAIL_WAIT = timedelta(hours=1)
 REPEAT = timedelta(hours=24)
 TIMEOUT = 90  # seconds per call into the factory
@@ -73,22 +82,75 @@ def factory(*args):
         raise Unreachable(f"`{args[0]}` in the container gave no JSON")
 
 
-def last_finished_pass():
-    """(root, time) of the newest pass that reached its count step with a model."""
+def as_of(beads, now):
+    """The beads as they stood at `now`: later ones dropped, later closes undone."""
+    seen = []
+    for bead in beads:
+        if not bead.get("created_at") or parse_time(bead["created_at"]) > now:
+            continue
+        if bead.get("closed_at") and parse_time(bead["closed_at"]) > now:
+            bead = dict(bead, status="in_progress", closed_at=None,
+                        metadata={k: v for k, v in (bead.get("metadata") or {}).items()
+                                  if k != "gc.outcome"})
+        seen.append(bead)
+    return seen
+
+
+def history(now):
+    """(count steps, workflow roots) as they stood at `now`."""
     steps = factory("bd", "list", "--all", "--json", "--limit", "0",
                     "--metadata-field", "marble.step=count") or []
-    done = [s for s in steps if s.get("status") == "closed" and s.get("closed_at")
-            and (s.get("metadata") or {}).get("gc.outcome") == "pass"]
-    for step in sorted(done, key=lambda s: parse_time(s["closed_at"]), reverse=True):
-        root = (step.get("metadata") or {}).get("gc.root_bead_id")
-        if not root:
-            continue
-        shown = factory("bd", "show", root, "--json")
-        shown = shown[0] if isinstance(shown, list) and shown else shown or {}
-        meta = shown.get("metadata") or {}
-        if not (meta.get("marble.failure") or meta.get("marble.stalled")):
-            return root, parse_time(step["closed_at"])
-    return None, None
+    roots = factory("bd", "list", "--all", "--json", "--limit", "0",
+                    "--metadata-field", "gc.kind=workflow") or []
+    return as_of(steps, now), as_of(roots, now)
+
+
+def closed(bead):
+    return bead.get("status") == "closed" and bool(bead.get("closed_at"))
+
+
+def failed(root):
+    """A closed root that did not pass."""
+    meta = root.get("metadata") or {}
+    return closed(root) and (meta.get("gc.outcome") != "pass" or bool(meta.get("marble.failure")))
+
+
+def finished(root):
+    """A closed root that passed with a model that kept answering."""
+    return closed(root) and not failed(root) and not (root.get("metadata") or {}).get("marble.stalled")
+
+
+def last_finished_pass(steps, roots):
+    """(root, time) of the newest pass that reached its count step and passed."""
+    by_id = {r.get("id"): r for r in roots}
+    passes = []
+    for step in steps:
+        root = by_id.get((step.get("metadata") or {}).get("gc.root_bead_id"))
+        if (closed(step) and (step.get("metadata") or {}).get("gc.outcome") == "pass"
+                and root and finished(root)):
+            passes.append((parse_time(root["closed_at"]), root["id"]))
+    if not passes:
+        return None, None
+    when, root = max(passes)
+    return root, when
+
+
+def open_too_long(roots, now):
+    """Workflow roots open for OPEN_TOO_LONG or more, oldest first."""
+    old = [r for r in roots if not closed(r)
+           and now - parse_time(r["created_at"]) >= OPEN_TOO_LONG]
+    return sorted(old, key=lambda r: r["created_at"])
+
+
+def failing_in_a_row(roots):
+    """The last FAILS_IN_A_ROW scheduled passes if all of them failed, else []."""
+    scheduled = sorted(
+        (r for r in roots if closed(r) and r.get("created_by") == "controller"
+         and ((r.get("metadata") or {}).get("gc.formula_name") or r.get("title")) in SCHEDULED),
+        key=lambda r: r["created_at"])[-FAILS_IN_A_ROW:]
+    if len(scheduled) == FAILS_IN_A_ROW and all(failed(r) for r in scheduled):
+        return scheduled
+    return []
 
 
 def unsent_mail():
@@ -99,20 +161,39 @@ def unsent_mail():
 def check(now):
     """{problem: (loud text, silent text when it clears)} for what can be checked."""
     try:
-        root, finished = last_finished_pass()
+        steps, roots = history(now)
         mail = unsent_mail()
     except Unreachable as e:
         return {"unreachable": (
             f"Marble: the watchdog cannot reach the factory: {e}. The watchdog does not "
             "restart the factory. Run `systemctl --user status marble` on loving-kypris.",
             "Marble: the watchdog reaches the factory again.")}
-    found = {"unreachable": None, "stale": None, "mail": None}
+    found = {"unreachable": None, "stale": None, "failing": None, "open": None, "mail": None}
+    root, finished = last_finished_pass(steps, roots)
     if finished is None or now - finished >= STALE:
         since = f"since {show(finished)} ({RUN_PAGE}{root})" if finished else "so far"
         found["stale"] = (
-            f"Marble: no pass finished {since}. A pass that ends early "
-            "because no free model is left does not count.",
+            f"Marble: no pass finished {since}. A pass that fails, or ends early "
+            "because no free model is left, does not count.",
             "Marble: passes finish again.")
+    fails = failing_in_a_row(roots)
+    if fails:
+        found["failing"] = (
+            f"Marble: the last {len(fails)} scheduled passes failed: "
+            + ", ".join(f"{r.get('title')} {show(parse_time(r['created_at']))} "
+                        f"({RUN_PAGE}{r['id']})" for r in fails) + ".",
+            "Marble: a scheduled pass passes again.")
+    hung = open_too_long(roots, now)
+    if hung:
+        oldest = hung[0]
+        hours = (now - parse_time(oldest["created_at"])).total_seconds() / 3600
+        found["open"] = (
+            f"Marble: {oldest.get('title')} has been open for {hours:.0f} h, since "
+            f"{show(parse_time(oldest['created_at']))} ({RUN_PAGE}{oldest['id']}). "
+            "While it is open, scheduled passes do not start. The watchdog does not stop it."
+            + (f" {len(hung) - 1} more workflow(s) are open over "
+               f"{OPEN_TOO_LONG.total_seconds() / 3600:.0f} h." if len(hung) > 1 else ""),
+            "Marble: no workflow is open too long any more.")
     waiting = [m for m in mail if now - parse_time(m["created_at"]) >= MAIL_WAIT]
     if waiting:
         oldest = min(parse_time(m["created_at"]) for m in waiting)
@@ -178,6 +259,10 @@ def main():
            else datetime.now(timezone.utc))
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     found = check(now)
+    if "--dry-run" in sys.argv[1:]:
+        for problem, texts in found.items():
+            print(f"marble-watchdog: {problem}: {texts[0] if texts else 'ok'}")
+        return 0
     if not any(found.values()) and not state:
         print("marble-watchdog: all well")
         return 0
