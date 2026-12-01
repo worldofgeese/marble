@@ -325,6 +325,69 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, health.EX_OK)
         self.assertIn("nothing to settle", out)
 
+    def test_a_hanging_check_spends_an_attempt(self):
+        """A real `timeout` on a command that hangs, run by bash in place of ssh:
+        the remote timeout fires first, so the result is a verdict (exit 1) and
+        not an ssh that did not answer (75) (home-manager-832c.5.9)."""
+        def local_ssh(cmd, timeout=None):
+            if cmd[2].startswith("for t in"):
+                return SimpleNamespace(returncode=0, stdout="/usr/bin/systemctl\n/usr/bin/podman\n",
+                                       stderr="")
+            return subprocess.run(["bash", "-c", cmd[2]], capture_output=True, text=True,
+                                  timeout=timeout)
+
+        self.request.write_text(json.dumps(self.applied(units=[], kinds={}, check="sleep 30")))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(health, "REQUEST", self.request), \
+             mock.patch.object(health, "run", local_ssh), \
+             mock.patch.object(health, "CHECK_TIMEOUT", 1), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = health.main()
+        self.assertEqual(code, health.EX_NOT_YET, err.getvalue())
+        self.assertIn("`sleep 30` did not finish in 1s", out.getvalue())
+
+    def test_ssh_waits_longer_than_the_remote_timeout(self):
+        seen = []
+
+        def run(cmd, timeout=None):
+            seen.append(timeout)
+            return SimpleNamespace(returncode=124, stdout="", stderr="")
+
+        _, detail = health.command_verdict("sleep 300", runner=run)
+        self.assertIn(f"did not finish in {health.CHECK_TIMEOUT}s", detail)
+        self.assertGreaterEqual(seen[0], health.CHECK_TIMEOUT + health.SSH_MARGIN)
+
+    def test_worst_case_fits_the_formula_check_timeout(self):
+        """Every host call takes its whole timeout and still answers: the script
+        ends inside SCRIPT_BUDGET, under the 60 s check timeout."""
+        now = [1000.0]
+
+        def slow(cmd, timeout=None):
+            now[0] += timeout - 0.01
+            key = cmd[2]
+            if key.startswith("for t in"):
+                return SimpleNamespace(returncode=0, stdout="/usr/bin/systemctl\n/usr/bin/podman\n",
+                                       stderr="")
+            if key.startswith("systemctl --user show"):
+                return SimpleNamespace(returncode=0, stdout=props(), stderr="")
+            if key.startswith("podman inspect"):
+                return SimpleNamespace(returncode=0, stdout="{[CMD] 30s}", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        units = ["a.service", "b.service", "c.service"]
+        self.request.write_text(json.dumps(self.applied(
+            units=units, kinds={u: "service" for u in units}, check="true")))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(health, "REQUEST", self.request), \
+             mock.patch.object(health, "run", slow), \
+             mock.patch.object(health, "clock", lambda: now[0]), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = health.main()
+        self.assertLessEqual(now[0] - 1000.0, health.SCRIPT_BUDGET)
+        self.assertLess(health.SCRIPT_BUDGET, 60)  # formulas/marble-change.toml timeout = "60s"
+        self.assertEqual(code, health.EX_TEMPFAIL, out.getvalue())
+        self.assertIn(f"used its {health.SCRIPT_BUDGET}s", err.getvalue())
+
     def test_the_script_is_executable(self):
         self.assertTrue(os.access(CHECKS / "health.py", os.X_OK))
 

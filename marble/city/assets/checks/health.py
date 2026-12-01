@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,8 +40,22 @@ EX_OK, EX_NOT_YET, EX_TEMPFAIL, EX_CONFIG = 0, 1, 75, 78
 # A check script may not outlive its own timeout: Gas City stops it there and
 # re-runs it without a verdict. Bound the change's own command below that, so a
 # slow check is a verdict (not yet) and not an unread timeout.
+# ssh waits SSH_MARGIN seconds longer than the remote `timeout`, so a hanging
+# command comes back as `timeout`'s 124 (a verdict that spends an attempt) and
+# not as an ssh that did not answer (75, none spent; home-manager-832c.5.9).
+# The whole script stops by SCRIPT_BUDGET, under the 60 s check timeout of
+# formulas/marble-change.toml, whatever the units and the command take.
 CHECK_TIMEOUT = 45
 TOOL_TIMEOUT = 30
+SSH_MARGIN = 5
+SCRIPT_BUDGET = 55
+clock = time.monotonic
+DEADLINE = None  # main() sets it; None leaves the per-call timeouts alone
+
+
+def left():
+    """Seconds left of the script's budget."""
+    return float("inf") if DEADLINE is None else DEADLINE - clock()
 CITY = Path(__file__).resolve().parents[2]
 STATE = CITY.parent / "state"
 REQUEST = STATE / "settle-request.json"
@@ -85,6 +100,10 @@ def host(script, timeout=TOOL_TIMEOUT, runner=None):
     verdict), and 127 when the host has no such command (a tool is missing).
     """
     runner = runner or run
+    remaining = left()
+    if remaining < 1:
+        raise Unreachable(f"the check used its {SCRIPT_BUDGET}s before {clip(script, 120)}")
+    timeout = min(timeout, remaining)
     try:
         proc = runner(["ssh", HOST, script], timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -168,12 +187,17 @@ def command_verdict(command, runner=None):
     """(healthy, detail) for the change's own check, or None when it has none."""
     if not command.strip():
         return None
-    script = f"timeout {CHECK_TIMEOUT} bash -c {shlex.quote(command)} </dev/null"
-    proc = host(script, timeout=CHECK_TIMEOUT, runner=runner)
+    # What is left of the script's budget bounds the command too, always with
+    # SSH_MARGIN spare so its own timeout fires first.
+    limit = int(min(CHECK_TIMEOUT, left() - SSH_MARGIN))
+    if limit < 1:
+        raise Unreachable(f"the check used its {SCRIPT_BUDGET}s before `{clip(command, 120)}`")
+    script = f"timeout {limit} bash -c {shlex.quote(command)} </dev/null"
+    proc = host(script, timeout=limit + SSH_MARGIN, runner=runner)
     if proc.returncode == 0:
         return True, f"`{clip(command, 160)}` passed"
     if proc.returncode == 124:
-        return False, f"`{clip(command, 160)}` did not finish in {CHECK_TIMEOUT}s"
+        return False, f"`{clip(command, 160)}` did not finish in {limit}s"
     return False, f"`{clip(command, 160)}` exited {proc.returncode}: {output(proc) or 'no output'}"
 
 
@@ -208,6 +232,16 @@ def feedback(request, rows, verdicts):
 
 
 def main():
+    """check(), bounded by SCRIPT_BUDGET."""
+    global DEADLINE
+    DEADLINE = clock() + SCRIPT_BUDGET
+    try:
+        return check()
+    finally:
+        DEADLINE = None
+
+
+def check():
     try:
         if not shutil.which("ssh"):
             raise Missing("ssh is not on the PATH the check runs with")
