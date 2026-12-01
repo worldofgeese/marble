@@ -30,7 +30,14 @@ UNITS = {
     "marble-watchdog.service": "marble/marble-watchdog.py",
     "deadman-heartbeat.service": "marble/city/assets/deadman-ping.py",
     "fleet-tmp-clean.service": "systemd/tmpfiles/fleet-tmp.conf",
+    # home-manager-832c.11.18.1: reads nothing from the checkout.
+    "garage-image-update.service": "garage/update-image.sh",
 }
+# Kept on the checkout on purpose (bead home-manager-832c.11.18.1): the .build
+# units and blot/build.sh build from the tree; factory-upgrade.py fast-forwards
+# the checkout and starts marble-upgrade@ without pinning, so the pin would lag.
+CHECKOUT_UNITS = ("rebuild-local-images.service", "marble-upgrade@.service")
+AGENTS = REPO / "AGENTS.md"
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
@@ -45,6 +52,27 @@ class PinnedUnitsTest(unittest.TestCase):
                 self.assertTrue(any(PINNED + rel in s for s in starts), starts)
                 self.assertFalse([s for s in starts if "openclaw-config/" in s], starts)
                 self.assertTrue((REPO / rel).is_file(), rel)
+
+    def test_the_units_kept_on_the_checkout_are_named_with_their_reason(self):
+        text = AGENTS.read_text()
+        section = text.split("### Host units run a pinned commit", 1)[1].split("\n### ", 1)[0]
+        for unit in CHECKOUT_UNITS:
+            with self.subTest(unit=unit):
+                self.assertIn("%h/openclaw-config/",
+                              (REPO / "systemd" / "user" / unit).read_text())
+                self.assertIn(f"`{unit.removesuffix('.service')}`", section)
+
+    def test_every_manual_deploy_recipe_pins_right_after_the_pull(self):
+        # The bundle deploy recipe in AGENTS.md is what a human runs; without the
+        # pin step the host units keep running the previous commit.
+        blocks = re.findall(r"```bash\n(.*?)```", AGENTS.read_text(), re.S)
+        deploys = [b for b in blocks if "podman quadlet install openclaw.quadlets" in b
+                   and "git pull --ff-only" in b]
+        self.assertTrue(deploys)
+        for block in deploys:
+            lines = block.splitlines()
+            pull = next(i for i, l in enumerate(lines) if "git pull --ff-only" in l)
+            self.assertIn("marble/host-pin.sh", lines[pull] + "\n" + lines[pull + 1])
 
     def test_the_deploy_still_knows_which_unit_reads_a_changed_script(self):
         for unit, rel in UNITS.items():
