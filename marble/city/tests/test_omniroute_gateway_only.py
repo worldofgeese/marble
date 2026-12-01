@@ -51,6 +51,15 @@ class Mounts(unittest.TestCase):
         self.assertEqual([name for name in mounted if name in RAW], [])
         self.assertFalse([name for name in mounted if "omniroute" in name and name != INFERENCE])
 
+    def test_ssh_config_and_known_hosts_mount_from_the_checkout(self):
+        # home-manager-832c.12.15: a Host entry must not wait for an image build.
+        section = marble_section()
+        for name, target in (("ssh_config", "/etc/ssh/ssh_config.d/50-marble.conf"),
+                             ("known_hosts", "/etc/ssh/marble_known_hosts")):
+            self.assertIn(f"\nVolume=/var/home/worldofgeese/openclaw-config/marble/{name}:"
+                          f"{target}:ro,Z\n", section)
+            self.assertTrue((REPO / "marble" / name).is_file())
+
     def test_the_admin_unit_mounts_every_secret_the_applier_reads(self):
         unit = ADMIN_UNIT.read_text()
         mounted = re.findall(r"--secret ([\w-]+),type=mount,uid=1000,gid=1000,mode=0400", unit)
