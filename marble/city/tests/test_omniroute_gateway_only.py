@@ -234,6 +234,43 @@ class GuardRoutes(unittest.TestCase):
                                                {"groq": "groq/x"})
         self.assertFalse(proof["ok"])
 
+    def test_a_route_answering_400_fails_the_guard_and_keeps_the_reason(self):
+        # Bead home-manager-q1kv.1: a 400 means the route cannot serve the model
+        # pick-model.py would hand out, not a quota; the proof keeps the reason.
+        def request(url, method="GET", body=None, headers=None, timeout=None, opener=None):
+            if url.endswith("/v1/models"):
+                return (200, {"data": [{"id": "marble-free"}]}) if headers else (401, None)
+            if body["model"] == omniroute_free.FORBIDDEN_MODEL:
+                return 403, {}
+            if body["model"] == "gemini/g":
+                return 400, {"error": {"message": "bad request for sk-secret-value"}}
+            return 200, {"model": "m"}
+
+        with mock.patch.object(omniroute_free, "request", request):
+            proof = omniroute_free.guard_proof("http://g", "sk-secret-value", "marble-free",
+                                               ["gemini/g"], {"gemini": "gemini/g"})
+        self.assertFalse(proof["routes"]["gemini"]["ok"])
+        self.assertFalse(proof["ok"])
+        self.assertIn("bad request", proof["routes"]["gemini"]["error"])
+        self.assertNotIn("sk-secret-value", json.dumps(proof))
+
+    def test_a_route_probe_leaves_a_thinking_model_room_to_answer(self):
+        # gemini-3-flash-preview spends its first tokens thinking: with
+        # max_tokens 8 it returned finish_reason length and no content.
+        bodies = {}
+
+        def request(url, method="GET", body=None, headers=None, timeout=None, opener=None):
+            if url.endswith("/v1/models"):
+                return (200, {"data": [{"id": "marble-free"}]}) if headers else (401, None)
+            bodies[body["model"]] = body
+            return (403, {}) if body["model"] == omniroute_free.FORBIDDEN_MODEL else \
+                (200, {"model": "m"})
+
+        with mock.patch.object(omniroute_free, "request", request):
+            omniroute_free.guard_proof("http://g", "k", "marble-free", ["gemini/g"],
+                                       {"gemini": "gemini/g"})
+        self.assertGreaterEqual(bodies["gemini/g"]["max_tokens"], 128)
+
 
 class AdminRequests(unittest.TestCase):
     def setUp(self):

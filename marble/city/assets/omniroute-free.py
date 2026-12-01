@@ -135,6 +135,13 @@ PASSWORD_SECRET = "omniroute_initial_password"
 INFERENCE_SECRET = "factory_omniroute_api_key"
 FORBIDDEN_MODEL = "gpt-4o"  # off-allowlist probe for the restricted key
 PROBE_PROMPT = "Reply with the single word ok."
+# A route probe's budget: gemini-3-flash-preview thinks first, and at 8 tokens it
+# answered finish_reason length with no content (bead home-manager-q1kv.1). It
+# used 29 tokens to say ok; 256 leaves a thinking model room on every route.
+ROUTE_PROBE_MAX_TOKENS = 256
+# A route answering one of these did not serve the model: 401/403 refuse the
+# key, 400 refuses the request. A quota (429) is the provider's own answer.
+ROUTE_REFUSALS = (400, 401, 403)
 READ_TIMEOUT = 60
 SHORT_TIMEOUT = 20
 PENDING_EXIT = 4
@@ -854,6 +861,15 @@ def route_probes(models):
     return routes
 
 
+def error_text(payload, key):
+    """The gateway's error message, short and with the key cut out."""
+    error = payload.get("error", payload) if isinstance(payload, dict) else payload
+    if isinstance(error, dict):
+        error = error.get("message") or error
+    text = error if isinstance(error, str) else json.dumps(error, sort_keys=True)
+    return text.replace(key, "<key>")[:300] if key else text[:300]
+
+
 def guard_proof(inference, key, combo, models, routes=None):
     """Prove the restricted key reaches only the allowlist; return statuses, not keys.
 
@@ -861,8 +877,9 @@ def guard_proof(inference, key, combo, models, routes=None):
     model under the gateway's short alias (`cf/...` for `cloudflare-ai/...`), so
     a listed id also passes when its model part matches an allowed model's.
     `routes` (provider -> model) adds one completion per provider through the
-    key: a route answers when the gateway does not refuse the key (401/403); a
-    provider out of quota still shows its own status.
+    key: a route answers when the gateway does not refuse the key or the request
+    (ROUTE_REFUSALS); a provider out of quota still shows its own status, and a
+    route that did not answer 200 keeps the gateway's error message.
     """
     base = inference.rstrip("/")
     # The listing route reads a bearer token, chat reads x-api-key; send both so the
@@ -895,11 +912,14 @@ def guard_proof(inference, key, combo, models, routes=None):
     proof["routes"] = {}
     for provider, ref in sorted((routes or {}).items()):
         status, payload = request(f"{base}/v1/chat/completions", "POST",
-                                  dict(completion, model=ref), auth)
+                                  dict(completion, model=ref,
+                                       max_tokens=ROUTE_PROBE_MAX_TOKENS), auth)
         served = payload.get("model") if isinstance(payload, dict) else None
         proof["routes"][provider] = {"model": ref, "status": status,
                                      "served": served if isinstance(served, str) else None,
-                                     "ok": status not in (401, 403)}
+                                     "ok": status not in ROUTE_REFUSALS}
+        if status != 200:
+            proof["routes"][provider]["error"] = error_text(payload, key)
     proof["ok"] = (proof["modelsStatus"] == 200 and proof["onlyAllowlisted"]
                    and proof["unauthenticatedStatus"] == 401
                    and proof["forbiddenStatus"] == 403
