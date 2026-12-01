@@ -487,6 +487,17 @@ class AlternativeJobsTest(unittest.TestCase):
 
 
 class CheckCommandTest(unittest.TestCase):
+    def test_the_repo_is_the_checkout_or_else_marbles_clone(self):
+        # In the repo the bundle is three levels up; the city copy at
+        # /srv/marble/city/assets/ has none there and reads Marble's clone.
+        self.assertEqual(backup_gate.REPO, REPO)
+        with tempfile.TemporaryDirectory() as root:
+            here = Path(root) / "srv" / "marble" / "city" / "assets" / "backup_gate.py"
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone")), Path("/clone"))
+            (Path(root) / "srv" / backup_gate.BUNDLE).parent.mkdir(parents=True)
+            (Path(root) / "srv" / backup_gate.BUNDLE).write_text("")
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone")), Path(root) / "srv")
+
     def test_check_covers_every_migrating_unit(self):
         rows = backup_gate.load()
         live = {}

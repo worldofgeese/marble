@@ -99,7 +99,19 @@ QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network"
                  "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
                  "kube": "-kube.service", "timer": ".timer"}
 UNIT = re.compile(r"^[\w@.-]+\.(service|timer|socket)$")
-REPO = Path(__file__).resolve().parents[3]
+# The checkout this file sits in (marble/city/assets/ in the repo); the city
+# copy (/srv/marble/city/assets/) reads Marble's clone instead.
+CLONE = Path("/srv/marble/openclaw-config")
+
+
+def repo_root(here=Path(__file__).resolve(), clone=CLONE):
+    """The openclaw-config checkout whose bundle and history `check` reads."""
+    if len(here.parents) > 3 and (here.parents[3] / BUNDLE).is_file():
+        return here.parents[3]
+    return clone
+
+
+REPO = repo_root()
 EVIDENCE_KINDS = {
     "unit-text": {"kind", "anchor"},
     "repo-note": {"kind", "path", "quote"},
