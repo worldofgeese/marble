@@ -146,6 +146,39 @@ def failing(root_meta, steps):
     return out
 
 
+def failure_reason(root_meta, steps, fails, unanswered=None, stalled=None):
+    """Why the pass failed, in one line, for marble.failure_reason on its root
+    (bead home-manager-832c.11.20: 10 of 15 failed roots carried only
+    marble.failing=yes, so no SLI or watchdog could read a cause), or None.
+
+    The earliest failed step is the cause: in ma-e5fhd prepare failed first
+    and the deploy, settle and undo failures after it only follow from it.
+    """
+    failed = sorted((s for s in steps
+                     if (s.get("metadata") or {}).get("gc.outcome") == "fail"
+                     and (s.get("metadata") or {}).get("marble.step") not in ("report", "count")),
+                    key=lambda s: (not (s.get("close_reason") or (s.get("metadata") or {}).get("gc.failure_reason")),
+                                   s.get("closed_at") or "~"))
+    early = root_meta.get("marble.failure")
+    # The pass ended early (a quiet model failure, or a step that failed and
+    # set marble.failure); the step that ended it says why. A request pass with
+    # no request (no-request) skipped and failed nothing.
+    if early and (early in QUIET_FAILURES or failed):
+        why = clip((failed[0] if failed else {}).get("close_reason") or "", 240)
+        return f"{early}: {why}" if why else early
+    if failed:
+        s, m = failed[0], failed[0].get("metadata") or {}
+        name = m.get("marble.step") or (s.get("title") or "a bead").strip()
+        why = clip(s.get("close_reason") or m.get("gc.failure_reason") or "", 240)
+        where = f"{name} ({s['id']})" if s.get("id") else name
+        return f"{where}: {why}" if why else where
+    if fails:
+        return clip(fails[0], 300)
+    if unanswered and not stalled:
+        return clip(f"report: {unanswered}", 300)
+    return None
+
+
 def settle_note(outcomes):
     """The settle step's outcome, for a change's line: it is the only check."""
     if not outcomes:
@@ -587,7 +620,12 @@ def main():
     root = bd_json("show", PASS)[0]
     root_meta = root.get("metadata") or {}
     steps = bd_json("list", "--all", "--metadata-field", f"gc.root_bead_id={PASS}", "--limit", "0")
-    deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") in ("deploy", "factory-upgrade")),
+    # A retry control bead copies its attempt's marble.result but not its notes:
+    # listed beside the attempt it printed '- Not deployed: None' (bead
+    # home-manager-832c.12.19, pass ma-73d6k). The attempt speaks for it.
+    attempted = {(s.get("metadata") or {}).get("gc.logical_bead_id") for s in steps} - {None}
+    deploys = sorted((s for s in steps if (s.get("metadata") or {}).get("marble.step") in ("deploy", "factory-upgrade")
+                      and not ((s.get("metadata") or {}).get("gc.kind") == "retry" and s.get("id") in attempted)),
                      key=lambda s: (s.get("metadata") or {}).get("marble.change", ""))
     lines, changed = [], False
     settles, undoes = {}, {}
@@ -618,7 +656,9 @@ def main():
             changed = True
             line = f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation."
         elif res == "skipped":
-            line = (f"- Not deployed: {(s.get('notes') or '').strip().splitlines()[0] if s.get('notes') else m.get('marble.title')}")
+            why = next((t.strip().splitlines()[0] for t in (s.get("notes"), s.get("close_reason"), m.get("marble.title"))
+                        if isinstance(t, str) and t.strip()), None)
+            line = f"- Not deployed: {why}" if why else None
         if line:
             lines.append(line)
             lines.extend(plan_lines(plan_of.get(m.get("marble.change"))))
@@ -710,9 +750,13 @@ def main():
         summary = (f"Request {intake.name(request)}: " + (unanswered or "answered and closed") + ". ") + summary
     if recovered:
         summary += " " + recovered
+    verdict = {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no",
+               "marble.failing_causes": json.dumps(causes(fails))}
+    reason = failure_reason(root_meta, steps, fails, unanswered, stalled)
+    if reason:
+        verdict["marble.failure_reason"] = reason
     done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
-         {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no",
-          "marble.failing_causes": json.dumps(causes(fails))})
+         verdict)
 
 
 if __name__ == "__main__":

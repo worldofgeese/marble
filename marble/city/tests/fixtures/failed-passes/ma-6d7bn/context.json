@@ -1,0 +1,17 @@
+{
+ "claims": {
+  "files": [
+   "LOGSEQ-SYNC-REPAIR.md",
+   "check-logseq-native-snapshot.cjs",
+   "check-logseq-native-snapshot.test.cjs",
+   "check-logseq-sync.cjs",
+   "check-logseq-sync.test.cjs",
+   "marble/city/assets/steps/__pycache__/_common.cpython-314.pyc",
+   "marble/city/assets/steps/__pycache__/factory-upgrade.cpython-314.pyc",
+   "marble/city/assets/steps/__pycache__/report.cpython-314.pyc",
+   "marble/city/assets/steps/__pycache__/survey.cpython-314.pyc",
+   "marble/city/tests/__pycache__/test_factory_upgrade.cpython-314.pyc"
+  ],
+  "units": []
+ }
+}

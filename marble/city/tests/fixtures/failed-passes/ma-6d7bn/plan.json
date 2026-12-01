@@ -1,0 +1,27 @@
+{
+ "changes": [
+  {
+   "pass": "ma-6d7bn",
+   "change_id": "c1",
+   "class": "log-noise",
+   "title": "Set the nogon log level to warning to drop per-request INFO lines",
+   "plan": "Add Environment=NOGON__APP__LOG_LEVEL=warning to the nogon container in openclaw.quadlets, next to Environment=NOGON_DATA_DIR=/nogon/data. Nogon writes one INFO WEB line for every HTTP request, including each health probe. The survey found 25311 INFO lines in the nogon log, and issue 565 tracks them. The warning level keeps warnings and errors and drops the INFO lines. Add a short note to the Nogon section of AGENTS.md. The note says that the quadlet sets NOGON__APP__LOG_LEVEL=warning. Nogon then keeps warnings and errors but not the per-request INFO lines.",
+   "files": "openclaw.quadlets,AGENTS.md",
+   "units": "nogon.service",
+   "check": "for i in $(seq 1 45); do podman healthcheck run nogon </dev/null >/dev/null 2>&1 && break; sleep 2; done; podman healthcheck run nogon </dev/null >/dev/null 2>&1 || exit 1; ep=$(podman inspect -f '{{.State.StartedAt.Unix}}' nogon </dev/null); test -n \"$ep\" || exit 1; test \"$(podman logs --since \"$ep\" nogon </dev/null 2>&1 | grep -c 'WEB LoadTimeMS')\" -eq 0",
+   "issue": "565"
+  },
+  {
+   "pass": "ma-6d7bn",
+   "change_id": "c2",
+   "class": "docs",
+   "title": "Fix three stale image tags in the AGENTS.md container table",
+   "plan": "The container table in AGENTS.md lists three image tags that do not match openclaw.quadlets. Change the tracearr-db row from timescale/timescaledb-ha:pg18.7-ts2.32.1 to timescale/timescaledb-ha:pg18. Change the tracearr-redis row from redis:8-alpine to redis:latest. Change the radicale row from ghcr.io/kozea/radicale:latest to ghcr.io/kozea/radicale:3.9.2. The quadlet is the source of truth for each tag, so the manual must match it.",
+   "files": "AGENTS.md",
+   "units": "",
+   "check": "grep -Fq 'tracearr-db | timescale/timescaledb-ha:pg18 |' /var/home/worldofgeese/openclaw-config/AGENTS.md && grep -Fq 'tracearr-redis | redis:latest |' /var/home/worldofgeese/openclaw-config/AGENTS.md && grep -Fq 'radicale | ghcr.io/kozea/radicale:3.9.2 |' /var/home/worldofgeese/openclaw-config/AGENTS.md",
+   "issue": ""
+  }
+ ],
+ "dropped": []
+}

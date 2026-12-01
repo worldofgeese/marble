@@ -1,0 +1,13 @@
+{
+  "changes": [
+    {
+      "class": "log-noise",
+      "title": "Suppress ENOENT log patterns for blot",
+      "plan": "Suppress 'ENOENT' log pattern noise from blot.service in blot/supervisor.sh to improve log readability.",
+      "files": ["blot/supervisor.sh"],
+      "units": ["blot.service"],
+      "check": "grep -q 'ENOENT' /var/log/blot.log || exit 0",
+      "issue": 161
+    }
+  ]
+}

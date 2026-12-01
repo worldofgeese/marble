@@ -1038,5 +1038,93 @@ class TestRankingInReport(unittest.TestCase):
         self.assertIn("Latest model ranking (2026-12-01): Ranked 18", body)
 
 
+FAILED_PASSES = Path(__file__).resolve().parent / "fixtures" / "failed-passes"
+
+
+class TestRecordedPasses(unittest.TestCase):
+    """Recorded passes from loving-kypris (bead store dumps of the root and its
+    steps, beside plan/context/classify/request from the pass dir), run through
+    main() as the report step found them."""
+
+    def run_recorded(self, pass_id):
+        """(the mailed Report body or "", the root metadata the step recorded)."""
+        src = FAILED_PASSES / pass_id
+        root = json.loads((src / "root.json").read_text())
+        steps = json.loads((src / "steps.json").read_text())
+        with patch.object(report, "bd_json", side_effect=[[root], steps]), \
+             patch.object(report, "self_filed_line", return_value=None), \
+             patch.object(report, "previous_verdict", return_value=(False, None)), \
+             patch.object(report, "answer_request", return_value=None), \
+             patch.object(report, "mail") as mail, \
+             patch.object(report, "done") as done, \
+             patch.object(report, "ranking_line", lambda *a, **k: None), \
+             patch.object(report, "limits_lines", return_value=["Limits widened: none."]), \
+             patch.object(report, "PASS", pass_id), \
+             patch.object(report, "PASS_DIR", src):
+            report.main()
+        bodies = [c[0][1] for c in mail.call_args_list if c[0][0].startswith("Report for")]
+        return (bodies[0] if bodies else ""), done.call_args[0][3]
+
+    def test_every_failed_root_carries_a_failure_reason(self):
+        # home-manager-832c.11.20: these roots carried only marble.failing=yes.
+        for pass_id in ("ma-e5fhd", "ma-6d7bn", "ma-c3510", "ma-kgrh"):
+            with self.subTest(pass_id=pass_id):
+                _, meta = self.run_recorded(pass_id)
+                self.assertEqual(meta["marble.failing"], "yes")
+                self.assertTrue(meta.get("marble.failure_reason"), meta)
+
+    def test_the_reason_is_the_first_failed_step(self):
+        # ma-e5fhd: prepare failed at 06:13; deploy, settle, undo and the
+        # factory upgrade failed after it.
+        _, meta = self.run_recorded("ma-e5fhd")
+        self.assertTrue(meta["marble.failure_reason"].startswith(
+            "prepare (ma-z776w): Cannot prepare an isolated worktree"), meta["marble.failure_reason"])
+        _, meta = self.run_recorded("ma-c3510")
+        self.assertEqual(meta["marble.failure_reason"], "survey (ma-pdpni): Step survey timed out after 270s.")
+
+    def test_a_clean_pass_records_no_reason(self):
+        _, meta = self.run_recorded("ma-73d6k")
+        self.assertEqual(meta["marble.failing"], "no")
+        self.assertNotIn("marble.failure_reason", meta)
+
+    def test_a_skipped_step_never_prints_none(self):
+        # home-manager-832c.12.19: ma-73d6k's Report said '- Not deployed: None'
+        # for the factory-upgrade retry control bead beside its attempt.
+        body, _ = self.run_recorded("ma-73d6k")
+        self.assertNotIn("None", body)
+        skipped = [l for l in body.splitlines() if l.startswith("- Not deployed:")]
+        self.assertEqual(skipped, ["- Not deployed: No new factory image to rehearse (factory-build built none)."])
+
+
+class TestFailureReason(unittest.TestCase):
+    """failure_reason() for passes the recorded ones do not cover."""
+
+    def test_a_quiet_model_failure_names_itself_and_the_pick(self):
+        steps = [{"id": "ma-p", "metadata": {"marble.step": "pick-model", "gc.outcome": "fail"},
+                  "close_reason": "Every candidate failed."}]
+        self.assertEqual(report.failure_reason({"marble.failure": "model-temporary"}, steps, []),
+                         "model-temporary: Every candidate failed.")
+
+    def test_no_request_is_not_a_failure(self):
+        steps = [{"id": "ma-r", "metadata": {"marble.step": "request", "gc.outcome": "skipped"}}]
+        self.assertIsNone(report.failure_reason({"marble.failure": "no-request"}, steps, []))
+
+    def test_an_unanswered_request_is_the_reason(self):
+        self.assertEqual(report.failure_reason({}, [], [], "cannot answer request: the model wrote no answer"),
+                         "report: cannot answer request: the model wrote no answer")
+        self.assertIsNone(report.failure_reason({}, [], [], "the model stopped", stalled="plan"))
+
+    def test_a_failure_without_a_failed_step_uses_the_failing_line(self):
+        self.assertEqual(report.failure_reason({}, [], ["freshness: 2 lookup failures; results are incomplete"]),
+                         "freshness: 2 lookup failures; results are incomplete")
+
+    def test_a_step_with_only_gc_failure_reason(self):
+        steps = [{"id": "ma-u", "closed_at": "2026-12-01T06:00:00Z",
+                  "metadata": {"marble.step": "factory-upgrade", "gc.outcome": "fail",
+                               "gc.failure_reason": "volume_copy_failed"}}]
+        self.assertEqual(report.failure_reason({}, steps, ["factory-upgrade"]),
+                         "factory-upgrade (ma-u): volume_copy_failed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

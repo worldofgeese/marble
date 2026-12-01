@@ -1,0 +1,31 @@
+{
+ "id": "ma-c3510",
+ "title": "pre-update-pass",
+ "closed_at": "2026-11-30T22:47:12Z",
+ "metadata": {
+  "gc.completion_facts_converged": "2026-11-30T22:47:51Z",
+  "gc.formula_contract": "graph.v2",
+  "gc.formula_name": "pre-update-pass",
+  "gc.formula_source": "/srv/marble/city/formulas/pre-update-pass.toml",
+  "gc.graphv2_vars.v1": "{\"focus\":\"\",\"gone\":\"\",\"kind\":\"pre-update\"}",
+  "gc.kind": "workflow",
+  "gc.native_step_dependencies.v1": "[\"pre-update-pass.workflow-finalize\"]",
+  "gc.outcome": "pass",
+  "gc.root_store_ref": "city:marble",
+  "gc.routed_to": "",
+  "gc.scope_kind": "city",
+  "gc.scope_ref": "marble",
+  "gc.session_name": "runner-ma-wisp-f6jzg0",
+  "gc.step_id": "pre-update-pass",
+  "gc.var.kind": "pre-update",
+  "gc.workflow_expanded": "true",
+  "marble.model": "omniroute/marble-free",
+  "marble.model_quota": "{\"opencode/deepseek-v4.1-flash-free\":{\"error_class\":\"QuotaRetry\",\"error_text\":\"\\u25a0\\u25a0\\u25a0\\u25a0\\u25a0\\u2b1d\\u2b1d\\u2b1d Free usage exceeded, subscribe to Go [retrying in 2h 28m attempt #1]\",\"pass\":\"manual\",\"source_session\":\"ma-wisp-ifpzos\",\"until\":\"2026-12-01T22:23:45Z\"}}",
+  "marble.model_recovery": "{\"at\":\"2026-11-30T22:23:41+00:00\",\"line\":\"\\u25a0\\u25a0\\u25a0\\u25a0\\u25a0\\u2b1d\\u2b1d\\u2b1d Free usage exceeded, subscribe to Go [retrying in 2h 28m attempt #1]\",\"model\":\"opencode/deepseek-v4.1-flash-free\",\"replacement\":\"omniroute/marble-free\",\"session\":\"ma-wisp-ifpzos\",\"step\":\"ma-qlza2\",\"tried\":[\"opencode/deepseek-v4.1-flash-free: treated as gone\"],\"until\":\"2026-12-01T22:23:45Z\"}",
+  "marble.model_requests": 183,
+  "marble.model_requests_peak_minute": 21,
+  "marble.model_requests_today": 309,
+  "marble.quota_recovered_at": "2026-11-30T22:23:41+00:00"
+ },
+ "notes": "22:23 UTC: classify was stuck on a long quota retry (\u25a0\u25a0\u25a0\u25a0\u25a0\u2b1d\u2b1d\u2b1d Free usage exceeded, subscribe to Go [retrying in 2h 28m attempt #1]). opencode/deepseek-v4.1-flash-free is blocked until 2026-12-01T22:23:45Z. Passes moved to omniroute/marble-free and the stuck session was closed, so a new session starts on it. What the recovery skipped: opencode/deepseek-v4.1-flash-free: treated as gone"
+}

@@ -1,0 +1,16 @@
+{
+ "changes": [
+  {
+   "pass": "ma-kgrh",
+   "change_id": "c1",
+   "class": "config",
+   "title": "Move calendar sync containers to local build",
+   "plan": "Add a build unit for calendar-ballet-sync in openclaw.quadlets that builds from calendar/Containerfile with Pull=newer and ImageTag=localhost/calendar-ballet-sync:latest. Change the three sync containers (ballet-sync, ballet-sync-level-2, core-elegance-sync) to use Image=calendar-ballet-sync.build instead of the hand-built image. Update the calendar section of AGENTS.md to show the new rebuild recipe using the weekly rebuild and point to the local build.",
+   "files": "openclaw.quadlets,AGENTS.md",
+   "units": "calendar-ballet-sync-build.service,ballet-sync.service,ballet-sync-level-2.service,core-elegance-sync.service",
+   "check": "for i in $(seq 1 15); do ok=1; test \"$(systemctl --user show -P Result calendar-ballet-sync-build.service)\" = success || ok=0; for c in ballet-sync:status.json ballet-sync-level-2:status-ballet-level-2.json core-elegance-sync:status-core-elegance.json; do cn=$(echo $c | cut -d: -f1); sf=$(echo $c | cut -d: -f2); test \"$(systemctl --user is-active $cn.service)\" = active || ok=0; test -n \"$(podman exec $cn cat /feeds/$sf 2>/dev/null | grep -o '\"last_success\":\"[^\"]*\"' | head -1 | cut -d\\\" -f4)\" || ok=0; done; test $ok -eq 1 && exit 0; sleep 7; done; exit 1",
+   "issue": ""
+  }
+ ],
+ "dropped": []
+}

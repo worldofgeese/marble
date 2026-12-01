@@ -1,0 +1,6 @@
+{
+ "number": 664,
+ "url": "https://paphos.hound-celsius.ts.net/kypris/openclaw-config/issues/664",
+ "title": "Read-only check: show mother's survey in this pass's Report (no change needed)",
+ "body": "Filed by the fleet worker for bead home-manager-832c.12.3 (owner asleep; autonomous run).\n\nThis request asks for **no change**. The survey step now reads mother (the Synology NAS) read-only through marble-host-shell.sh (ADR-0005) and the Report has a mother section. Run the pass as usual, plan no change for this request, and answer it so the Report is sent. Do not plan any change to mother: it is read-only for Marble."
+}

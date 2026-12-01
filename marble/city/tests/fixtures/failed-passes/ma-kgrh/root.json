@@ -1,0 +1,28 @@
+{
+ "id": "ma-kgrh",
+ "title": "marble-request",
+ "closed_at": "2026-11-13T10:27:56Z",
+ "metadata": {
+  "gc.completion_facts_converged": "2026-11-13T10:28:08Z",
+  "gc.formula_contract": "graph.v2",
+  "gc.formula_name": "marble-request",
+  "gc.formula_source": "/srv/marble/city/formulas/marble-request.toml",
+  "gc.graphv2_vars.v1": "{\"focus\":\"\",\"gone\":\"\",\"kind\":\"request\"}",
+  "gc.kind": "workflow",
+  "gc.native_step_dependencies.v1": "[\"marble-request.workflow-finalize\"]",
+  "gc.outcome": "fail",
+  "gc.root_store_ref": "city:marble",
+  "gc.routed_to": "",
+  "gc.scope_kind": "city",
+  "gc.scope_ref": "marble",
+  "gc.session_name": "runner-ma-wisp-uqmrod",
+  "gc.step_id": "marble-request",
+  "gc.var.kind": "request",
+  "gc.workflow_expanded": "true",
+  "marble.model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  "marble.model_requests": 50,
+  "marble.model_requests_peak_minute": 7,
+  "marble.model_requests_today": 554,
+  "marble.request": 231
+ }
+}

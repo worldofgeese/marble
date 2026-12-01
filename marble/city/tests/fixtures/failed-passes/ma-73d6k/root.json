@@ -1,0 +1,30 @@
+{
+ "id": "ma-73d6k",
+ "title": "marble-request",
+ "closed_at": "2026-12-01T07:23:16Z",
+ "metadata": {
+  "gc.completion_facts_converged": "2026-12-01T07:23:51Z",
+  "gc.formula_contract": "graph.v2",
+  "gc.formula_name": "marble-request",
+  "gc.formula_source": "/srv/marble/city/formulas/marble-request.toml",
+  "gc.graphv2_vars.v1": "{\"focus\":\"\",\"gone\":\"\",\"kind\":\"request\"}",
+  "gc.kind": "workflow",
+  "gc.native_step_dependencies.v1": "[\"marble-request.workflow-finalize\"]",
+  "gc.outcome": "pass",
+  "gc.root_store_ref": "city:marble",
+  "gc.routed_to": "",
+  "gc.scope_kind": "city",
+  "gc.scope_ref": "marble",
+  "gc.session_name": "maintainer-ma-wisp-q1pve",
+  "gc.step_id": "marble-request",
+  "gc.var.kind": "request",
+  "gc.workflow_expanded": "true",
+  "marble.model": "omniroute/marble-free",
+  "marble.model.served": "minimaxai/minimax-m3.1-flash",
+  "marble.model_quota": "{\"opencode/deepseek-v4.1-flash-free\":{\"error_class\":\"QuotaRetry\",\"error_text\":\"\\u25a0\\u25a0\\u25a0\\u25a0\\u25a0\\u2b1d\\u2b1d\\u2b1d Free usage exceeded, subscribe to Go [retrying in 2h 28m attempt #1]\",\"pass\":\"manual\",\"source_session\":\"ma-wisp-ifpzos\",\"until\":\"2026-12-01T22:23:45Z\"}}",
+  "marble.model_requests": 12,
+  "marble.model_requests_peak_minute": 4,
+  "marble.model_requests_today": 166,
+  "marble.request": 664
+ }
+}
