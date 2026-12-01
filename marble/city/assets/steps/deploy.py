@@ -13,7 +13,9 @@ the change is the clone's commits that origin/main lacks. This step:
    this pass and change, so a model session that outlived its pass can't
    slip a commit in);
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
-   ~/openclaw-config, runs the drift check, installs the bundle, removes the
+   ~/openclaw-config, pins the commit the host units run (marble/host-pin.sh,
+   read from the commit, writes ~/.local/share/openclaw-host/current), runs the
+   drift check, installs the bundle, removes the
    installed units that the bundle no longer holds (`quadlet-drift.py --prune`),
    copies host units when systemd/user changed, restarts every unit that reads
    a changed file and, when openclaw.quadlets or systemd/user changed, the
@@ -62,6 +64,13 @@ CLONE = "/srv/marble/openclaw-config"
 # (<worktrees>/<bead>), and a test copy may be named anything (ticket
 # home-manager-832c.11.14).
 STACK_NAME = "openclaw-config"
+# Host units run a pinned copy of one commit, ~/.local/share/openclaw-host/
+# current/ (a symlink to <sha>/), written by marble/host-pin.sh on every deploy
+# (bead home-manager-832c.11.18). A path under it is still a stack path.
+PIN_NAME = "openclaw-host"
+# The pin step of the host script. It reads the script from the commit, not
+# from the working tree; an undo to a commit without it pins nothing.
+PIN_STEP = "git show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 
@@ -297,7 +306,8 @@ def _in_stack(value):
     is the changed path, so calendar/radicale-config maps to the unit whose
     Volume= names ~/openclaw-config/calendar/radicale-config. The name of the
     copy being read does not count: a pass worktree is named after
-    its bead.
+    its bead. A pinned path, ~/.local/share/openclaw-host/<current or sha>/x,
+    is the stack path x.
     """
     value = value.strip().strip("\"'")
     value = value.replace("%h", "~").replace("${HOME}", "~")
@@ -307,6 +317,8 @@ def _in_stack(value):
     for i, part in enumerate(parts):
         if part == STACK_NAME:
             return "/".join(parts[i + 1:]) or None
+        if part == PIN_NAME:
+            return "/".join(parts[i + 2:]) or None
     return None
 
 
@@ -485,7 +497,8 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
                 restart=None, kinds=None):
     """The bash script that fast-forwards the live checkout and installs what
     the commits touched. Exit codes: 10 fast-forward, 11 drift, 12 install,
-    13 restart or start.
+    13 restart or start, 14 pin. Every deploy pins the commit it pulled
+    (PIN_STEP), before any unit is copied or acted on.
 
     restart and kinds are the deploy's own record of what it restarted and how
     each unit may be acted on. The undo step hands them back, so putting the old
@@ -507,7 +520,7 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
     script = ["set -u", "cd ~/openclaw-config",
               "drift=$(./quadlet-drift.py </dev/null 2>&1); d=$?",
-              "git pull -q --ff-only || exit 10"]
+              "git pull -q --ff-only || exit 10", PIN_STEP]
     if quadlets:
         script += ["[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }",
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
@@ -598,6 +611,8 @@ def deploy(paths, units, sha=None):
         return "the fast-forward of the live checkout failed"
     if proc.returncode == 11:
         return f"the drift check shows units another agent changed: {clip(err, 200, tail=True)}"
+    if proc.returncode == 14:
+        return f"pinning the pulled commit for the host units (marble/host-pin.sh) failed: {err}"
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):
