@@ -56,5 +56,31 @@ class DispatchBudget(unittest.TestCase):
         self.assertIn("home-manager-yepc", comment)
 
 
+    def test_the_budget_fits_the_ring_in_two_patrol_passes(self):
+        # 27 clock-driven orders, 30 s patrol, tightest interval 1 m: two
+        # passes need ceil(27 / 2) = 14 slots (bead home-manager-832c.11.9).
+        self.assertGreaterEqual(city()["orders"]["max_dispatches_per_tick"], 14)
+
+
+class HealthOrderCadence(unittest.TestCase):
+    """The 30 s pack health orders state the 1 m cadence a 30 s patrol gives."""
+
+    NAMES = {"dolt-health", "beads-health", "gate-sweep"}
+
+    def test_the_30s_pack_orders_are_overridden_to_1m(self):
+        overrides = {
+            o["name"]: o for o in city()["orders"].get("overrides", [])
+        }
+        self.assertLessEqual(self.NAMES, set(overrides))
+        for name in self.NAMES:
+            self.assertEqual(overrides[name].get("interval"), "1m", name)
+            self.assertNotIn("rig", overrides[name], name)
+
+    def test_the_comment_records_why_and_when_to_lift_it(self):
+        text = CITY.read_text()
+        self.assertIn("order-firing-current called them overdue", text)
+        self.assertIn("home-manager-00vs", text)
+
+
 if __name__ == "__main__":
     unittest.main()
