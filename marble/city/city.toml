@@ -16,6 +16,16 @@ supports_acp = false
 # /srv/marble/model. Each pass picks its free model there
 # (assets/steps/pick-model.py) and records it on its root bead as marble.model.
 
+[session]
+# Each live session's `gc nudge poll` sidecar re-reads the bead store on every
+# cycle while its queue holds a due nudge. nudge-on-route queues "check for
+# assigned work" for the runner script agent, which never confirms one, so
+# about 30 stay pending for their 24 h expiry and the runner and
+# control-dispatcher pollers ran ~2.6 bd processes a second at the 2 s default
+# (bead home-manager-832c.11.28.1). 10 s cuts that fivefold; a nudge now waits
+# at most 10 s for delivery, against passes measured in minutes. Pollers read
+# this when they start, so running ones keep 2 s until their session cycles.
+nudge_poll_interval = "10s"
 [orders]
 # mol-dog-stale-db (bd pack) is a formula order that wakes a model session every
 # 4 hours. Models run only in maintenance passes and requests.
@@ -25,7 +35,14 @@ supports_acp = false
 # The city has no storage binding, so it would be inert anyway. Lift this skip
 # when the factory runs the newest Gas City with the packs at the same commit
 # (bead home-manager-832c.9.1).
-skip = ["mol-dog-stale-db", "binding-snapshot"]
+# cross-rig-deps (core pack, 5 m) converts satisfied `external:` blocks deps to
+# related. Marble has never had one: 0 rows with depends_on_external in the city
+# and rig stores on 2026-12-01. But each run walks every bead closed in the
+# last 15 m (mostly order-tracking wisps) with one `gc bd dep list` apiece, so
+# it cost 0.25 cores plus ~8% of dolt's connections for nothing (bead
+# home-manager-832c.11.28.1). Lift this skip if Marble ever links beads across
+# the city and the rig with `blocks` deps.
+skip = ["mol-dog-stale-db", "binding-snapshot", "cross-rig-deps"]
 
 # Interim mitigation (bead home-manager-potl). The 30 m order-tracking retention
 # sweep is throughput-bound by gc 1.5.1's per-bead `bd delete` (~2.7 s a bead,
