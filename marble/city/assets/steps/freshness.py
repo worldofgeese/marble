@@ -639,6 +639,16 @@ def codeberg_releases(repo, current, latest=None):
     return out
 
 
+def render_release_notes(releases):
+    """release-notes.md for classify. Our heading and URL stay outside; each release's
+    notes, written by whoever controls that upstream repo, sit in an untrusted block."""
+    notes = [f"## {r['repo']} {r['tag']} ({(r['published'] or '')[:10]})\n\n{r['url']}\n\n"
+             + _common.untrusted_block(f"the {r['repo']} {r['tag']} release notes",
+                                       r["notes"].strip())
+             for r in releases]
+    return "\n".join(notes) or "No skipped releases.\n"
+
+
 def main():
     proc = host(GATHER, timeout=200)
     if proc.returncode != 0:
@@ -761,9 +771,7 @@ def main():
     out = PASS_DIR / "freshness"
     out.mkdir(parents=True, exist_ok=True)
     (out / "freshness.json").write_text(json.dumps(report, indent=1) + "\n")
-    notes = [f"## {r['repo']} {r['tag']} ({(r['published'] or '')[:10]})\n\n{r['url']}\n\n{r['notes'].strip()}\n"
-             for r in releases]
-    (out / "release-notes.md").write_text("\n".join(notes) or "No skipped releases.\n")
+    (out / "release-notes.md").write_text(render_release_notes(releases))
 
     lines = [(f"Registry images: {len(pending)} of {len(autoupdate)} have a newer digest"
               + (": " + ", ".join(u.get("ContainerName") or u["Unit"] for u in pending) if pending else "")
