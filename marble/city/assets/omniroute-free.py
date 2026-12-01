@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The marble-free OmniRoute combo, derived from the marble model allowlist.
 
-`PROVIDERS` in `steps/pick-model.py` is the only model allowlist in this tree
+`PROVIDERS` in `providers.json` is the only model allowlist in this tree
 (ADR-0003: only models whose provider catalog reports no non-zero input/output
 cost, no payment method, no sign-up).  This helper derives the gateway's
 `marble-free` routing combo from that allowlist at run time, so the combo
@@ -101,7 +101,6 @@ Exit codes (assets/exitcodes.py): 0 planned/applied/verified/clean, 1 rejected
 unreadable catalog, 75 no credential or gateway unreachable (a retry can work;
 it was 3 before bead home-manager-832c.11.16, usage 2).
 """
-import ast
 import json
 import os
 import sys
@@ -116,8 +115,11 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parent
+sys.path.insert(0, str(ASSETS))
+import model_providers  # noqa: E402
+
 DEFS_FILE = ASSETS / "omniroute-free.json"
-PICK_MODEL = ASSETS / "steps" / "pick-model.py"
+PROVIDERS_FILE = model_providers.FILE  # the allowlist (bead home-manager-832c.10.16)
 OPENCODE_CONFIG = ASSETS.parent / "opencode.json"
 SECRETS = Path("/run/secrets")
 PASSWORD_SECRET = "omniroute_initial_password"
@@ -160,38 +162,17 @@ class Rejected(Exception):
     """The gateway answered with an error status."""
 
 
-def read_providers(path=PICK_MODEL):
-    """Return the PROVIDERS entries as (id, models or None) tuples."""
+def read_providers(path=None):
+    """Return the allowlist rows as (id, models or None) tuples.
+
+    The rows are data, assets/providers.json, read by model_providers.py (bead
+    home-manager-832c.10.16); a missing or malformed table is Drift.
+    """
     try:
-        tree = ast.parse(Path(path).read_text())
-    except SyntaxError as e:
-        raise Drift(f"{path} does not parse: {e}") from e
-    node = None
-    for item in tree.body:
-        if isinstance(item, ast.Assign) and any(
-                getattr(target, "id", None) == "PROVIDERS" for target in item.targets):
-            node = item
-            break
-    if node is None:
-        raise Drift(f"{path} has no PROVIDERS assignment")
-    try:
-        raw = ast.literal_eval(node.value)
-    except ValueError as e:
-        raise Drift(f"PROVIDERS is not a literal: {e}") from e
-    if not isinstance(raw, list) or not raw:
-        raise Drift("PROVIDERS is not a non-empty list")
-    entries = []
-    for row in raw:
-        if not isinstance(row, tuple) or len(row) != 4:
-            raise Drift(f"PROVIDERS row is not a 4-tuple: {row!r}")
-        provider, _label, _keyless, models = row
-        if not isinstance(provider, str) or not provider:
-            raise Drift(f"PROVIDERS row has no provider id: {row!r}")
-        if models is not None and not (isinstance(models, list) and
-                                       all(isinstance(m, str) and m for m in models)):
-            raise Drift(f"PROVIDERS row for {provider} has no model list")
-        entries.append((provider, models))
-    return entries
+        rows = model_providers.rows(path or PROVIDERS_FILE)
+    except model_providers.Bad as e:
+        raise Drift(str(e)) from e
+    return [(provider, models) for provider, _label, _shared, models in rows]
 
 
 def read_defs(path=DEFS_FILE):
@@ -901,7 +882,7 @@ def main():
     if check_config:
         try:
             config = json.loads(OPENCODE_CONFIG.read_text())
-            violations = check_opencode(read_providers(PICK_MODEL), config,
+            violations = check_opencode(read_providers(PROVIDERS_FILE), config,
                                         read_defs(defs_path))
         except (Drift, OSError, ValueError) as e:
             print(f"omniroute-free: {e}", file=sys.stderr)
@@ -911,7 +892,7 @@ def main():
         return EX_OK if not violations else EX_REFUSED
     try:
         defs = read_defs(defs_path)
-        entries = read_providers(PICK_MODEL)
+        entries = read_providers(PROVIDERS_FILE)
         allowlist = combo_models(entries, defs)
         models, order = combo_order(allowlist, ranking_path, default_ranking)
         allowed = key_models(allowlist, defs)

@@ -1,0 +1,82 @@
+{
+  "note": "The marble model allowlist (ADR-0003): the one table of the providers and models a pass may run on, in the order pick-model.py tries them. It is data, read by assets/model_providers.py, so pick-model.py, stall-watch.py (through pick-model), omniroute-free.py (the marble-free combo, the restricted key, the opencode.json lint), model_catalog.py and model_rank.py all read the same rows and none parses Python source (bead home-manager-832c.10.16). PROVIDERS decides MEMBERSHIP: the model ranking orders these models and reports the ones it ranks but this table does not admit, it never adds one (bead home-manager-832c.10.18). Each row: id (the OpenCode provider id), label (its name for Tao), shared (one limit covers all its models, so a quota block on one blocks the rest), models (the allowed refs, or null: every free model the provider lists), why. A provider that can send a bill never goes here (issue #211).",
+  "preferred": "opencode/deepseek-v4.1-flash-free",
+  "providers": [
+    {
+      "id": "opencode",
+      "label": "OpenCode Zen",
+      "shared": true,
+      "models": null,
+      "why": "OpenCode's own provider, reached with no key. Without a key OpenCode lists only free Zen models, so every model it lists may be used (models null). One free limit covers all of them: shared."
+    },
+    {
+      "id": "omniroute",
+      "label": "the OmniRoute gateway",
+      "shared": false,
+      "models": [
+        "omniroute/marble-free"
+      ],
+      "why": "The gateway's own model list is the combo name, not an upstream id, so omniroute-free.json names this provider under gateway_provider and its combo derivation skips it: the gateway cannot be a connection to itself."
+    },
+    {
+      "id": "nvidia",
+      "label": "the NVIDIA API catalog",
+      "shared": false,
+      "models": [
+        "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia/minimaxai/minimax-m3.1-flash"
+      ],
+      "why": "The NVIDIA API catalog's trial endpoints have rate limits and send no bill. Each model did a whole classify in a probe before it went on the list; each has its own limit."
+    },
+    {
+      "id": "groq",
+      "label": "the Groq free tier",
+      "shared": false,
+      "models": [
+        "groq/openai/gpt-oss-120b",
+        "groq/qwen/qwen3.8-27b"
+      ],
+      "why": "Groq's free tier caps each model per day, and each of those models per minute, so one block never covers the other id: shared is false. The 120B model is the strongest tool caller the tier offers; the 27B Qwen is the long-context writer that answers from the same account and its own daily bucket."
+    },
+    {
+      "id": "gemini",
+      "label": "Google AI Studio",
+      "shared": false,
+      "models": [
+        "gemini/gemini-3-flash-preview",
+        "gemini/gemini-3.1-flash-lite"
+      ],
+      "why": "Google AI Studio's free tier caps each model per minute and per day on its own counters, so a daily block on Flash never covers Flash Lite: shared is false. Flash 3 Preview is the strongest free chat model the catalog lists (3.8 Flash is served but not on the free list, so it is not here); Flash Lite 3.1 is the cheap long-context fallback. Google may use free-tier prompts to improve its products; the gateway's catalog carries the same tos: caution note as NVIDIA and Groq."
+    },
+    {
+      "id": "cohere",
+      "label": "the Cohere trial tier",
+      "shared": true,
+      "models": [
+        "cohere/command-a-03-2025",
+        "cohere/command-r-plus-08-2024"
+      ],
+      "why": "The trial key's monthly token pool is one account-wide bucket (poolKey cohere, 800000 tokens a month), so a block on Command A covers Command R Plus too: shared is true. Command A is the newest trial chat model; Command R Plus is the older, cheaper fallback in the same bucket."
+    },
+    {
+      "id": "kilo-gateway",
+      "label": "the Kilo Gateway free tier",
+      "shared": false,
+      "models": [
+        "kilo-gateway/kilo-auto/free",
+        "kilo-gateway/nvidia/nemotron-3.5-lightning:free"
+      ],
+      "why": "Kilo's free pool is uncapped but each upstream id keeps its own limits, and the gateway's own free list advertises ids (tencent/hy3:free) the gateway's /models route does not serve, so only ids that answered a probe are listed. kilo-auto/free is Kilo's free router; Nemotron 3.5 Lightning is the fast reasoning model on the same free pool with its own bucket."
+    },
+    {
+      "id": "cloudflare-ai",
+      "label": "Cloudflare Workers AI",
+      "shared": true,
+      "models": [
+        "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"
+      ],
+      "why": "Workers AI's free allowance is 10,000 neurons a day for the whole account, and every @cf model draws on that one pool, so a block on one id covers the rest: shared is true. The ids are the two the gateway's own cloudflare-ai catalog lists as free chat models that answered a probe: the 70B Llama is the strongest chat model there and Qwen 2.5 Coder is the coding model that returns tool_calls. The pick reaches it through the gateway (omniroute/cloudflare-ai/@cf/...), whose executor holds the account id and token."
+    }
+  ]
+}

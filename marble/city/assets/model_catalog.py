@@ -50,7 +50,6 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 
 ASSETS = Path(__file__).resolve().parent
 DEFS_FILE = ASSETS / "omniroute-free.json"
-PICK_MODEL = ASSETS / "steps" / "pick-model.py"
 STATE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models")
 CATALOG_FILE = STATE / "catalog.json"
 SECRETS = Path("/run/secrets")
@@ -282,7 +281,7 @@ def refresh(state=STATE, gateway=None, secrets=SECRETS, moment=None):
     moment = moment or now_utc()
     try:
         defs = of.read_defs(DEFS_FILE)
-        entries = of.read_providers(PICK_MODEL)
+        entries = of.read_providers()
     except (of.Drift, OSError, ValueError) as e:
         raise Unusable(str(e)) from e
     stored = read_optional(Path(state) / "catalog.json", "catalog")

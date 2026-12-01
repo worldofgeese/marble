@@ -2,7 +2,7 @@
 #
 # The city's own model ranking: the combo's ORDER comes from measured strength
 # and its MEMBERSHIP still comes from the PROVIDERS allowlist in
-# assets/steps/pick-model.py. The evidence is a checked-in table
+# assets/providers.json. The evidence is a checked-in table
 # (assets/model-rank.json) so a ranking is reproducible, the catalog is
 # discovered from the gateway and cached with a TTL, and exactly one model call
 # classifies the ids nothing else vouches for. The one condition order

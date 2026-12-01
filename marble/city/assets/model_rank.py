@@ -36,7 +36,6 @@ Exit codes, shared with the condition order and the pass steps:
 The renderer reads no credential and writes none: every file it touches holds
 model ids, dates and numbers (docs/adr/0003).
 """
-import ast
 import json
 import os
 import sys
@@ -52,8 +51,10 @@ from exitcodes import EX_CONFIG, EX_TEMPFAIL, enable_events, report_broken  # no
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
 ASSETS = Path(__file__).resolve().parent
+sys.path.insert(0, str(ASSETS))
+import model_providers  # noqa: E402
+
 EVIDENCE_FILE = ASSETS / "model-rank.json"
-PICK_MODEL = ASSETS / "steps" / "pick-model.py"
 STATE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models")
 RANKING_FILE = STATE / "model-ranking.json"
 PREV_FILE = STATE / "ranking.prev.json"
@@ -260,8 +261,8 @@ def tier_rules(table, sources, today):
     return out
 
 
-def allowlist(path=PICK_MODEL, defs=ASSETS / "omniroute-free.json"):
-    """The model ids PROVIDERS allows, in its order — the combo's membership.
+def allowlist(path=None, defs=ASSETS / "omniroute-free.json"):
+    """The model ids providers.json allows, in its order — the combo's membership.
 
     Mirrors `combo_models` in assets/omniroute-free.py: the gateway's own combo
     entry is skipped, because a combo cannot hold itself.
@@ -271,18 +272,11 @@ def allowlist(path=PICK_MODEL, defs=ASSETS / "omniroute-free.json"):
     except (OSError, ValueError):
         gateway = "omniroute"
     try:
-        tree = ast.parse(Path(path).read_text())
-    except (OSError, SyntaxError) as e:
-        raise Bad(f"{path}: {e}") from e
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-                getattr(t, "id", None) == "PROVIDERS" for t in node.targets):
-            try:
-                rows = ast.literal_eval(node.value)
-            except (ValueError, SyntaxError) as e:
-                raise Bad(f"PROVIDERS in {path}: {e}") from e
-            return [ref for row in rows if row[0] != gateway for ref in (row[3] or [])]
-    raise Bad(f"{path}: no PROVIDERS")
+        rows = model_providers.rows(path or model_providers.FILE)
+    except model_providers.Bad as e:
+        raise Bad(str(e)) from e
+    return [ref for provider, _label, _shared, models in rows if provider != gateway
+            for ref in (models or [])]
 
 
 # --- the ranking ----------------------------------------------------------

@@ -2,7 +2,8 @@
 """Pick the pass's model (spec: Forgejo issue #27, "Models"; built in issues
 #31, #159 and #211).
 
-Passes run only on free models, through OpenCode. The candidates, in order:
+Passes run only on free models, through OpenCode. The candidates are the rows of
+assets/providers.json, in its order (each row says why it is there):
 
 1. OpenCode Zen with no key: DeepSeek V4.1 Flash Free, then the other free Zen
    models, newest first. Without a key, OpenCode lists only free Zen models.
@@ -62,7 +63,7 @@ it. The city sets no `option_defaults` model, so Gas City passes no --model.
 The pick closes the maintainer's open sessions first: a session started for
 an earlier pass keeps the model it started with. The stall order asks this
 module for `next_free_model()` when a running session is stuck on a long quota
-retry, so the order and the pick choose from the same PROVIDERS list and the
+retry, so the order and the pick choose from the same PROVIDERS rows and the
 same quota blocks (bead home-manager-832c.10.6). The pick also goes to the
 root bead as marble.model. When it differs from the previous pass's model,
 one silent Notice tells Tao the model and the provider. The formula var `gone`
@@ -85,62 +86,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, budget, clip, done, sentences  # noqa: E402
 
-PREFERRED = "opencode/deepseek-v4.1-flash-free"
-# Each provider: its OpenCode id, its name for Tao, whether one limit covers
-# all its free models, and the models it may use (None: every free model it
-# lists). A provider that can send a bill never goes here (issue #211).
-PROVIDERS = [
-    ("opencode", "OpenCode Zen", True, None),
-    # The gateway's own model list is the combo name, not an upstream id, so
-    # omniroute-free.json names this provider under `gateway` and its combo
-    # derivation skips it: the gateway cannot be a connection to itself.
-    ("omniroute", "the OmniRoute gateway", False, ["omniroute/marble-free"]),
-    ("nvidia", "the NVIDIA API catalog", False,
-     ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/minimaxai/minimax-m3.1-flash"]),
-    # Groq's free tier caps each model per day, and each of those models per
-    # minute, so one block never covers the other id: a shared limit is false.
-    # The 120B model is the strongest tool caller the tier offers; the 27B Qwen
-    # is the long-context writer that answers from the same account and its own
-    # daily bucket. Both also serve the gateway's marble-free combo through the
-    # groq connection in omniroute-free.json.
-    ("groq", "the Groq free tier", False,
-     ["groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"]),
-    # Google AI Studio's free tier caps each model per minute and per day on its
-    # own counters, so a daily block on Flash never covers Flash Lite: shared is
-    # false. Flash 3 Preview is the strongest free chat model the catalog lists
-    # (3.8 Flash is served but not on the free list, so it is not here); Flash
-    # Lite 3.1 is the cheap long-context fallback. Google may use free-tier
-    # prompts to improve its products; the gateway's catalog carries the same
-    # `tos: caution` note as NVIDIA and Groq.
-    ("gemini", "Google AI Studio", False,
-     ["gemini/gemini-3-flash-preview", "gemini/gemini-3.1-flash-lite"]),
-    # The trial key's monthly token pool is one account-wide bucket (`poolKey`
-    # "cohere", 800000 tokens a month), so a block on Command A covers Command R
-    # Plus too: shared is true. Command A is the newest trial chat model;
-    # Command R Plus is the older, cheaper fallback in the same bucket.
-    ("cohere", "the Cohere trial tier", True,
-     ["cohere/command-a-03-2025", "cohere/command-r-plus-08-2024"]),
-    # Kilo's free pool is uncapped but each upstream id keeps its own limits, and
-    # the gateway's own free list advertises ids (`tencent/hy3:free`) the
-    # gateway's `/models` route does not serve, so only ids that answered a probe
-    # are listed. `kilo-auto/free` is Kilo's free router; Nemotron 3.5 Lightning
-    # is the fast reasoning model on the same free pool with its own bucket.
-    ("kilo-gateway", "the Kilo Gateway free tier", False,
-     ["kilo-gateway/kilo-auto/free",
-      "kilo-gateway/nvidia/nemotron-3.5-lightning:free"]),
-    # Workers AI's free allowance is 10,000 neurons a day for the whole account,
-    # and every @cf model draws on that one pool, so a block on one id covers the
-    # rest: shared is true. The ids are the two the gateway's own cloudflare-ai
-    # catalog lists as free chat models that answered a probe: the 70B Llama is
-    # the strongest chat model there (the catalog puts it at roughly 150
-    # responses a day) and Qwen 2.5 Coder is the coding model that returns
-    # `tool_calls`. Like every provider after the gateway's combo, the pick
-    # reaches it through the gateway (omniroute/cloudflare-ai/@cf/...), whose
-    # executor holds the account id and token.
-    ("cloudflare-ai", "Cloudflare Workers AI", True,
-     ["cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"]),
-]
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+import model_providers  # noqa: E402
+
+# The allowlist is data, assets/providers.json (bead home-manager-832c.10.16):
+# each provider's OpenCode id, its name for Tao, whether one limit covers all
+# its free models, and the models it may use (None: every free model it lists),
+# in the order the pick tries them. A provider that can send a bill never goes
+# there (issue #211); the rows say why each provider and model is on it.
+PREFERRED = model_providers.preferred()
+PROVIDERS = model_providers.rows()
 MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
 # The OpenCode provider that reaches every listed provider (bead
 # home-manager-832c.10.23). A provider with no model list (Zen) is OpenCode's

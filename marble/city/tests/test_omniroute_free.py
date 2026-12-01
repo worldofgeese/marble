@@ -4,7 +4,7 @@
 OmniRoute is the gateway marble reaches for chat, and the key it holds is
 restricted to `combo/marble-free` with an empty `allowedModels` list, so the
 combo is the only thing that key can reach. The combo's models are derived at
-run time from `PROVIDERS` in `assets/steps/pick-model.py` — the one model
+run time from `PROVIDERS` in `assets/providers.json` — the one model
 allowlist in the tree — and the checks below pin that derivation, the drift
 guard that fires when the allowlist grows, the applier's idempotence, and the
 free-only cost check, so a hand-edited combo cannot quietly appear.
@@ -41,13 +41,12 @@ def load_defs():
 
 
 def temp_allowlist(entries):
-    """Write a throwaway pick-model.py carrying the given (provider, models) rows."""
-    handle = tempfile.NamedTemporaryFile("w", suffix=".py", delete=False)
+    """Write a throwaway providers.json carrying the given (provider, models) rows."""
+    handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
     with handle:
-        handle.write("PROVIDERS = [\n")
-        for provider, models in entries:
-            handle.write(f"    ({provider!r}, {provider!r}, True, {models!r}),\n")
-        handle.write("]\n")
+        json.dump({"preferred": "opencode/x", "providers": [
+            {"id": provider, "label": provider, "shared": True, "models": models}
+            for provider, models in entries]}, handle)
     return Path(handle.name)
 
 
@@ -659,21 +658,15 @@ class ProviderFallback(unittest.TestCase):
 
     def test_the_trial_providers_do_not_share_their_quota_with_others(self):
         shared = {provider: keyless for provider, _label, keyless, _models
-                  in _providers(path=omniroute_free.PICK_MODEL)}
+                  in _providers(path=omniroute_free.PROVIDERS_FILE)}
         self.assertFalse(shared["gemini"])
         self.assertTrue(shared["cohere"])  # one monthly trial pool, one block
         self.assertFalse(shared["kilo-gateway"])
 
 
 def _providers(path):
-    """The PROVIDERS rows with their labels and shared flag, for the flag tests."""
-    import ast
-    tree = ast.parse(Path(path).read_text())
-    for item in tree.body:
-        if isinstance(item, ast.Assign) and any(
-                getattr(target, "id", None) == "PROVIDERS" for target in item.targets):
-            return ast.literal_eval(item.value)
-    raise AssertionError("no PROVIDERS")
+    """The allowlist rows with their labels and shared flag, for the flag tests."""
+    return omniroute_free.model_providers.rows(path)
 
 
 class DeferredProviders(unittest.TestCase):

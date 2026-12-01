@@ -3,7 +3,7 @@
 (bead home-manager-832c.10.11).
 
 The combo's order is the ranking's, strongest first, and its membership is
-still PROVIDERS in assets/steps/pick-model.py: `--ranking` reorders the
+still PROVIDERS in assets/providers.json: `--ranking` reorders the
 allowlist models and can leave out one the catalog retired, it can never add
 one. `--apply` also re-pushes a stored connection key the gateway's own test
 refuses, so a stale key is repaired here rather than waiting for a human.

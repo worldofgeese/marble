@@ -23,6 +23,6 @@ metadata = { "gc.run_target" = "runner", "marble.step" = "request" }
 [[steps]]
 id = "pick-model"
 title = "Pick the pass's model"
-description = "assets/steps/pick-model.py: DeepSeek V4.1 Flash Free first, then the other free Zen models, then free NVIDIA models."
+description = "assets/steps/pick-model.py: the first free model that answers a probe, in assets/providers.json order (DeepSeek V4.1 Flash Free on OpenCode Zen first, then the gateway combo, then one gateway provider at a time)."
 needs = ["request"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "pick-model", "marble.gone" = "{{gone}}" }
