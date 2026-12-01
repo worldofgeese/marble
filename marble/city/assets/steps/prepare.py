@@ -9,7 +9,13 @@ removed from it.
 
 The worktree's bead identity is `marble.worktree_bead` on the prepare step;
 the formula binds it to the expansion's apply step, whose bead id is also how
-the deploy step finds the receipt.
+the deploy step finds the receipt. The identity names the pass
+(`<pass>/<step>.apply`), so no pass inherits a worktree an earlier one left.
+
+When prepare fails, it closes the change's apply step as skipped before it
+closes itself: `needs` waits for prepare to close, not to pass, and the model
+would otherwise make the change somewhere else (pass ma-e5fhd committed on top
+of a stale worktree, ticket home-manager-832c.11.30).
 """
 import json
 import os
@@ -53,6 +59,39 @@ def record_limits():
         pass
 
 
+def bd(*args):
+    return subprocess.run(["bd", *args], cwd=CITY, check=True, capture_output=True,
+                          text=True, timeout=60).stdout
+
+
+def skip_apply(bead, why):
+    """Close this change's open apply step as skipped, so no model runs it.
+
+    The apply step is the maintainer step of the same pass and change that
+    names the same worktree identity. Returns the ids closed. --force: its
+    need (this prepare step) is still open, as in workflows.skip_model_steps.
+    """
+    root = os.environ.get("MARBLE_PASS", "")
+    change = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+    if not root or not change:
+        raise RuntimeError("the pass or the change of this prepare step is unknown")
+    out = bd("list", "--all", "--json", "--limit", "0",
+             "--metadata-field", f"gc.root_bead_id={root}",
+             "--metadata-field", f"marble.change={change}").strip()
+    closed = []
+    for step in json.loads(out) if out else []:
+        meta = step.get("metadata") or {}
+        if (step.get("status") == "closed" or meta.get("gc.run_target") != "maintainer"
+                or meta.get("gc.root_bead_id") != root or meta.get("marble.change") != change
+                or meta.get("marble.worktree_bead") != bead):
+            continue
+        note = f"Not run: the prepare step failed: {why}"
+        bd("update", step["id"], "--set-metadata", "gc.outcome=skipped", "--notes", note)
+        bd("close", step["id"], "--force", "--reason", note[:200])
+        closed.append(step["id"])
+    return closed
+
+
 def main():
     record_limits()
     bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
@@ -62,7 +101,14 @@ def main():
         receipt = wt.worktree_for(bead, base_ref=BASE_REF, repo=CLONE)
         head = git("rev-parse", "--short", BASE_REF)
     except (wt.ReceiptError, RuntimeError, subprocess.SubprocessError, OSError) as e:
-        done("fail", f"Cannot prepare an isolated worktree: {e}",
+        summary = f"Cannot prepare an isolated worktree: {e}"
+        try:
+            skipped = skip_apply(bead, str(e)[:150])
+            summary += (f" The apply step {', '.join(skipped)} was closed as skipped." if skipped
+                        else " No open apply step was found to skip.")
+        except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as skip_error:
+            summary += f" The apply step could not be closed: {str(skip_error)[:200]}"
+        done("fail", summary,
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     metadata = {
         "marble.worktree_receipt": str(wt.receipt_path(bead)),

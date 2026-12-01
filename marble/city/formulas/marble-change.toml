@@ -8,6 +8,11 @@
 # An expansion takes single-brace placeholders: {target} is the fan-out item's
 # step id and {change_id} etc. are the vars. Double braces would leave a stray
 # pair of braces around the value.
+#
+# The worktree identity is "{pass}/{target}.apply", not "{target}.apply":
+# {target} is a step id that every pass reuses, so a worktree an earlier pass
+# left unmerged sat in the next pass's slot and its prepare failed (pass
+# ma-e5fhd, ticket home-manager-832c.11.30). Each pass gets its own worktree.
 formula = "marble-change"
 type = "expansion"
 description = "One change: apply, deploy, settle its units, and undo it when the check fails"
@@ -29,13 +34,13 @@ check = ""
 id = "{target}.prepare"
 title = "Prepare {change_id}: an isolated worktree at origin/main"
 description = "assets/steps/prepare.py: native gc worktree ensure with an exact-identity receipt"
-metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 [[template]]
 id = "{target}.apply"
 title = "Apply {change_id}: {title}"
 needs = ["{target}.prepare"]
-metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 description = """
 Make change {change_id} ({class}): {title}
 
@@ -52,6 +57,9 @@ its check on loving-kypris: `{check}`
 1. Read the `AGENTS.md` sections the change needs (`grep -n` in
    `/srv/marble/openclaw-config/AGENTS.md`).
 2. Find the worktree path in the prepare step's `marble.worktree_path` metadata.
+   If the prepare step did not close with `gc.outcome=pass`, or has no
+   `marble.worktree_path`, stop: make no commit anywhere and close this bead with
+   `gc.outcome=skipped` and the reason. Never use a worktree another pass left.
    Make the change there, in the files above. Update `AGENTS.md` when the change
    alters what it says. Never edit the shared clone for this change.
 3. Commit it there as one commit: `git -C <worktree path> add <files>` and
@@ -75,7 +83,7 @@ id = "{target}.deploy"
 title = "Deploy {change_id}: {title}"
 description = "assets/steps/deploy.py: push and deploy; the settle step checks it."
 needs = ["{target}.apply"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 # The settle step is the only check of a change. Deploy records the units it
 # restarted in its metadata; this step's iteration hands them to one shared
@@ -108,7 +116,7 @@ id = "{target}.undo"
 title = "Undo {change_id}: prove the old version healthy again"
 description = "assets/steps/undo.py, then assets/checks/health.py: revert the change, put the old version back, check it."
 needs = ["{target}.settle"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "undo", "marble.change" = "{change_id}", "marble.worktree_bead" = "{target}.apply", "marble.worktree_receipt" = "{target}.apply", "marble.worktree_pass" = "{pass}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "undo", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 [template.check]
 max_attempts = 5

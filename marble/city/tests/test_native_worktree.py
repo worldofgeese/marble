@@ -307,8 +307,8 @@ class PrepareTest(unittest.TestCase):
         formula = (CITY / "formulas" / "marble-change.toml").read_text()
         for step in ("prepare", "apply", "deploy"):
             block = formula.split('id = "{target}.' + step + '"', 1)[1].split("[[template]]", 1)[0]
-            self.assertIn('"marble.worktree_bead" = "{target}.apply"', block)
-            self.assertIn('"marble.worktree_receipt" = "{target}.apply"', block)
+            self.assertIn('"marble.worktree_bead" = "{pass}/{target}.apply"', block)
+            self.assertIn('"marble.worktree_receipt" = "{pass}/{target}.apply"', block)
             self.assertIn('"marble.worktree_pass" = "{pass}"', block)
         with mock.patch.dict(os.environ, {"MARBLE_PASS_DIR": "/srv/marble/passes/p1"}, clear=False):
             with self.assertRaises(Done) as caught:
@@ -325,6 +325,88 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(caught.exception.metadata["gc.failure_reason"],
                          prepare.wt.FAIL_CLOSED)
         self.assertEqual(caught.exception.metadata["marble.worktree_cleanup"], "pending")
+
+
+    def test_worktree_identity_is_unique_per_pass(self):
+        """ma-e5fhd: the slot was named by step id, so an earlier pass's
+        unmerged worktree at post-update-pass.plan.item.1.apply broke prepare."""
+        formula = (CITY / "formulas" / "marble-change.toml").read_text()
+        templates = set()
+        for block in formula.split("[[template]]")[1:]:
+            for key in ("marble.worktree_bead", "marble.worktree_receipt"):
+                if f'"{key}" = ' in block:
+                    templates.add(block.split(f'"{key}" = "', 1)[1].split('"', 1)[0])
+        self.assertEqual(len(templates), 1, templates)
+        template = templates.pop()
+        target = "post-update-pass.plan.item.1"
+        slots = {p: wt.component(template.replace("{pass}", p).replace("{target}", target))
+                 for p in ("ma-e5fhd", "ma-next")}
+        self.assertNotEqual(slots["ma-e5fhd"], slots["ma-next"])
+        self.assertNotIn(target + ".apply", slots.values())
+        self.assertEqual(slots["ma-e5fhd"], "ma-e5fhd-post-update-pass.plan.item.1.apply")
+
+    def test_failed_prepare_closes_its_apply_step_as_skipped(self):
+        """ma-e5fhd: prepare failed, yet the apply step ran and committed
+        fcd2ace on top of a stale worktree. A failed prepare closes it."""
+        bead = "ma-e5fhd/post-update-pass.plan.item.1.apply"
+        steps = [
+            {"id": "ma-apply", "status": "open", "metadata": {
+                "gc.run_target": "maintainer", "gc.root_bead_id": "ma-e5fhd",
+                "marble.change": "c1", "marble.worktree_bead": bead}},
+            {"id": "ma-deploy", "status": "open", "metadata": {
+                "gc.run_target": "runner", "gc.root_bead_id": "ma-e5fhd",
+                "marble.change": "c1", "marble.worktree_bead": bead}},
+            {"id": "ma-other", "status": "open", "metadata": {
+                "gc.run_target": "maintainer", "gc.root_bead_id": "ma-e5fhd",
+                "marble.change": "c1", "marble.worktree_bead": "ma-old/x.apply"}},
+            {"id": "ma-done", "status": "closed", "metadata": {
+                "gc.run_target": "maintainer", "gc.root_bead_id": "ma-e5fhd",
+                "marble.change": "c1", "marble.worktree_bead": bead}},
+        ]
+        bd_calls = []
+
+        def fake_bd(*args):
+            bd_calls.append(args)
+            return json.dumps(steps) if args[0] == "list" else ""
+
+        error = prepare.wt.ReceiptError(
+            "cleanup: pending for /srv/marble/city/.gc/worktrees/post-update-pass.plan.item.1.apply: "
+            "gc worktree cleanup failed (exit 1): worktree HEAD is not merged into local base "
+            '"origin/main" at c5d5e6da9e2472057f972594719a083a943916aa')
+        summaries = []
+        with mock.patch.object(prepare.wt, "worktree_for", side_effect=error), \
+             mock.patch.object(prepare, "bd", side_effect=fake_bd), \
+             mock.patch.object(prepare, "done", side_effect=lambda o, s, m=None, r=None: (
+                 summaries.append(s), self.record(o, s, m, r))), \
+             mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD": bead,
+                                          "GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": "c1",
+                                          "MARBLE_PASS": "ma-e5fhd"}, clear=False):
+            with self.assertRaises(Done) as caught:
+                prepare.main()
+        self.assertEqual(caught.exception.outcome, "fail")
+        listed = [c for c in bd_calls if c[0] == "list"]
+        self.assertEqual(len(listed), 1)
+        self.assertIn("gc.root_bead_id=ma-e5fhd", listed[0])
+        self.assertIn("marble.change=c1", listed[0])
+        touched = [c[1] for c in bd_calls if c[0] in ("update", "close")]
+        self.assertEqual(touched, ["ma-apply", "ma-apply"])
+        update = next(c for c in bd_calls if c[0] == "update")
+        self.assertIn("gc.outcome=skipped", update)
+        close = next(c for c in bd_calls if c[0] == "close")
+        self.assertIn("--force", close)
+        self.assertIn("ma-apply was closed as skipped", summaries[0])
+
+    def test_failed_prepare_still_fails_when_apply_cannot_be_closed(self):
+        with mock.patch.object(prepare.wt, "worktree_for",
+                               side_effect=prepare.wt.ReceiptError("worktree_dirty")), \
+             mock.patch.object(prepare, "bd",
+                               side_effect=subprocess.CalledProcessError(1, ["bd"])), \
+             mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": "c1",
+                                          "MARBLE_PASS": "ma-e5fhd"}, clear=False):
+            with self.assertRaises(Done) as caught:
+                prepare.main()
+        self.assertEqual(caught.exception.outcome, "fail")
+        self.assertEqual(caught.exception.metadata["gc.failure_reason"], prepare.wt.FAIL_CLOSED)
 
 
 class DeployReceiptGuardTest(unittest.TestCase):
