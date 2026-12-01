@@ -38,7 +38,7 @@ from pathlib import Path
 
 FORGEJO_WEB = "https://paphos.hound-celsius.ts.net"
 FORGEJO_API = FORGEJO_WEB + "/api/v1"
-FORGEJO_TOKEN = "/run/secrets/factory_forgejo_token"
+FORGEJO_TOKEN = "/run/secrets/marble_forgejo_token"
 GITHUB_API = "https://api.github.com"
 GITHUB_TOKEN = "/run/secrets/factory_github_token"
 

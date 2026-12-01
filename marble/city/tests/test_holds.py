@@ -279,7 +279,7 @@ class TestEvaluate(unittest.TestCase):
 
     def test_missing_token_is_unknown(self):
         def no_token(*_args):
-            raise FileNotFoundError("/run/secrets/factory_forgejo_token")
+            raise FileNotFoundError("/run/secrets/marble_forgejo_token")
         self.assertEqual(holds.issue_state(ISSUE, get=no_token), "unknown")
 
     def test_http_error_and_garbage_are_unknown(self):

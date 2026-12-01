@@ -20,7 +20,7 @@ DRY_RUN = os.environ.get("MARBLE_DRY_RUN") == "1"
 FORGEJO_API = "https://paphos.hound-celsius.ts.net/api/v1"
 FORGEJO_WEB = "https://paphos.hound-celsius.ts.net"
 REPO = "kypris/openclaw-config"
-FORGEJO_TOKEN = "/run/secrets/factory_forgejo_token"
+FORGEJO_TOKEN = "/run/secrets/marble_forgejo_token"
 GITHUB_API = "https://api.github.com"
 GITHUB_TOKEN = "/run/secrets/factory_github_token"
 # The wall-clock time (epoch seconds) by which this step must have printed its

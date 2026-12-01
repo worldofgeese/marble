@@ -60,6 +60,16 @@ class Mounts(unittest.TestCase):
                           f"{target}:ro,Z\n", section)
             self.assertTrue((REPO / "marble" / name).is_file())
 
+    def test_entrypoint_mounts_from_the_checkout_and_uses_marbles_token(self):
+        # home-manager-832c.12.10.1: Forgejo as user marble, never the kypris token.
+        section = marble_section()
+        self.assertIn("\nVolume=/var/home/worldofgeese/openclaw-config/marble/entrypoint.sh:"
+                      "/usr/local/bin/marble-entrypoint:ro,Z\n", section)
+        self.assertIn("\nSecret=marble_forgejo_token,type=mount,uid=1000,gid=1000,mode=0400\n", section)
+        entrypoint = (REPO / "marble" / "entrypoint.sh").read_text()
+        self.assertIn("echo username=marble;", entrypoint)
+        self.assertNotIn("factory_forgejo_token", entrypoint)
+
     def test_the_admin_unit_mounts_every_secret_the_applier_reads(self):
         unit = ADMIN_UNIT.read_text()
         mounted = re.findall(r"--secret ([\w-]+),type=mount,uid=1000,gid=1000,mode=0400", unit)

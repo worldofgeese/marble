@@ -33,7 +33,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import CITY, workflows  # noqa: E402
 
 FORGEJO = "https://paphos.hound-celsius.ts.net/api/v1/repos/kypris/openclaw-config"
-TOKEN = Path("/run/secrets/factory_forgejo_token")
+TOKEN = Path("/run/secrets/marble_forgejo_token")
 # Only Tao's account opens requests: OpenClaw files them as kypris. Anyone
 # else's issue, labelled or not, is never a request.
 REQUESTER = "kypris"
