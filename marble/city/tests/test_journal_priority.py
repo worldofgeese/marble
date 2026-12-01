@@ -51,6 +51,14 @@ class QuadletLogLevels(unittest.TestCase):
         self.assertEqual(keys(chunk, "Entrypoint"), ["/bin/sh"])
         self.assertEqual(keys(chunk, "Exec"), ['-c "exec /usr/local/bin/containerboot 2>&1"'])
 
+    def test_seekarr_ordinary_logging_goes_to_stdout(self):
+        # seekarr has no log-level knob; the image entrypoint stays, Cmd is restated.
+        chunk = section("seekarr")
+        self.assertEqual(keys(chunk, "Entrypoint"), [])
+        self.assertEqual(keys(chunk, "Exec"), [
+            'sh -c "exec python webui_main.py --db-path /data/seekarr.db'
+            ' --host 0.0.0.0 --port 8788 2>&1"'])
+
 
 class MarbleSupervisorStream(unittest.TestCase):
     def test_the_supervisor_log_reaches_stdout_not_stderr(self):
