@@ -170,8 +170,8 @@ Write `{"changes": []}` when nothing is worth changing (a request adds its `"ans
 # Native refuse: the check validates classify.json against units.json, the class
 # enum and the refuse-rules, and writes classify-feedback.md for the next
 # attempt (assets/checks/classify.py). Exit 1 is a "not yet" verdict, so the
-# orchestrator runs this step again while max_attempts lasts; 75 and 78 spend
-# no attempt (Gas City formula spec v2, section 3.1).
+# orchestrator runs this step again while max_attempts lasts; only 75 spends
+# no attempt (Gas City 1.5.1 reads 78 like 1; home-manager-af4k).
 [steps.check]
 max_attempts = 3
 

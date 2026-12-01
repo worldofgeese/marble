@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,36 @@ class NoBareCodes(unittest.TestCase):
         self.assertEqual(exitcodes.failure_class(75), "transient")
         for code in (1, 2, 78, None):
             self.assertEqual(exitcodes.failure_class(code), "hard")
+
+
+class CheckDocsTellTheTruth(unittest.TestCase):
+    """home-manager-af4k: Gas City 1.5.1 re-runs a [steps.check] attempt-free
+    only on 75 (internal/convergence/gate_infra.go ClassifyInfraBlind, v1.5.1
+    4f698fe). A 78 is a GateFail like 1 and spends an attempt, so no check or
+    formula may say a 78 spends none."""
+
+    # Up to the end of the sentence: a period that is not "units.json" or "1.5.1".
+    CLAIM = re.compile(r"78(?:[^.]|\.(?!\s))*?(no attempts?\b|spends? no)", re.I)
+
+    def texts(self):
+        for path in sorted((ASSETS / "checks").glob("*.py")):
+            tree = ast.parse(path.read_text(), str(path))
+            yield path, ast.get_docstring(tree) or ""
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and node.name == "Missing":
+                    # The exception a check turns into its 78.
+                    yield path, "78 " + (ast.get_docstring(node) or "")
+        for path in sorted((CITY / "formulas").glob("*.toml")):
+            comments = [line.strip().lstrip("#") for line in path.read_text().splitlines()
+                        if line.strip().startswith("#")]
+            yield path, " ".join(comments)
+
+    def test_no_check_claims_78_spends_no_attempt(self):
+        found = []
+        for path, text in self.texts():
+            for match in self.CLAIM.finditer(" ".join(text.split())):
+                found.append(f"{path.relative_to(CITY)}: {match.group(0)[:80]}")
+        self.assertEqual(found, [])
 
 
 class Done(unittest.TestCase):

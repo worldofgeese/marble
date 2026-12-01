@@ -15,8 +15,11 @@ classify prompt tells the model to read first:
 
 Exit codes: 0 pass, 1 refused (a verdict, costs an attempt), 75 the city or bd
 did not answer (no verdict, no attempt), 78 the check cannot run here: no pass
-directory, no units.json, no repository clone (no verdict, no attempt; the step
-waits for an operator).
+directory, no units.json, no repository clone. Gas City 1.5.1 re-runs only a 75
+without spending an attempt (internal/convergence/gate_infra.go
+ClassifyInfraBlind); it reads 78 like 1, so a 78 spends an attempt and, repeated,
+fails the step when `max_attempts` runs out. The 78 is for the record and for
+people (assets/exitcodes.py; home-manager-af4k).
 
 plan.py keeps its own validation as the last line of defence, but it drops a bad
 item and plans the rest. This check refuses the whole plan before the pass
@@ -110,7 +113,7 @@ PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 
 
 class Missing(Exception):
-    """The check cannot run here: no verdict, no attempt spent."""
+    """The check cannot run here: no verdict, but it spends an attempt (exit 78)."""
 
 
 class Unreachable(Exception):

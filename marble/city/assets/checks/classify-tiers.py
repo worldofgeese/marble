@@ -14,7 +14,11 @@ tells the model to read first:
 
 Exit codes: 0 pass, 1 refused (a verdict, costs an attempt), 75 the pass
 directory does not answer (no verdict, no attempt), 78 the check cannot run
-here: no pass directory or no candidate list (no verdict, no attempt).
+here: no pass directory or no candidate list. Gas City 1.5.1 re-runs only a 75
+without spending an attempt (internal/convergence/gate_infra.go
+ClassifyInfraBlind); it reads 78 like 1, so a 78 spends an attempt and, repeated,
+fails the step when `max_attempts` runs out (assets/exitcodes.py;
+home-manager-af4k).
 
 The rules are the ones record-tiers.py enforces as the last line of defence, so
 a bad answer is refused before the pass spends a tier:

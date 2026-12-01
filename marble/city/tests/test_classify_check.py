@@ -225,7 +225,7 @@ class SecretRuleTest(unittest.TestCase):
 
 
 class CannotRunTest(unittest.TestCase):
-    """78 and 75 spend no attempt: the step waits for an operator or the city."""
+    """75 spends no attempt; 78 is a "cannot run" that Gas City 1.5.1 reads like 1."""
 
     def test_a_missing_units_map_cannot_run(self):
         code, verdict, feedback, _ = run_check({"changes": [GOOD]}, units=None)

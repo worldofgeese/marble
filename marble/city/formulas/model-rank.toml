@@ -86,8 +86,8 @@ and close this bead with `gc.outcome=pass` when `models/classified.json` is writ
 # Native refuse: the check validates models/classified.json against the pass's own
 # candidate list and the tier scale, and writes models/classify-feedback.md for the
 # next attempt (assets/checks/classify-tiers.py). Exit 1 is a "not yet" verdict, so
-# the orchestrator runs the step again while max_attempts lasts; 75 and 78 spend no
-# attempt.
+# the orchestrator runs the step again while max_attempts lasts; only 75 spends no
+# attempt (Gas City 1.5.1 reads 78 like 1; home-manager-af4k).
 [steps.check]
 max_attempts = 2
 

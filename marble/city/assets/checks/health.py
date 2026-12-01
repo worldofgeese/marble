@@ -24,8 +24,11 @@ runs another attempt while the step's budget lasts, and the reasons are written
 to the feedback file in the pass dir (`<change>-check-feedback.md`, or the
 request's `feedback` name) for the next attempt to read. Exit 75: the host,
 systemd or podman did not answer, so there is no verdict and no attempt is
-spent. Exit 78: a tool or the request file is missing, so no attempt is spent
-and the step waits for an operator.
+spent. Exit 78: a tool or the request file is missing. Gas City 1.5.1 re-runs
+only a 75 without spending an attempt (internal/convergence/gate_infra.go
+ClassifyInfraBlind) and reads 78 like 1, so a 78 spends an attempt and, repeated,
+fails the step when its attempts run out; the 78 is for the record and for
+people (assets/exitcodes.py; home-manager-af4k).
 """
 import json
 import shlex
@@ -73,7 +76,7 @@ class Unreachable(Exception):
 
 
 class Missing(Exception):
-    """A tool or the request file is not there: no attempt spent."""
+    """A tool or the request file is not there: exit 78, which spends an attempt."""
 
 
 def clip(text, limit, tail=False):
