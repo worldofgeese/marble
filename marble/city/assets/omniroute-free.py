@@ -96,9 +96,10 @@ container's restricted key is what keeps the pass on the allowlist
 `OMNIROUTE_EMERGENCY_FALLBACK` stays false, and `--check-free-only` is the
 check that refuses a paid model.
 
-Exit codes: 0 planned/applied/verified/clean, 1 rejected (drift, cost, guard, a
-connection the gateway refused), 2 usage, 3 no credential or gateway
-unreachable, 4 pending.
+Exit codes (assets/exitcodes.py): 0 planned/applied/verified/clean, 1 rejected
+(drift, cost, guard, a connection the gateway refused), 78 usage or an
+unreadable catalog, 75 no credential or gateway unreachable (a retry can work;
+it was 3 before bead home-manager-832c.11.16, usage 2).
 """
 import ast
 import json
@@ -108,6 +109,11 @@ import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
 from pathlib import Path
+
+# assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parent
 DEFS_FILE = ASSETS / "omniroute-free.json"
@@ -887,11 +893,11 @@ def main():
             gateway = args.pop(0)
         else:
             print(__doc__.strip(), file=sys.stderr)
-            return 2
+            return EX_CONFIG
     if sum((apply, check, check_config)) > 1:
         print("omniroute-free: --apply, --check-free-only and --check-opencode do not combine",
               file=sys.stderr)
-        return 2
+        return EX_CONFIG
     if check_config:
         try:
             config = json.loads(OPENCODE_CONFIG.read_text())
@@ -902,7 +908,7 @@ def main():
             return 1
         print(json.dumps({"ok": not violations, "config": str(OPENCODE_CONFIG),
                           "violations": violations}, sort_keys=True))
-        return 0 if not violations else 1
+        return EX_OK if not violations else EX_REFUSED
     try:
         defs = read_defs(defs_path)
         entries = read_providers(PICK_MODEL)
@@ -917,12 +923,12 @@ def main():
             catalog = json.loads(Path(catalog_path).read_text())
         except (OSError, ValueError) as e:
             print(f"omniroute-free: cannot read {catalog_path}: {e}", file=sys.stderr)
-            return 2
+            return EX_CONFIG
         violations, notes = check_free_only(entries, defs, catalog)
         report = {"ok": not violations, "violations": violations, "notes": notes,
                   "catalog": str(catalog_path)}
         print(json.dumps(report, sort_keys=True))
-        return 0 if not violations else 1
+        return EX_OK if not violations else EX_REFUSED
     try:
         password = read_secret(PASSWORD_SECRET)
         api = Api(gateway or defs["gateway"], password)
@@ -940,7 +946,7 @@ def main():
             result = {"ok": not violations, "violations": violations, "notes": notes,
                       "plan": plan}
             print(json.dumps(result, sort_keys=True))
-            return 0 if not violations else 1
+            return EX_OK if not violations else EX_REFUSED
         if apply:
             report = apply_changes(plan, defs, api.call, read_secret)
             result["changes"] = report["changes"]
@@ -998,7 +1004,7 @@ def main():
         return 0
     except Unreachable as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
-        return 3
+        return EX_TEMPFAIL
     except Rejected as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return 1

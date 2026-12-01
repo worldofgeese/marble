@@ -22,7 +22,8 @@ credential.
 
 Actions: apply, plan, verify, check-free-only (assets/omniroute-free.py, with
 the ranking the city renders) and catalog (assets/model_catalog.py). The exit
-code is the action's own; 2 is usage, 3 means the unit did not answer.
+code is the action's own; 78 is usage, 75 means the unit did not answer
+(assets/exitcodes.py).
 """
 import json
 import os
@@ -31,6 +32,11 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+# assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+from exitcodes import EX_CONFIG, EX_TEMPFAIL  # noqa: E402
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
@@ -48,7 +54,7 @@ ACTIONS = {
     "catalog": [str(ASSETS / "model_catalog.py")],
 }
 ACTION_TIMEOUT = 240
-NO_ANSWER = 3
+NO_ANSWER = EX_TEMPFAIL  # was 3: the unit or the gateway gave no answer, a retry can work
 
 
 def stamp(moment=None):
@@ -127,7 +133,7 @@ def main(argv=None):
             print(f"omniroute-admin: {line}", file=sys.stderr)
         return code if isinstance(code, int) else NO_ANSWER
     print(__doc__.strip(), file=sys.stderr)
-    return 2
+    return EX_CONFIG
 
 
 if __name__ == "__main__":

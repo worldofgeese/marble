@@ -31,6 +31,7 @@ from _common import done  # noqa: E402
 
 import model_rank  # noqa: E402
 import omniroute_admin  # noqa: E402
+from exitcodes import EX_TEMPFAIL  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parents[1]
 RANKING = model_rank.RANKING_FILE
@@ -61,14 +62,16 @@ def main():
         done("fail", f"No ranking at {RANKING}: the rank step did not run.")
     code, applied, err = admin("apply", 180)
     if code != 0 or not isinstance(applied, dict):
-        done("fail", f"The apply failed (exit {code}): {err[0] if err else 'no output'}")
+        done("fail", f"The apply failed (exit {code}): {err[0] if err else 'no output'}",
+             transient=code == EX_TEMPFAIL, reason=f"apply_exit_{code}")
     if applied.get("failed"):
         names = ", ".join(item.get("provider") or item.get("key") or "?"
                           for item in applied["failed"])
         done("fail", f"The gateway refused {names}; the combo keeps the rest.")
     code, plan, err = admin("plan", 120)
     if code != 0 or not isinstance(plan, dict):
-        done("fail", f"The plan-only check failed (exit {code}): {err[0] if err else 'no output'}")
+        done("fail", f"The plan-only check failed (exit {code}): {err[0] if err else 'no output'}",
+             transient=code == EX_TEMPFAIL, reason=f"plan_exit_{code}")
     left = plan.get("plan") or {}
     key = (left.get("key") or {}).get("action", "unchanged")
     if left.get("create") or left.get("update") or key != "unchanged" or \

@@ -32,6 +32,10 @@ import re
 import sys
 from pathlib import Path
 
+if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
+
 sys.dont_write_bytecode = True
 
 TIERS = ("1", "2", "3", "4", "5")
@@ -72,14 +76,14 @@ def main():
     where = pass_dir()
     if where is None:
         sys.stderr.write("no MARBLE_PASS_DIR: cannot find the pass directory\n")
-        return 78
+        return EX_CONFIG
     model_dir = where / "models"
     candidates_path = model_dir / "candidates.json"
     try:
         candidates = read(candidates_path, "the candidate list")
     except ValueError as e:
         sys.stderr.write(f"{e}\n")
-        return 78
+        return EX_CONFIG
     offered_ids = [ref for ref in (candidates.get("candidates") or [])
                    if isinstance(ref, str)]
     classified_path = model_dir / "classified.json"
@@ -87,7 +91,7 @@ def main():
     check_path = model_dir / "classify-check.json"
     if not offered_ids:
         verdict({}, check_path, [])
-        return 0
+        return EX_OK
     problems = []
     try:
         answered = read(classified_path, "the tier answer")
@@ -132,14 +136,14 @@ def main():
                   "a model you cannot place goes in tier 5 with a reason that says so.\n")
         except OSError as e:
             sys.stderr.write(f"cannot write {feedback_path}: {e}\n")
-            return 75
-        return 1
+            return EX_TEMPFAIL
+        return EX_REFUSED
     if feedback_path.exists():
         try:
             feedback_path.unlink()
         except OSError:
             pass
-    return 0
+    return EX_OK
 
 
 if __name__ == "__main__":

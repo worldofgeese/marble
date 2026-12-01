@@ -36,7 +36,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-EX_OK, EX_NOT_YET, EX_TEMPFAIL, EX_CONFIG = 0, 1, 75, 78
+if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+from exitcodes import EX_CONFIG, EX_OK, EX_TEMPFAIL  # noqa: E402
+from exitcodes import EX_REFUSED as EX_NOT_YET  # noqa: E402
 # A check script may not outlive its own timeout: Gas City stops it there and
 # re-runs it without a verdict. Bound the change's own command below that, so a
 # slow check is a verdict (not yet) and not an unread timeout.

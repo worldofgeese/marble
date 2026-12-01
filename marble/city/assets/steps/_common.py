@@ -15,6 +15,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
+_ASSETS = str(Path(__file__).resolve().parents[1])
+if _ASSETS not in sys.path:
+    sys.path.append(_ASSETS)
+from exitcodes import failure_meta  # noqa: E402
+
 PASS = os.environ.get("MARBLE_PASS") or "manual"
 PASS_DIR = Path(os.environ.get("MARBLE_PASS_DIR") or f"/srv/marble/passes/{PASS}")
 # MARBLE_DRY_RUN=1 runs a step without writing to Forgejo, for tests by hand.
@@ -60,9 +66,15 @@ if DEADLINE is not None:
     subprocess.run = _bounded_run
 
 
-def done(outcome, summary, metadata=None, root_metadata=None):
+def done(outcome, summary, metadata=None, root_metadata=None, transient=None, reason=None):
+    """Print the step's result and exit. A failure with transient=True/False
+    carries gc.failure_class (and gc.failure_reason): Gas City's [steps.retry]
+    retries only a transient one, and a fail with no class is hard."""
+    metadata = dict(metadata or {})
+    if outcome == "fail" and transient is not None:
+        metadata.update(failure_meta(transient, reason))
     print(json.dumps({"outcome": outcome, "summary": summary,
-                      "metadata": metadata or {}, "root_metadata": root_metadata or {}}))
+                      "metadata": metadata, "root_metadata": root_metadata or {}}))
     sys.exit(0)
 
 

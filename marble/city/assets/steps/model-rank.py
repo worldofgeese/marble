@@ -29,12 +29,14 @@ def main():
         document = model_rank.render()
         table, catalog, tiers = model_rank.inputs()
     except model_rank.Bad as e:
-        done("fail", f"The ranking inputs are unusable: {e}")
+        done("fail", f"The ranking inputs are unusable: {e}", transient=False,
+             reason="ranking_inputs_unusable")
     pending = model_rank.candidates(document, table, tiers)
     try:
         target = model_rank.write(document)
     except OSError as e:
-        done("fail", f"The ranking could not be written: {e}")
+        done("fail", f"The ranking could not be written: {e}", transient=True,
+             reason="ranking_not_written")
     models = PASS_DIR / "models"
     models.mkdir(parents=True, exist_ok=True)
     previous = model_rank.read_optional(model_rank.PREV_FILE, "previous ranking", {})

@@ -41,6 +41,11 @@ import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+# assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+from exitcodes import EX_CONFIG, EX_TEMPFAIL  # noqa: E402
+
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
 ASSETS = Path(__file__).resolve().parent
@@ -379,7 +384,7 @@ def main(argv=None):
             secrets = Path(argv.pop(0))
         else:
             print(__doc__.strip(), file=sys.stderr)
-            return 78
+            return EX_CONFIG
     if mode == "status":
         try:
             stored = read_optional(Path(state) / "catalog.json", "catalog")
@@ -388,7 +393,7 @@ def main(argv=None):
                 return 1
         except Unusable as e:
             print(f"model-catalog: {e}", file=sys.stderr)
-            return 78
+            return EX_CONFIG
         report = describe(stored)
         print(json.dumps(dict(report, stale=bool(stored.get("stale")),
                               reasons=stored.get("stale_reasons") or []),
@@ -398,16 +403,16 @@ def main(argv=None):
         document = refresh(state, gateway, secrets)
     except Unusable as e:
         print(f"model-catalog: {e}", file=sys.stderr)
-        return 78
+        return EX_CONFIG
     except OSError as e:
         print(f"model-catalog: {e}", file=sys.stderr)
-        return 75
+        return EX_TEMPFAIL
     if mode == "check":
         try:
             stored = read_optional(Path(state) / "catalog.json", "catalog")
         except Unusable as e:
             print(f"model-catalog: {e}", file=sys.stderr)
-            return 78
+            return EX_CONFIG
         before = {name: list((block or {}).get("models") or [])
                   for name, block in (stored.get("providers") or {}).items()}
         after = {name: list((block or {}).get("models") or [])
@@ -425,7 +430,7 @@ def main(argv=None):
         target = write(document, state)
     except OSError as e:
         print(f"model-catalog: {e}", file=sys.stderr)
-        return 75
+        return EX_TEMPFAIL
     report = describe(document)
     print(json.dumps(dict(report, catalog=str(target)), sort_keys=True))
     return 0 if not report["failed"] else 1

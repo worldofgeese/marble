@@ -69,9 +69,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 import holds as holdlib  # noqa: E402
 
-EX_OK, EX_REFUSED, EX_TEMPFAIL, EX_CONFIG = 0, 1, 75, 78
+from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 MAX_CHANGES = 3
 CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",
            "migration", "deletion", "factory", "log-noise"}

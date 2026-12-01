@@ -19,10 +19,17 @@ one must not eat a scheduled window (bead home-manager-832c.11.17). It yields
 instead: model_rank.py --status asks background_waits() and stays not due while
 a pass or request is open or a scheduled pass is due.
 
-Exit 0 fires the order. Any error is "not due": the next tick checks again.
+Exit 0 fires the order; Gas City reads any other exit as "not due" and checks
+again next tick. The exits keep the contract of assets/exitcodes.py (bead
+home-manager-832c.11.16): 1 not due, 75 bd or Forgejo did not answer (the next
+tick may), 78 the check cannot work (bad arguments, an unreadable order file,
+no Forgejo token). A 78 also emits the gc event marble.order.check_broken,
+since a check that is broken for good would otherwise hold its order back
+without a word.
 """
 import json
 import shlex
+import subprocess
 import sys
 import tomllib
 import urllib.request
@@ -31,6 +38,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import CITY, budget, deadline, workflows  # noqa: E402
+from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL, enable_events, report_broken  # noqa: E402
 
 FORGEJO = "https://paphos.hound-celsius.ts.net/api/v1/repos/kypris/openclaw-config"
 TOKEN = Path("/run/secrets/marble_forgejo_token")
@@ -104,41 +112,65 @@ def background_waits(now=None, listed=None, history=None):
     return f"{due[0]} is due" if due else None
 
 
+class Broken(Exception):
+    """The check cannot work until someone fixes it (exit 78)."""
+
+
 def open_requests():
+    try:
+        token = TOKEN.read_text().strip()
+    except OSError as e:
+        raise Broken(f"no Forgejo token at {TOKEN} ({type(e).__name__})") from e
     req = urllib.request.Request(
         f"{FORGEJO}/issues?state=open&type=issues&labels=marble&created_by={REQUESTER}&limit=50",
-        headers={"Authorization": f"token {TOKEN.read_text().strip()}", "Accept": "application/json",
+        headers={"Authorization": f"token {token}", "Accept": "application/json",
                  "User-Agent": "marble"})
     with urllib.request.urlopen(req, timeout=budget(FORGEJO_TIMEOUT)) as res:
         return json.load(res)
 
 
-def main(argv):
+def check(argv):
     now = datetime.now(timezone.utc)
     history = recent_history(now)
     busy = foreground(workflows())
     if busy:
         print(f"waits: {', '.join(busy)} is open")
-        return 1
+        return EX_REFUSED
     if argv[:1] == ["pass"] and len(argv) == 4:
         if pass_due(now, history, *argv[1:]):
             print(f"due: {argv[1]}")
-            return 0
-        return 1
+            return EX_OK
+        return EX_REFUSED
     if argv == ["request"]:
         due = [f for f, s, u in scheduled_passes() if pass_due(now, history, f, s, u)]
         if due:
             print(f"waits: {due[0]} is due")
-            return 1
+            return EX_REFUSED
         waiting = open_requests()
         if waiting:
             print(f"due: request #{min(i['number'] for i in waiting)}")
-            return 0
-        return 1
-    print("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM>", file=sys.stderr)
-    return 2
+            return EX_OK
+        return EX_REFUSED
+    raise Broken("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM>, "
+                 f"not {' '.join(argv) or 'nothing'}")
+
+
+def main(argv):
+    order = (argv[1] if argv[:1] == ["pass"] and len(argv) > 1
+             else "marble-request" if argv[:1] == ["request"] else "order-check")
+    try:
+        return check(argv)
+    except (Broken, tomllib.TOMLDecodeError) as e:
+        print(f"order-check: {e}", file=sys.stderr)
+        report_broken(order, f"order-check.py exits {EX_CONFIG}: {e}")
+        return EX_CONFIG
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
+        # bd, gc or Forgejo did not answer, or answered garbage: the next tick may do better.
+        print(f"order-check: no answer ({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)
+        return EX_TEMPFAIL
 
 
 if __name__ == "__main__":
     deadline(CHECK_TIMEOUT)  # in the order only, never in a test that calls main()
+    enable_events()
     sys.exit(main(sys.argv[1:]))

@@ -5,8 +5,10 @@ assets/model_catalog.py holds the logic: it asks the gateway for its model map,
 re-reads only the providers whose block is older than the TTL or unanswered,
 and keeps a failed provider's models so an outage never empties the ranking.
 This step writes the catalog and reports which providers answered. A gateway
-that does not answer fails the step with its status in the summary, so the
-formula's retry runs it again; no secret value reaches the bead or the log.
+that does not answer (exit 75) fails the step as transient, so the formula's
+retry runs it again; unusable definitions (exit 78) fail it as hard, so the
+retry does not spend two more attempts on them (assets/exitcodes.py). No
+secret value reaches the bead or the log.
 
 The refresh logs into the dashboard and may ask an upstream with its own key,
 so it runs in the `omniroute-admin@catalog` oneshot that mounts those
@@ -25,23 +27,26 @@ from _common import PASS_DIR, done  # noqa: E402
 
 import model_catalog  # noqa: E402
 import omniroute_admin  # noqa: E402
-
-UNUSABLE = 78  # model_catalog.main: the definitions or the catalog are unusable
+from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, failure_class  # noqa: E402
 
 
 def main():
     code, _report, err = omniroute_admin.request("catalog")
     why = (list(err) or ["no output"])[-1]
-    if code == UNUSABLE:
-        done("fail", f"The definitions or the stored catalog are unusable: {why}")
-    if code not in (0, 1):  # 1: a provider failed, the catalog is still written
+    if code == EX_CONFIG:  # retrying cannot fix the definitions: no retry
+        done("fail", f"The definitions or the stored catalog are unusable: {why}",
+             transient=False, reason="catalog_inputs_unusable")
+    if code not in (EX_OK, EX_REFUSED):  # 1: a provider failed, the catalog is still written
+        transient = failure_class(code) == "transient"
         done("fail", f"The gateway did not answer (exit {code}): {why}. "
-                     "The catalog was left as it was.")
+                     "The catalog was left as it was.",
+             transient=transient, reason="gateway_no_answer" if transient else f"exit_{code}")
     target = model_catalog.CATALOG_FILE
     try:
         document = json.loads(target.read_text())
     except (OSError, ValueError) as e:
-        done("fail", f"The catalog could not be read back: {e}")
+        done("fail", f"The catalog could not be read back: {e}", transient=False,
+             reason="catalog_unreadable")
     report = model_catalog.describe(document)
     dropped = [ref for ref, day in (document.get("retired") or {}).items()
                if day == (document.get("updated") or "")[:10]]

@@ -44,6 +44,11 @@ import importlib.util
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+# assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+from exitcodes import EX_CONFIG, EX_TEMPFAIL, enable_events, report_broken  # noqa: E402
+
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
 ASSETS = Path(__file__).resolve().parent
@@ -505,6 +510,17 @@ def summary(document):
             f"{counts['combo']} in the combo; head {head}")
 
 
+def broken(mode, error):
+    """Exit 78 for unusable inputs. Under --status it is also a gc event: Gas
+    City reads every nonzero check as "not due", so a broken ranking pipeline
+    would otherwise never fire its order and nobody would hear of it (bead
+    home-manager-832c.11.16)."""
+    print(f"model-rank: {error}", file=sys.stderr)
+    if mode == "status":
+        report_broken("model-rank", f"model_rank.py --status exits {EX_CONFIG}: {error}")
+    return EX_CONFIG
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     mode, state, evidence_file, today, quiet = "render", STATE, EVIDENCE_FILE, None, False
@@ -522,13 +538,12 @@ def main(argv=None):
             quiet = True
         else:
             print(__doc__.strip(), file=sys.stderr)
-            return 78
+            return EX_CONFIG
     try:
         document = render(today, state, evidence_file)
         table, catalog, tiers = inputs(state, evidence_file)
     except Bad as e:
-        print(f"model-rank: {e}", file=sys.stderr)
-        return 78
+        return broken(mode, e)
     try:
         if mode == "check":
             stored_path = Path(state) / "model-ranking.json"
@@ -560,11 +575,10 @@ def main(argv=None):
             return 0 if pending else 1
         target = write(document, state)
     except Bad as e:
-        print(f"model-rank: {e}", file=sys.stderr)
-        return 78
+        return broken(mode, e)
     except OSError as e:
         print(f"model-rank: {e}", file=sys.stderr)
-        return 75
+        return EX_TEMPFAIL
     if not quiet:
         print(f"model-rank: wrote {target}: " + summary(document))
     print(json.dumps({"head": document["head"], "counts": document["counts"],
@@ -576,4 +590,5 @@ if __name__ == "__main__":
     if "--status" in sys.argv[1:]:  # the condition order's check, never a test or a step
         from workflows import deadline
         deadline(CHECK_TIMEOUT)
+        enable_events()
     sys.exit(main())

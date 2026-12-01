@@ -280,8 +280,8 @@ class AdminRequests(unittest.TestCase):
 
     def test_main_refuses_an_unknown_action(self):
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(omniroute_admin.main(["rm"]), 2)
-            self.assertEqual(omniroute_admin.main(["serve", "rm"]), 2)
+            self.assertEqual(omniroute_admin.main(["rm"]), omniroute_admin.EX_CONFIG)
+            self.assertEqual(omniroute_admin.main(["serve", "rm"]), omniroute_admin.EX_CONFIG)
 
     def test_the_steps_ask_the_admin_unit_not_the_applier(self):
         for step in ("apply-ranking.py", "model-catalog.py"):
