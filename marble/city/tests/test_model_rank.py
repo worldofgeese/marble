@@ -268,6 +268,51 @@ class Ranking(State):
         self.assertEqual(document["dropped"], [])
 
 
+class Membership(State):
+    """providers.json decides membership; the ranking only reports what it leaves out
+    (bead home-manager-832c.10.18, decision (b))."""
+
+    def test_a_ranked_model_the_table_does_not_admit_is_listed_with_its_reason(self):
+        self.store()
+        document = self.render(allowed=["nvidia/nem-a", "gemini/gem-a"])
+        outside = {entry["ref"]: entry for entry in document["not_admitted"]}
+        self.assertEqual(sorted(outside), ["cohere/cmd-a", "groq/gpt-oss"])
+        self.assertEqual(outside["groq/gpt-oss"]["status"], "ranked")
+        self.assertEqual(outside["groq/gpt-oss"]["reason"],
+                         "providers.json does not admit its provider")
+        self.assertEqual(document["counts"]["not_admitted"], 2)
+        rows = {row["ref"]: row for row in document["models"]}
+        self.assertFalse(rows["groq/gpt-oss"]["admitted"])
+        self.assertTrue(rows["nvidia/nem-a"]["admitted"])
+        self.assertFalse(set(outside) & set(document["combo"]))
+
+    def test_a_model_off_an_admitted_provider_list_says_so(self):
+        self.store()
+        document = self.render(allowed=["gemini/gem-a", "cohere/cmd-unknown"])
+        outside = {entry["ref"]: entry["reason"] for entry in document["not_admitted"]}
+        self.assertEqual(outside["cohere/cmd-a"],
+                         "providers.json admits its provider but not this model")
+
+    def test_the_head_is_never_a_model_the_table_does_not_admit(self):
+        # The top-ranked model is not admitted and nothing admitted can serve:
+        # the old fallback named the top-ranked model as the head anyway.
+        self.store()
+        document = self.render(allowed=[])
+        self.assertEqual(document["combo"], [])
+        self.assertIsNone(document["head"])
+        document = self.render(allowed=["gemini/gem-a"])
+        self.assertEqual(document["order"][0], "nvidia/nem-a")
+        self.assertEqual(document["head"], "gemini/gem-a")
+
+    def test_the_live_table_keeps_the_combo_inside_its_membership(self):
+        self.store()
+        allowed = model_rank.allowlist()
+        document = self.render(allowed=allowed)
+        self.assertTrue(set(document["combo"]) <= set(allowed))
+        self.assertTrue(document["head"] is None or document["head"] in allowed)
+        self.assertFalse({entry["ref"] for entry in document["not_admitted"]} & set(allowed))
+
+
 class Staleness(State):
     """The order's gate: render, compare with the stored ranking, say why."""
 

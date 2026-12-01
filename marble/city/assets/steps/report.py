@@ -380,6 +380,15 @@ def ranking_line(pass_dir, latest=False, state=None):
     if not head or not isinstance(ranked, int) or not isinstance(unranked, int):
         return None
     tail = f"{unranked} unranked model(s) placed last in catalog order"
+    # A model the evidence ranks but providers.json does not admit never serves
+    # (bead home-manager-832c.10.18): name it, so a high rank is not read as use.
+    outside = [entry.get("ref") for entry in document.get("not_admitted") or []
+               if isinstance(entry, dict) and entry.get("status") != "unranked"
+               and isinstance(entry.get("ref"), str)]
+    if outside:
+        shown = ", ".join(outside[:4]) + (f" and {len(outside) - 4} more" if len(outside) > 4 else "")
+        tail += (f"; {len(outside)} ranked model(s) not admitted by providers.json, "
+                 f"so never in the combo: {shown}")
     if movement.get("changed"):
         moved = movement.get("moved") or 0
         was = movement.get("previousHead")

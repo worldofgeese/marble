@@ -890,6 +890,23 @@ class TestRankingInReport(unittest.TestCase):
                                "nvidia/nem-a first (was gemini/gem-a), 2 re-ranked; "
                                "2 unranked model(s) placed last in catalog order.")
 
+    def test_report_names_ranked_models_the_table_does_not_admit(self):
+        # Bead home-manager-832c.10.18: the live ranking put four Gemini models
+        # first that providers.json does not admit; the Report must say so.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self.state(tmp)
+            doc = json.loads((state / "model-ranking.json").read_text())
+            doc["not_admitted"] = [
+                {"ref": "gemini/gemini-3.8-flash", "status": "ranked",
+                 "reason": "providers.json admits its provider but not this model"},
+                {"ref": "gemini/gemini-3.7-flash", "status": "ranked", "reason": "x"},
+                {"ref": "groq/never-vouched", "status": "unranked", "reason": "x"}]
+            (state / "model-ranking.json").write_text(json.dumps(doc))
+            line = report.ranking_line(Path(tmp), latest=True, state=state)
+        self.assertTrue(line.endswith(
+            "; 2 ranked model(s) not admitted by providers.json, so never in the combo: "
+            "gemini/gemini-3.8-flash, gemini/gemini-3.7-flash."), line)
+
     def test_rank_report_keeps_reading_only_the_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(report.ranking_line(Path(tmp), state=self.state(tmp)))

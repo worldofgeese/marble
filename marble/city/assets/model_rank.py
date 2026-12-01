@@ -304,6 +304,12 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
             if ref not in refs and ref not in retired:
                 refs.append(ref)
     position = {ref: i for i, ref in enumerate(refs)}
+    # Membership is providers.json's, never the ranking's (bead
+    # home-manager-832c.10.18, decision (b)): a model the evidence ranks but the
+    # table does not admit stays in `models` for the record, is marked
+    # `admitted: false`, is listed under `not_admitted` with its reason, and is
+    # never the head nor in the combo.
+    admitted = set(allowed)
 
     rows = []
     for ref in refs:
@@ -328,6 +334,7 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
                    "reason": "no entry in model-rank.json and no tier from a pass"}
             key = (3, 0, position[ref])
         row["catalog"] = ref in listed
+        row["admitted"] = ref in admitted
         if ref in unserving:
             row["unfit"] = unserving[ref]
         rows.append((key, row))
@@ -340,20 +347,29 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
     # A model that fails every session-sized request is ranked but never routed
     # to: it would only add a failover (and, on Groq, cool the account down).
     combo = [ref for ref in ranked + unranked if ref in known and ref not in unserving]
+    providers = {ref.split("/", 1)[0] for ref in known}
+    not_admitted = [
+        {"ref": row["ref"], "status": row["status"],
+         "reason": ("providers.json admits its provider but not this model"
+                    if row["ref"].split("/", 1)[0] in providers
+                    else "providers.json does not admit its provider")}
+        for row in models if row["ref"] not in known]
     return {
         "schema": SCHEMA,
         "ranked_at": today.isoformat(),
         "basis": {"evidence": EVIDENCE_FILE.name, "ttl_days": TTL_DAYS,
                   "tiers": TIERS_FILE.name, "catalog": CATALOG_FILE.name},
-        "head": combo[0] if combo else (ranked[0] if ranked else None),
+        "head": combo[0] if combo else None,
         "models": models,
         "order": [row["ref"] for row in models],
         "combo": combo,
         "unranked": unranked,
         "counts": {"models": len(models), "ranked": len(ranked),
-                   "unranked": len(unranked), "combo": len(combo)},
+                   "unranked": len(unranked), "combo": len(combo),
+                   "not_admitted": len(not_admitted)},
         "dropped": sorted(known - set(combo)),
         "unfit": {ref: unserving[ref] for ref in sorted(unserving) if ref in known},
+        "not_admitted": not_admitted,
     }
 
 
@@ -500,8 +516,11 @@ def hold(catalog, now=None):
 def summary(document):
     counts = document["counts"]
     head = document["head"] or "none"
-    return (f"{counts['ranked']} ranked, {counts['unranked']} unranked, "
+    line = (f"{counts['ranked']} ranked, {counts['unranked']} unranked, "
             f"{counts['combo']} in the combo; head {head}")
+    if counts.get("not_admitted"):
+        line += f"; {counts['not_admitted']} not admitted by providers.json"
+    return line
 
 
 def broken(mode, error):

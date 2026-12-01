@@ -48,6 +48,11 @@ def main():
     summary = (f"Ranked {document['counts']['ranked']} models, "
                f"{document['counts']['unranked']} unranked; head is "
                f"{document['head']}")
+    outside = [entry["ref"] for entry in document.get("not_admitted") or []
+               if entry.get("status") != "unranked"]
+    if outside:
+        summary += (f"; {len(outside)} ranked model(s) not admitted by providers.json: "
+                    f"{', '.join(outside[:3])}" + (" ..." if len(outside) > 3 else ""))
     if pending:
         summary += f"; {len(pending)} new model(s) need a tier: {', '.join(pending[:3])}"
     else:
