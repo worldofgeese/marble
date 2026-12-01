@@ -30,8 +30,20 @@
 # the argv is checked here first, and neither binary writes.
 # docker runs as taohansen, who is in group docker; DSM keeps it off sshd's PATH,
 # so it is named by its absolute path when that exists.
+#
+# One write verb (ADR-0005 "First remediation on mother", bead
+# home-manager-832c.12.5.1): `docker restart <name>`, exactly one name and no
+# flags, only for a name in ALLOW_RESTART below. The wrapper reads the
+# container's state itself and restarts only a broken one: status (unhealthy),
+# or Exited (n) with n not 0, 137 or 143 (those mean a person stopped it). A
+# name with an allowed restart in marble-remote.log within the last 6 hours is
+# refused, so a crash loop gets one restart and then a person. The list lives
+# here, on mother, so Marble cannot edit it; adding a name is an owner act.
 
 set -u
+
+ALLOW_RESTART=(marble-canary)
+RESTART_WINDOW=21600
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || here=/nonexistent
 log=$here/../../marble-remote.log
@@ -210,6 +222,54 @@ cat_ok() {
   return 1
 }
 
+docker_bin() {
+  local d=/var/packages/ContainerManager/target/usr/bin/docker
+  [ -x "$d" ] || d=docker
+  printf '%s' "$d"
+}
+
+# docker restart <allowlisted, broken name, not restarted within 6h>
+restart_check() {
+  local name=$1 n ok=0 cutoff ts who rest status='' found=0 cname cstatus code
+  for n in "${ALLOW_RESTART[@]}"; do
+    [ "$name" = "$n" ] && ok=1
+  done
+  [ "$ok" -eq 1 ] ||
+    refuse "docker restart is limited to the allowlist (${ALLOW_RESTART[*]})"
+  cutoff=$(date -u -d "@$(( $(date -u +%s) - RESTART_WINDOW ))" +%Y-%m-%dT%H:%M:%SZ)
+  if [ -r "$log" ]; then
+    while read -r ts who rest; do
+      [ "$rest" = "docker restart $name" ] || continue
+      [[ "$ts" > "$cutoff" || "$ts" = "$cutoff" ]] &&
+        refuse "restarted within 6h"
+    done <"$log"
+  fi
+  while IFS=$'\t' read -r cname cstatus; do
+    [ "$cname" = "$name" ] || continue
+    found=1; status=$cstatus
+  done < <("$(docker_bin)" ps -a --no-trunc --format '{{.Names}}	{{.Status}}' 2>/dev/null)
+  [ "$found" -eq 1 ] || refuse "no container named $name"
+  case $status in
+    *'(unhealthy)'*) return 0 ;;
+    'Exited ('*)
+      code=${status#Exited (}; code=${code%%)*}
+      case $code in
+        0|137|143) refuse "not broken (exited $code: stopped by a person)" ;;
+        ''|*[!0-9]*) refuse "not broken (unreadable status)" ;;
+      esac
+      return 0 ;;
+  esac
+  refuse "not broken"
+}
+
+if [ "$prog" = docker ] && [ "${rest[0]-}" = restart ]; then
+  [ "${#rest[@]}" -eq 2 ] && name_ok "${rest[1]}" ||
+    refuse "docker restart takes exactly one allowlisted name and no flags"
+  restart_check "${rest[1]}"
+  logline "$cmd"
+  exec "$(docker_bin)" restart "${rest[1]}"
+fi
+
 case $prog in
   df) df_ok "${rest[@]}" || refuse "df takes -h -k -P -T -i and one absolute path" ;;
   free) free_ok "${rest[@]}" || refuse "free takes one of -b -k -m -g -h -t" ;;
@@ -232,10 +292,7 @@ run=("$prog" "${rest[@]}")
 case $prog in
   journalctl) run=(sudo -n /usr/bin/journalctl "${rest[@]}") ;;
   tail) run=(sudo -n /usr/bin/tail "${rest[@]}") ;;
-  docker)
-    docker=/var/packages/ContainerManager/target/usr/bin/docker
-    [ -x "$docker" ] || docker=docker
-    run=("$docker" "${rest[@]}") ;;
+  docker) run=("$(docker_bin)" "${rest[@]}") ;;
 esac
 
 logline "$cmd"
