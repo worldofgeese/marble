@@ -538,8 +538,10 @@ def gate_backups(paths, restart):
 
     The unit's definition is its Quadlet section or its systemd file: a change to
     either makes the deploy create the container again, so the data must have
-    been copied after the last time that happened on main. Reading the jobs is
-    the only network call, and only when a unit is affected.
+    been copied after the last time that happened: the later of main's last
+    change to the definition and the unit's last start on the host
+    (backup_gate.baseline). Reading the start times and the jobs are the only
+    calls out, and only when a unit is affected.
     """
     rows = backup_gate.load()
     root = Path(WORKTREE)
@@ -552,9 +554,10 @@ def gate_backups(paths, restart):
     affected = sorted(set(restart) & set(rows) & set(rewritten))
     if not affected:
         return None
-    since = {unit: {"at": definition_time(unit),
-                    "why": f"the last change to {unit}'s definition on main"} for unit in affected}
+    since = {unit: {"at": 0, "why": "unknown"} for unit in affected}
     try:
+        since = backup_gate.baseline(affected, git_fn=lambda *a: git(*a, check=False),
+                                     host_fn=host)
         jobs = backup_gate.jobs()
     except backup_gate.Unavailable as e:
         return backup_gate.unavailable(affected=affected, determination=rows, changed=rewritten,
@@ -562,14 +565,6 @@ def gate_backups(paths, restart):
     return backup_gate.evaluate(affected=affected, determination=rows, changed=rewritten, since=since,
                                 text=_unit_texts(root, root / "systemd" / "user"),
                                 previous=before, jobs=jobs, worktree=root)
-
-
-def definition_time(unit):
-    """When main last rewrote this unit's definition: the last time a deploy
-    could have created its container again."""
-    out = git("log", "-1", "--format=%ct", "origin/main", "--",
-              BUNDLE, f"systemd/user/{unit}", f"systemd/user/{unit}.d")
-    return int(out) if out.strip().isdigit() else 0
 
 
 def result(outcome, res, change, summary, gc=None, **extra):

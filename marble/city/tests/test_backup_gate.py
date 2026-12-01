@@ -10,6 +10,7 @@ Zerobyte that cannot be read is infrastructure, not a missing backup.
 """
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,17 @@ def row(**overrides):
             "backups": [{"job": JOB, "volume": VOLUME}]}
     base.update(overrides)
     return {"miniflux.service": base}
+
+
+def systemctl(starts):
+    """A fake `ssh host` answering `systemctl --user show` with these starts."""
+    def host(script, timeout=None):
+        units = script.split("--timestamp=unix", 1)[1].split()
+        out = "".join(f"Id={unit}\nActiveEnterTimestamp="
+                      f"{'' if starts.get(unit) is None else '@' + str(starts[unit])}\n\n"
+                      for unit in units)
+        return subprocess.CompletedProcess(["ssh"], 0, out.encode(), b"")
+    return host
 
 
 def unit_text():
@@ -101,8 +113,15 @@ class DeterminationTest(unittest.TestCase):
         self.assertIn("miniflux.service", checked)
         self.assertIn("openclaw-gateway.service", checked)
 
-    def test_vaultwarden_is_named_with_no_backup(self):
-        self.assertEqual(self.rows["vaultwarden.service"]["backups"], [])
+    def test_vaultwarden_is_covered_by_its_dump_and_its_volume(self):
+        # Bead vo39 / 832c.11.28.2.1.1: the SQLite database through the logical
+        # dump (online backup API), the RSA key and attachments through the
+        # volume job; each with its pre-update copy as the alternative.
+        self.assertEqual({spec["volume"] for spec in self.rows["vaultwarden.service"]["backups"]},
+                         {"Database Logical Backups", "Vaultwarden Data"})
+
+    def test_every_unit_names_a_backup(self):
+        self.assertEqual([unit for unit, row in self.rows.items() if not row["backups"]], [])
 
 
 class ParserTest(unittest.TestCase):
@@ -302,8 +321,10 @@ class DeployWiringTest(unittest.TestCase):
         self.after = self.before.replace("RUN_MIGRATIONS=1", "RUN_MIGRATIONS=0")
         (self.worktree / "openclaw.quadlets").write_text(self.after)
         (self.worktree / "AGENTS.md").write_text((REPO / "AGENTS.md").read_text())
+        self.starts = {}
         self.patches = [mock.patch.object(deploy, "WORKTREE", str(self.worktree)),
-                        mock.patch.object(deploy, "git", side_effect=self.git)]
+                        mock.patch.object(deploy, "git", side_effect=self.git),
+                        mock.patch.object(deploy, "host", side_effect=self.host)]
         for patch in self.patches:
             patch.start()
 
@@ -311,6 +332,9 @@ class DeployWiringTest(unittest.TestCase):
         for patch in reversed(self.patches):
             patch.stop()
         self.tmp.cleanup()
+
+    def host(self, script, timeout=None):
+        return systemctl(self.starts)(script, timeout)
 
     def git(self, *args, check=True):
         if args[0] == "show":
@@ -331,6 +355,27 @@ class DeployWiringTest(unittest.TestCase):
         self.assertEqual(report["state"], "allowed")
         self.assertEqual(report["units"][0]["unit"], "miniflux.service")
         self.assertEqual(report["units"][0]["since"]["at"], SINCE)
+
+    def test_a_restart_after_the_commit_moves_the_baseline(self):
+        # podman auto-update recreated miniflux an hour after main's commit: a
+        # receipt from between the two copied the data before that migration.
+        self.starts["miniflux.service"] = SINCE + 3600
+        with mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 60)])):
+            report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+        self.assertEqual(report["state"], "refused")
+        self.assertEqual(report["units"][0]["since"]["at"], SINCE + 3600)
+        self.assertIn("last started", report["units"][0]["since"]["why"])
+        with mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 3660)])):
+            report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+        self.assertEqual(report["state"], "allowed")
+
+    def test_a_host_that_cannot_answer_is_unavailable(self):
+        def broken(script, timeout=None):
+            return subprocess.CompletedProcess(["ssh"], 255, b"", b"no route")
+        with mock.patch.object(deploy, "host", side_effect=broken), \
+             mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 60)])):
+            report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+        self.assertEqual(report["state"], "unavailable")
 
     def test_a_broken_zerobyte_is_unavailable_not_a_missing_backup(self):
         with mock.patch.object(backup_gate, "jobs", side_effect=backup_gate.Unavailable("no key")):
@@ -376,6 +421,102 @@ class DeployWiringTest(unittest.TestCase):
         self.assertEqual(metadata["marble.backup_gate"], "backup-gate.json")
         self.assertEqual(metadata["marble.result"], "failed")
         self.assertEqual(metadata["marble.worktree_cleanup"], "done")
+
+
+class BaselineTest(unittest.TestCase):
+    def git(self, *args):
+        return str(SINCE)
+
+    def test_the_later_of_commit_and_start_wins(self):
+        since = backup_gate.baseline(["a.service", "b.service", "c.service"], self.git,
+                                     systemctl({"a.service": SINCE + 5, "b.service": SINCE - 5,
+                                                "c.service": None}))
+        self.assertEqual([since[u]["at"] for u in ("a.service", "b.service", "c.service")],
+                         [SINCE + 5, SINCE, SINCE])
+
+    def test_an_unreadable_start_is_unavailable(self):
+        def odd(script, timeout=None):
+            return subprocess.CompletedProcess(["ssh"], 0,
+                                               b"Id=a.service\nActiveEnterTimestamp=Tue 00:11\n", b"")
+        with self.assertRaises(backup_gate.Unavailable):
+            backup_gate.started(["a.service"], odd)
+
+    def test_a_unit_systemd_does_not_report_is_unavailable(self):
+        def short(script, timeout=None):
+            return subprocess.CompletedProcess(["ssh"], 0, b"Id=a.service\nActiveEnterTimestamp=\n", b"")
+        with self.assertRaises(backup_gate.Unavailable):
+            backup_gate.started(["a.service", "b.service"], short)
+
+    def test_a_bad_unit_name_never_reaches_the_shell(self):
+        with self.assertRaises(backup_gate.Unavailable):
+            backup_gate.started(["a.service; rm -rf /"], systemctl({}))
+
+
+class AlternativeJobsTest(unittest.TestCase):
+    PRE = "Database Logical Backups - Pre-update"
+
+    def determination(self):
+        return row(backups=[{"job": JOB, "volume": VOLUME}, {"job": self.PRE, "volume": VOLUME}])
+
+    def test_one_fresh_job_covers_its_volume(self):
+        report = evaluate([job(SINCE - 60), job(SINCE + 60, name=self.PRE, cron="0 0 * * *")],
+                          determination=self.determination())
+        self.assertEqual(report["state"], "allowed", report["message"])
+
+    def test_no_fresh_job_refuses_and_names_both(self):
+        report = evaluate([job(SINCE - 60), job(SINCE - 30, name=self.PRE, cron="0 0 * * *")],
+                          determination=self.determination())
+        self.assertEqual(report["state"], "refused")
+        self.assertIn(JOB, report["message"])
+        self.assertIn(self.PRE, report["message"])
+
+    def test_every_volume_still_needs_its_own_receipt(self):
+        rows = row(backups=[{"job": JOB, "volume": VOLUME},
+                            {"job": "Readeck Data - Daily", "volume": "Readeck Data"}])
+        report = evaluate([job(SINCE + 60),
+                           job(SINCE - 60, name="Readeck Data - Daily", volume="Readeck Data")],
+                          determination=rows)
+        self.assertEqual(report["state"], "refused")
+        self.assertIn("Readeck Data - Daily", report["message"])
+
+    def test_a_job_on_the_wrong_volume_refuses_even_beside_a_fresh_one(self):
+        report = evaluate([job(SINCE + 60), job(SINCE + 60, name=self.PRE, volume="Elsewhere")],
+                          determination=self.determination())
+        self.assertEqual(report["state"], "refused")
+        self.assertIn("Elsewhere", report["message"])
+
+
+class CheckCommandTest(unittest.TestCase):
+    def test_check_covers_every_migrating_unit(self):
+        rows = backup_gate.load()
+        live = {}
+        for unit_row in rows.values():
+            for spec in unit_row["backups"]:
+                live[spec["job"]] = job(SINCE + 60, name=spec["job"], volume=spec["volume"])
+        report = backup_gate.check(rows, jobs_fn=lambda: backup_gate.index(list(live.values())),
+                                   git_fn=lambda *a: str(SINCE), host_fn=systemctl({}))
+        self.assertEqual(report["state"], "allowed", report.get("message"))
+        self.assertEqual(report["checked"], sorted(rows))
+
+    def test_check_refuses_a_receipt_older_than_the_last_start(self):
+        rows = backup_gate.load()
+        live = [job(SINCE + 60, name=spec["job"], volume=spec["volume"])
+                for unit_row in rows.values() for spec in unit_row["backups"]]
+        live = list({item["name"]: item for item in live}.values())
+        report = backup_gate.check(rows, jobs_fn=lambda: backup_gate.index(live),
+                                   git_fn=lambda *a: str(SINCE),
+                                   host_fn=systemctl({"vaultwarden.service": SINCE + 120}))
+        self.assertEqual(report["state"], "refused")
+        refused = [u["unit"] for u in report["units"] if not u["ok"]]
+        self.assertEqual(refused, ["vaultwarden.service"])
+
+    def test_the_command_exit_code_follows_the_state(self):
+        for state, code in (("allowed", 0), ("refused", 1), ("unavailable", 3)):
+            with mock.patch.object(backup_gate, "check", return_value={"state": state}), \
+                 mock.patch("sys.stdout"):
+                self.assertEqual(backup_gate.main(["check"]), code)
+        with mock.patch("sys.stderr"):
+            self.assertEqual(backup_gate.main([]), 2)
 
 
 if __name__ == "__main__":

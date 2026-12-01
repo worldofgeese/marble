@@ -16,10 +16,13 @@ never treats a POST response, lastBackupAt, or a warning snapshot as proof.
                                       report the cron it now has
 
 verify accepts only a terminal successful task for the requested job, an exit
-code of zero, the fresh snapshot that task names, its published artifact
-manifest, and byte-exact read-backs of every artifact.  The artifact set covers
-every live database: PostgreSQL logical dumps (readeck, miniflux, tracearr,
-joshu) and Redis RDB snapshots (blot-redis, tracearr-redis).  It is still only
+code of zero and the fresh, tagged snapshot that task names.  For a job whose
+receipt is "dump-manifest" it also requires the published artifact manifest and
+byte-exact read-backs of every artifact; that set covers every live database:
+PostgreSQL logical dumps (readeck, miniflux, tracearr, joshu), Redis RDB
+snapshots (blot-redis, tracearr-redis) and the SQLite online backup
+(vaultwarden).  A "snapshot" job (an app volume) has no manifest, so its
+receipt proves the run and a non-empty snapshot, not the bytes inside it.  It is still only
 an offline receipt: no step calls it a backup-first guard, and a restore is not
 proven.  Migrations and deletions stay blocked in assets/steps/plan.py.
 
@@ -51,16 +54,34 @@ RECEIPT_FORMAT = 1
 SUCCESS_TASKS = {"succeeded", "success"}
 SUCCESS_JOBS = {"success"}
 DATABASES = ("readeck", "miniflux", "tracearr", "joshu",
-             "blot-redis", "tracearr-redis")
+             "blot-redis", "tracearr-redis", "vaultwarden")
 REDIS_DATABASES = frozenset({"blot-redis", "tracearr-redis"})
+SQLITE_DATABASES = frozenset({"vaultwarden"})
 PG_ARTIFACT_SUFFIXES = (".dump", ".globals.sql", ".globals.restore.sql",
                         ".catalog.json", ".bundle")
 REDIS_ARTIFACT_SUFFIXES = (".rdb", ".info.json")
+SQLITE_ARTIFACT_SUFFIXES = (".sqlite3", ".info.json")
+
+
+def _suffixes(name):
+    if name in REDIS_DATABASES:
+        return REDIS_ARTIFACT_SUFFIXES
+    if name in SQLITE_DATABASES:
+        return SQLITE_ARTIFACT_SUFFIXES
+    return PG_ARTIFACT_SUFFIXES
+
+
 REQUIRED_ARTIFACTS = {"manifest.json", "catalog.sql"} | {
-    f"{name}{suffix}" for name in DATABASES
-    for suffix in (REDIS_ARTIFACT_SUFFIXES if name in REDIS_DATABASES
-                   else PG_ARTIFACT_SUFFIXES)
+    f"{name}{suffix}" for name in DATABASES for suffix in _suffixes(name)
 }
+# What `verify` proves depends on the job (assets/zerobyte-schedules.json,
+# `receipt`): a job that copies the logical dump volume publishes a manifest
+# and every artifact is read back byte for byte ("dump-manifest"); a job that
+# copies an app volume has no manifest, so its receipt is the task, history and
+# snapshot checks plus a non-empty snapshot ("snapshot"). A job the file does
+# not declare has no contract and never verifies.
+RECEIPTS = ("snapshot", "dump-manifest")
+DUMP_VOLUME = "Database Logical Backups"
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SNAPSHOT_RE = re.compile(r"[0-9a-f]{8,64}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -190,7 +211,7 @@ def _history(history, task_id, job_id=None):
 
 
 def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=None,
-                   not_before=0, after=None, repository=None):
+                   not_before=0, after=None, repository=None, receipt="dump-manifest"):
     """Verify already-fetched API state. Return a receipt or raise ReceiptError.
 
     No API calls, no timers, no restores: this is the strict offline contract
@@ -264,6 +285,24 @@ def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=No
     if tags is not None and (not isinstance(tags, list) or job_id not in tags):
         raise ReceiptError("the fresh snapshot is not tagged for this job")
 
+    if receipt not in RECEIPTS:
+        raise ReceiptError(f"receipt contract {receipt!r} is unknown")
+    if receipt == "snapshot":
+        if files is not None:
+            raise ReceiptError("a snapshot receipt reads no artifacts back")
+        summary = matches[0].get("summary")
+        summary = summary if isinstance(summary, dict) else {}
+        counted = _int(summary.get("total_files_processed"), "snapshot file count")
+        size = _int(matches[0].get("size"), "snapshot size")
+        if counted == 0 or size == 0:
+            raise ReceiptError("the fresh snapshot is empty")
+        if after is not None and _job_identity(after) != _job_identity(job):
+            raise ReceiptError("the job changed during the read-back")
+        return {"format": RECEIPT_FORMAT, "job": job_id, "job_id": job_number,
+                "repository": repo_id, "taskId": task_id, "status": status,
+                "exitCode": exit_code, "snapshot": snapshot_id, "receipt": receipt,
+                "files": counted, "bytes": size}
+
     manifest, in_snapshot = _manifest(task, inner, files)
     expected_files = set(manifest) | ({"manifest.json"} if in_snapshot else set())
     if not isinstance(files, dict) or set(files) != expected_files:
@@ -284,7 +323,7 @@ def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=No
 
     return {"format": RECEIPT_FORMAT, "job": job_id, "job_id": job_number,
             "repository": repo_id, "taskId": task_id, "status": status,
-            "exitCode": exit_code, "snapshot": snapshot_id,
+            "exitCode": exit_code, "snapshot": snapshot_id, "receipt": receipt,
             "artifacts": artifacts}
 
 
@@ -364,6 +403,7 @@ def read_snapshot(key, repo, snapshot_id):
 SCHEDULES_VERSION = 1
 MIN_SLOT_MINUTES = 5   # bead home-manager-832c.8.2 asks for 5-10 minutes apart
 NIGHT_END_HOUR = 6     # every derived slot must still land before 06:00 local
+PRE_UPDATE_END_HOUR = 1  # 01:00 local is 00:00 UTC in winter, before auto-update
 DEFAULT_RETENTION = {"keepLast": 3, "keepDaily": 7, "keepWeekly": 4, "keepMonthly": 6}
 # Fields the server owns. Sending them back is ignored at best; the nested
 # volume/repository objects could write state this applier never read. A PATCH
@@ -392,47 +432,37 @@ def _string(value, label):
     return value.strip()
 
 
-def load_schedule_plan(path=SCHEDULES_FILE):
-    """Read the declarative file and derive one cron per job, in slot order.
-
-    The order of `jobs` is the schedule: slot n runs at
-    `startHour + n * slotMinutes`. A disabled job may carry `pinnedCron`
-    instead: it keeps its slot in the order, but the applier holds it at that
-    exact cron. Keeping one number (slotMinutes) as the
-    only spacing input makes the stagger checkable instead of copied by hand.
-    """
-    with Path(path).open("r", encoding="utf-8") as handle:
-        raw = json.load(handle)
-    if not isinstance(raw, dict):
-        raise ScheduleError("the schedule file is not an object")
-    if raw.get("version") != SCHEDULES_VERSION:
-        raise ScheduleError(f"the schedule file is not version {SCHEDULES_VERSION}")
-    timezone = _string(raw.get("timezone"), "timezone")
+def _slots(raw, label, first, planned, names, retention, end_hour, start_bounds):
+    """Append one group's jobs to `planned`, slot n at startHour + n * slotMinutes."""
     start_hour = raw.get("startHour")
     slot_minutes = raw.get("slotMinutes")
+    low, high = start_bounds
     if isinstance(start_hour, bool) or not isinstance(start_hour, int) \
-            or not 0 <= start_hour < NIGHT_END_HOUR:
-        raise ScheduleError(f"startHour must be 0-{NIGHT_END_HOUR - 1}")
+            or not low <= start_hour <= high:
+        raise ScheduleError(f"{label}startHour must be {low}-{high}")
     if isinstance(slot_minutes, bool) or not isinstance(slot_minutes, int) \
             or not MIN_SLOT_MINUTES <= slot_minutes <= 60:
-        raise ScheduleError(f"slotMinutes must be {MIN_SLOT_MINUTES}-60")
-    retention = raw.get("retention", DEFAULT_RETENTION)
-    if not isinstance(retention, dict):
-        raise ScheduleError("retention is not an object")
+        raise ScheduleError(f"{label}slotMinutes must be {MIN_SLOT_MINUTES}-60")
     jobs = raw.get("jobs")
     if not isinstance(jobs, list) or not jobs:
-        raise ScheduleError("jobs is missing or empty")
-    planned, names = [], set()
+        raise ScheduleError(f"{label}jobs is missing or empty")
     for slot, job in enumerate(jobs):
         if not isinstance(job, dict):
-            raise ScheduleError(f"slot {slot} is not an object")
-        name = _string(job.get("name"), f"slot {slot} name")
+            raise ScheduleError(f"{label}slot {slot} is not an object")
+        name = _string(job.get("name"), f"{label}slot {slot} name")
         if name in names:
             raise ScheduleError(f"{name!r} is scheduled twice")
         names.add(name)
         enabled = job.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ScheduleError(f"{name} enabled is not a boolean")
+        volume = _string(job.get("volume"), f"{name} volume")
+        receipt = job.get("receipt", "snapshot")
+        if receipt not in RECEIPTS:
+            raise ScheduleError(f"{name} receipt must be one of {', '.join(RECEIPTS)}")
+        if (volume == DUMP_VOLUME) != (receipt == "dump-manifest"):
+            raise ScheduleError(f"{name}: only the {DUMP_VOLUME} volume has a "
+                                f"dump-manifest receipt, and it must declare one")
         pinned = job.get("pinnedCron")
         if pinned is not None:
             # A disabled job never fires on its cron, so a pin cannot rebuild
@@ -449,15 +479,65 @@ def load_schedule_plan(path=SCHEDULES_FILE):
         else:
             cron = cron_for(slot, start_hour, slot_minutes)
             hour = int(cron.split()[1])
-            if hour >= NIGHT_END_HOUR:
-                raise ScheduleError(f"{name} would run at {cron}, past the night window")
-        planned.append({"name": name, "volume": _string(job.get("volume"), f"{name} volume"),
+            if hour >= end_hour:
+                raise ScheduleError(f"{name} would run at {cron}, past the "
+                                    f"{end_hour:02d}:00 end of its window")
+        planned.append({"name": name, "volume": volume,
                         "repository": _string(job.get("repository"), f"{name} repository"),
-                        "enabled": enabled, "cron": cron, "slot": slot,
-                        "pinned": pinned is not None,
+                        "enabled": enabled, "cron": cron, "slot": slot, "group": first,
+                        "receipt": receipt, "pinned": pinned is not None,
                         "retention": job.get("retention", retention)})
+    return start_hour, slot_minutes
+
+
+def load_schedule_plan(path=SCHEDULES_FILE):
+    """Read the declarative file and derive one cron per job, in slot order.
+
+    The order of `jobs` is the schedule: slot n runs at
+    `startHour + n * slotMinutes`. A disabled job may carry `pinnedCron`
+    instead: it keeps its slot in the order, but the applier holds it at that
+    exact cron. Keeping one number (slotMinutes) as the
+    only spacing input makes the stagger checkable instead of copied by hand.
+
+    `preUpdate` is a second group with the same shape, for the volumes of the
+    migrate-on-start apps (assets/migrating-units.json): it starts at local
+    midnight and must end before 01:00 local, so in both winter (UTC+1) and
+    summer (UTC+2) it runs after the 21:40 UTC logical dump and before podman
+    auto-update at 00:00-00:15 UTC (bead home-manager-832c.11.28.2.1.1).
+    """
+    with Path(path).open("r", encoding="utf-8") as handle:
+        raw = json.load(handle)
+    if not isinstance(raw, dict):
+        raise ScheduleError("the schedule file is not an object")
+    if raw.get("version") != SCHEDULES_VERSION:
+        raise ScheduleError(f"the schedule file is not version {SCHEDULES_VERSION}")
+    timezone = _string(raw.get("timezone"), "timezone")
+    retention = raw.get("retention", DEFAULT_RETENTION)
+    if not isinstance(retention, dict):
+        raise ScheduleError("retention is not an object")
+    planned, names = [], set()
+    start_hour, slot_minutes = _slots(raw, "", "daily", planned, names, retention,
+                                      NIGHT_END_HOUR, (0, NIGHT_END_HOUR - 1))
+    pre = raw.get("preUpdate")
+    if pre is not None:
+        if not isinstance(pre, dict):
+            raise ScheduleError("preUpdate is not an object")
+        _slots(pre, "preUpdate ", "preUpdate", planned, names, retention,
+               PRE_UPDATE_END_HOUR, (0, 0))
+    crons = [job["cron"] for job in planned if job["enabled"]]
+    if len(crons) != len(set(crons)):
+        raise ScheduleError("two jobs share a slot")
     return {"timezone": timezone, "startHour": start_hour,
             "slotMinutes": slot_minutes, "jobs": planned}
+
+
+def receipt_contract(name, path=SCHEDULES_FILE):
+    """The receipt `verify` demands for the job called `name`."""
+    for job in load_schedule_plan(path)["jobs"]:
+        if job["name"] == name:
+            return job["receipt"]
+    raise ReceiptError(f"{name!r} is not declared in {Path(path).name}, so it has no "
+                       f"receipt contract")
 
 
 def plan_schedule_changes(plan, jobs):
@@ -658,11 +738,17 @@ def verify_command(job, key, task_id):
     snapshot_id = _field(inner, result, task, "snapshot_id")
     if snapshot_id is None:
         snapshot_id = _field(inner, result, task, "snapshotId")
+    receipt = receipt_contract(before.get("name"))
     history = fetch_history(job, key, task)
-    files = read_snapshot(key, repo_id, snapshot_id)
+    files = None
+    if receipt == "dump-manifest":
+        if not isinstance(snapshot_id, str) or not SNAPSHOT_RE.fullmatch(snapshot_id):
+            raise ReceiptError("the task has no usable snapshot id")
+        files = read_snapshot(key, repo_id, snapshot_id)
     after = call("GET", f"/backups/{job}", key)
     return verify_receipt(job, before, task, task_id, snapshots, files,
-                          history=history, after=after, repository=repo_id)
+                          history=history, after=after, repository=repo_id,
+                          receipt=receipt)
 
 
 def main():

@@ -11,9 +11,13 @@ pre-update pass window.
 Reads the unit files only; no systemd needed.
 """
 import configparser
+import importlib.util
 import re
+import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parents[3]
 USER_UNITS = REPO / "systemd" / "user"
@@ -24,6 +28,15 @@ DUMP = "db-logical-backup.service"
 AUTO_UPDATE_START_MINUTE = 0
 # marble/city/orders/pre-update-pass.toml: 22:00-23:00 UTC.
 PRE_UPDATE_PASS = (22 * 60, 23 * 60)
+ASSETS = REPO / "marble" / "city" / "assets"
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("zerobyte_order", ASSETS / "zerobyte.py")
+zerobyte = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(zerobyte)
+# A dump run takes ~30 s and a Zerobyte copy of these volumes at most ~62 s
+# (measured 2026-12-01); the margins below are generous on both.
+DUMP_MINUTES = 10
+JOB_MINUTES = 5
 
 
 def unit(path):
@@ -58,6 +71,28 @@ class BackupBeforeAutoUpdateTest(unittest.TestCase):
         self.assertLess(minute, 24 * 60 + AUTO_UPDATE_START_MINUTE - 15, calendar)
         start, end = PRE_UPDATE_PASS
         self.assertFalse(start <= minute < end, calendar)
+
+    def test_pre_update_copies_follow_the_dump_and_precede_the_update_all_year(self):
+        # Bead 832c.11.28.2.1.1: Zerobyte's crons are local (Europe/Copenhagen),
+        # the host timers are UTC, so check both offsets on real dates.
+        calendar = unit(DUMP_TIMER).get("Timer", "OnCalendar")
+        hour, minute = map(int, re.fullmatch(r"\*-\*-\* (\d\d):(\d\d):00 UTC", calendar).groups())
+        plan = zerobyte.load_schedule_plan()
+        pre = [job for job in plan["jobs"] if job["group"] == "preUpdate"]
+        self.assertTrue(pre)
+        local = ZoneInfo(plan["timezone"])
+        for day in ("2026-01-15", "2026-03-29", "2026-07-15", "2026-10-25", "2026-12-01"):
+            # The update fires on `day` at 00:00-00:15 UTC; the dump the evening before.
+            update = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+            dump = update - timedelta(days=1) + timedelta(hours=hour, minutes=minute)
+            for job in pre:
+                cron_minute, cron_hour = map(int, job["cron"].split()[:2])
+                start = datetime.fromisoformat(day).replace(
+                    hour=cron_hour, minute=cron_minute, tzinfo=local).astimezone(timezone.utc)
+                self.assertGreaterEqual(start, dump + timedelta(minutes=DUMP_MINUTES),
+                                        (day, job["name"]))
+                self.assertLessEqual(start + timedelta(minutes=JOB_MINUTES), update,
+                                     (day, job["name"]))
 
     def test_the_dump_is_a_oneshot_so_after_waits_for_it_to_finish(self):
         service = unit(USER_UNITS / DUMP)

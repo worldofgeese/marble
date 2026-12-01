@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Desired Zerobyte job schedules. Slot order in `jobs` is the schedule: slot n runs at startHour + n * slotMinutes. Applied by `zerobyte.py schedules --apply` (bead home-manager-832c.8.2). A disabled job with `pinnedCron` keeps that exact cron instead of its slot: the Mother checkpoint job's cron is part of the binding mother_checkpoint.py approves, so changing it fails every checkpoint (bead home-manager-832c.8.9).",
+  "note": "Desired Zerobyte job schedules. Slot order in `jobs` is the schedule: slot n runs at startHour + n * slotMinutes. Applied by `zerobyte.py schedules --apply` (bead home-manager-832c.8.2). A disabled job with `pinnedCron` keeps that exact cron instead of its slot: the Mother checkpoint job's cron is part of the binding mother_checkpoint.py approves, so changing it fails every checkpoint (bead home-manager-832c.8.9). `receipt` is what `zerobyte.py verify` proves for the job: \"dump-manifest\" (the logical dump volume: manifest plus byte read-back) or \"snapshot\" (default, an app volume: the run and a non-empty snapshot).",
   "timezone": "Europe/Copenhagen",
   "startHour": 3,
   "slotMinutes": 6,
@@ -33,7 +33,8 @@
       "name": "Database Logical Backups - Daily",
       "volume": "Database Logical Backups",
       "repository": "Mother NAS",
-      "enabled": true
+      "enabled": true,
+      "receipt": "dump-manifest"
     },
     {
       "name": "Spacebot Data - Daily",
@@ -132,5 +133,43 @@
       "repository": "Mother NAS",
       "enabled": true
     }
-  ]
+  ],
+  "preUpdate": {
+    "note": "The volumes of the migrate-on-start apps (assets/migrating-units.json), copied again just before podman auto-update so every app the update recreates has an offsite receipt from the same evening. Local 00:00-01:00 is 23:00-00:00 UTC in winter and 22:00-23:00 UTC in summer: after the logical dump (systemd/user/db-logical-backup.timer, 21:40 UTC) and before the update (00:00-00:15 UTC). The daily jobs keep their 03:00 slots so a post-update copy still exists for daytime deploys (bead home-manager-832c.11.28.2.1.1).",
+    "startHour": 0,
+    "slotMinutes": 5,
+    "jobs": [
+      {
+        "name": "Database Logical Backups - Pre-update",
+        "volume": "Database Logical Backups",
+        "repository": "Mother NAS",
+        "enabled": true,
+        "receipt": "dump-manifest"
+      },
+      {
+        "name": "OpenClaw Data - Pre-update",
+        "volume": "OpenClaw Data",
+        "repository": "Mother NAS",
+        "enabled": true
+      },
+      {
+        "name": "Readeck Data - Pre-update",
+        "volume": "Readeck Data",
+        "repository": "Mother NAS",
+        "enabled": true
+      },
+      {
+        "name": "Home Assistant Config - Pre-update",
+        "volume": "Home Assistant Config",
+        "repository": "Mother NAS",
+        "enabled": true
+      },
+      {
+        "name": "Vaultwarden Data - Pre-update",
+        "volume": "Vaultwarden Data",
+        "repository": "Mother NAS",
+        "enabled": true
+      }
+    ]
+  }
 }

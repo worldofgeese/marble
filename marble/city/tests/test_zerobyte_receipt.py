@@ -21,6 +21,12 @@ spec = importlib.util.spec_from_file_location("zerobyte_receipt", ASSETS / "zero
 zerobyte = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(zerobyte)
 
+# The host dump script: the receipt's artifact set must name what it writes.
+spec = importlib.util.spec_from_file_location(
+    "db_backup_receipt", Path(__file__).resolve().parents[2] / "db-backup.py")
+db_backup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(db_backup)
+
 JOB = "ukQrVv-m"
 TASK = "task-1"
 SNAPSHOT = "abcdef12"
@@ -36,6 +42,7 @@ def state():
              for name in sorted(zerobyte.REQUIRED_ARTIFACTS)}
     manifest = {name: sha(data) for name, data in files.items()}
     job = {"shortId": JOB, "id": 20, "repository": {"shortId": "repo-one"},
+           "name": "Database Logical Backups - Daily",
            "lastBackupStatus": "success", "lastBackupAt": 2000}
     task = {"id": TASK, "kind": "backup", "status": "succeeded", "createdAt": 990,
             "input": {"kind": "backup", "scheduleId": 20, "scheduleShortId": JOB},
@@ -174,12 +181,18 @@ class ArtifactSetTest(unittest.TestCase):
     def test_every_live_database_has_native_artifacts(self):
         self.assertEqual(set(zerobyte.DATABASES), {
             "readeck", "miniflux", "tracearr", "joshu",
-            "blot-redis", "tracearr-redis"})
+            "blot-redis", "tracearr-redis", "vaultwarden"})
+        self.assertEqual(set(zerobyte.DATABASES), set(db_backup.PGSQL) | set(db_backup.REDIS)
+                         | set(db_backup.SQLITE))
+        for name in zerobyte.SQLITE_DATABASES:
+            self.assertIn(f"{name}.sqlite3", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertIn(f"{name}.info.json", zerobyte.REQUIRED_ARTIFACTS)
+            self.assertNotIn(f"{name}.dump", zerobyte.REQUIRED_ARTIFACTS)
         for name in zerobyte.REDIS_DATABASES:
             self.assertIn(f"{name}.rdb", zerobyte.REQUIRED_ARTIFACTS)
             self.assertIn(f"{name}.info.json", zerobyte.REQUIRED_ARTIFACTS)
             self.assertNotIn(f"{name}.dump", zerobyte.REQUIRED_ARTIFACTS)
-        for name in set(zerobyte.DATABASES) - zerobyte.REDIS_DATABASES:
+        for name in set(zerobyte.DATABASES) - zerobyte.REDIS_DATABASES - zerobyte.SQLITE_DATABASES:
             self.assertIn(f"{name}.dump", zerobyte.REQUIRED_ARTIFACTS)
             self.assertIn(f"{name}.bundle", zerobyte.REQUIRED_ARTIFACTS)
             self.assertNotIn(f"{name}.rdb", zerobyte.REQUIRED_ARTIFACTS)
@@ -237,6 +250,82 @@ class AsyncContractTest(unittest.TestCase):
         self.assertNotIn(("POST", f"/backups/{JOB}/run", False), calls)
 
 
+class SnapshotContractTest(unittest.TestCase):
+    """An app-volume job (receipt "snapshot", assets/zerobyte-schedules.json)."""
+
+    NAME = "OpenClaw Data - Pre-update"
+
+    def values(self):
+        job, task, snapshots, _, history = state()
+        job["name"] = self.NAME
+        snapshots[0].update(size=4096, summary={"total_files_processed": 12})
+        return job, task, snapshots, history
+
+    def test_a_clean_run_with_a_non_empty_snapshot_verifies(self):
+        job, task, snapshots, history = self.values()
+        receipt = zerobyte.verify_receipt(JOB, job, task, TASK, snapshots, None, history=history,
+                                          repository="repo-one", receipt="snapshot")
+        self.assertEqual((receipt["receipt"], receipt["files"], receipt["bytes"]),
+                         ("snapshot", 12, 4096))
+        self.assertNotIn("artifacts", receipt)
+
+    def test_an_empty_snapshot_is_rejected(self):
+        job, task, snapshots, history = self.values()
+        snapshots[0]["summary"]["total_files_processed"] = 0
+        with self.assertRaisesRegex(zerobyte.ReceiptError, "empty"):
+            zerobyte.verify_receipt(JOB, job, task, TASK, snapshots, None, history=history,
+                                    repository="repo-one", receipt="snapshot")
+        del snapshots[0]["summary"]
+        with self.assertRaises(zerobyte.ReceiptError):
+            zerobyte.verify_receipt(JOB, job, task, TASK, snapshots, None, history=history,
+                                    repository="repo-one", receipt="snapshot")
+
+    def test_the_task_checks_still_apply(self):
+        job, task, snapshots, history = self.values()
+        task["result"]["exitCode"] = 3
+        with self.assertRaises(zerobyte.ReceiptError):
+            zerobyte.verify_receipt(JOB, job, task, TASK, snapshots, None, history=history,
+                                    repository="repo-one", receipt="snapshot")
+
+    def test_an_unknown_contract_is_rejected(self):
+        job, task, snapshots, history = self.values()
+        with self.assertRaises(zerobyte.ReceiptError):
+            zerobyte.verify_receipt(JOB, job, task, TASK, snapshots, None, history=history,
+                                    repository="repo-one", receipt="trust-me")
+
+    def test_verify_command_never_dumps_an_app_volume(self):
+        job, task, snapshots, _ = self.values()
+        history = {"items": [{"id": TASK, "status": "succeeded", "outcome": "success",
+                              "createdAt": 990, "target": {
+                                  "kind": "backupSchedule", "scheduleShortId": JOB}}],
+                   "page": 1, "totalPages": 1}
+        paths = []
+
+        def fake_call(method, path, key, stream=False, timeout=zerobyte.READ_TIMEOUT):
+            paths.append(path)
+            if path == f"/backups/{JOB}":
+                return job
+            if path == f"/tasks/{TASK}":
+                return task
+            if path == "/tasks/history?kind=backup&page=1":
+                return history
+            if path == f"/repositories/repo-one/snapshots?backupId={JOB}":
+                return snapshots
+            raise AssertionError(f"unexpected API path {path}")
+
+        with patch.object(zerobyte, "call", side_effect=fake_call):
+            receipt = zerobyte.verify_command(JOB, "key", TASK)
+        self.assertEqual(receipt["receipt"], "snapshot")
+        self.assertFalse([path for path in paths if "/dump" in path])
+
+    def test_an_undeclared_job_has_no_contract(self):
+        job, task, snapshots, _ = self.values()
+        job["name"] = "Something - Ad hoc"
+        with patch.object(zerobyte, "call", side_effect=lambda *a, **k: job):
+            with self.assertRaisesRegex(zerobyte.ReceiptError, "not declared"):
+                zerobyte.verify_command(JOB, "key", TASK)
+
+
 def recorded_api(recorded, files):
     """A fake `call` serving the recorded live payloads (11.28.2.1)."""
     repo = recorded["job"]["repository"]["shortId"]
@@ -273,8 +362,12 @@ class RecordedPayloadTest(unittest.TestCase):
 
     def setUp(self):
         self.recorded = json.loads(RECORDED.read_text())
-        artifacts = {name: (name + "-bytes").encode("ascii")
-                     for name in self.recorded["manifest_artifacts"]}
+        # The recording predates the Vaultwarden SQLite dump (bead
+        # 832c.11.28.2.1.1); its names are added here like every other
+        # artifact's bytes. test_the_recorded_set_lacks_vaultwarden pins why.
+        names = set(self.recorded["manifest_artifacts"]) | {"vaultwarden.sqlite3",
+                                                            "vaultwarden.info.json"}
+        artifacts = {name: (name + "-bytes").encode("ascii") for name in sorted(names)}
         manifest = {"format": 1, "artifacts": {n: sha(d) for n, d in artifacts.items()}}
         self.files = dict(artifacts, **{"manifest.json": json.dumps(manifest).encode()})
         self.job = self.recorded["job"]["shortId"]
@@ -284,6 +377,17 @@ class RecordedPayloadTest(unittest.TestCase):
         with patch.object(zerobyte, "call",
                           side_effect=recorded_api(self.recorded, self.files)):
             return zerobyte.verify_command(self.job, "key", self.task)
+
+    def test_the_recorded_set_lacks_vaultwarden(self):
+        # A snapshot from before the SQLite dump existed cannot prove it.
+        for name in ("vaultwarden.sqlite3", "vaultwarden.info.json"):
+            self.files.pop(name)
+        manifest = json.loads(self.files["manifest.json"])
+        manifest["artifacts"] = {n: d for n, d in manifest["artifacts"].items()
+                                 if not n.startswith("vaultwarden.")}
+        self.files["manifest.json"] = json.dumps(manifest).encode()
+        with self.assertRaisesRegex(zerobyte.ReceiptError, "vaultwarden"):
+            self.run_verify()
 
     def test_job_object_has_no_task_history(self):
         self.assertNotIn("tasks", self.recorded["job_keys"])

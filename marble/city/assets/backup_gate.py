@@ -23,18 +23,28 @@ What it does not prove: that the backup restores, or that any artifact inside
 the snapshot is readable. `assets/zerobyte.py verify` reads the artifacts back
 byte for byte, which is far too slow for a step that run-step.py stops at 270 s;
 that proof belongs to the migration workflow (ticket home-manager-832c.8.4).
-The database dump inside "Database Logical Backups - Daily" is written at 23:30
-UTC and again just before podman auto-update (00:00-00:15 UTC), and copied in
-Zerobyte's night slots, so the snapshot time is an upper bound on the dump's own
-time, not its exact time.
+The database dump inside "Database Logical Backups" is written at 21:40 UTC and
+again just before podman auto-update (00:00-00:15 UTC), and copied in Zerobyte's
+pre-update and night slots, so the snapshot time is an upper bound on the dump's
+own time, not its exact time.
 
-The time to beat is the last commit on main that touched the bundle or the
-unit's systemd file, not the section's own last change: git cannot attribute a
-line inside one file to a unit without walking every revision, so a change to
-another app's section also moves the baseline. That is the safe direction, and
-it does cost something: a migrate-on-start change planned after any bundle
-commit is refused until the next daily receipt, which is what the refusal tells
-the model to wait for.
+The time to beat is the later of two moments (baseline()):
+- the last commit on main that touched the bundle or the unit's systemd file,
+  not the section's own last change: git cannot attribute a line inside one
+  file to a unit without walking every revision, so a change to another app's
+  section also moves the baseline. That is the safe direction;
+- the moment the running container last started (systemd's
+  ActiveEnterTimestamp on the host). git alone was the wrong baseline: podman
+  auto-update recreates a unit on a new image with no commit at all, and a
+  commit is not the moment it was deployed, so a receipt taken between a
+  commit and the restart, or before last night's update, copied data from
+  before the migration that is now live (bead home-manager-832c.11.28.2.1.1).
+A unit with no recorded start (never started this boot) keeps the git time.
+
+A unit's row may list more than one job for the same volume (the daily job
+and its "- Pre-update" copy, assets/zerobyte-schedules.json): the volume is
+covered when any of them has a fresh successful receipt, and every listed
+volume must be covered.
 
 Boundary with 8.4: this gates the UPDATE. 8.4 builds the migration: restoring
 that backup into a scratch container, rehearsing the new image against the copy
@@ -51,11 +61,15 @@ with AutoUpdate=registry moves its image under podman auto-update at night,
 outside any Marble step. This gate sees only what Marble deploys. On the host,
 systemd/user/podman-auto-update.service.d/20-backup-first.conf (ticket
 home-manager-832c.8.8) makes every auto-update write a fresh logical dump first
-and skips the whole update when that dump fails; that covers the PostgreSQL and
-redis data only, locally, with the offsite copy still after the update. The
-pre-update decision (ticket home-manager-832c.7.2), its holds (ticket
-home-manager-832c.6.3) and the per-unit fresh backup (ticket
-home-manager-832c.8.3) cover the rest of that window.
+and skips the whole update when that dump fails (local copy), and the Zerobyte
+"- Pre-update" jobs copy that evening's dump and every migrating app's volume
+offsite before the update. Nothing makes the update wait for those offsite
+copies: `backup_gate.py check` shows whether they landed.
+
+    backup_gate.py check   the verdict for every unit in migrating-units.json,
+                           as JSON; exit 0 allowed, 1 refused, 3 unavailable.
+                           Runs in the marble container (Zerobyte key, git
+                           origin/main, `ssh host` for the start times).
 
 Exit codes are the deploy step's; this module only raises Unavailable for
 infrastructure (no key, no answer, an unreadable answer) so a broken API can
@@ -63,6 +77,8 @@ never read as "no backup".
 """
 import json
 import re
+import subprocess
+import sys
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +99,7 @@ QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network"
                  "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
                  "kube": "-kube.service", "timer": ".timer"}
 UNIT = re.compile(r"^[\w@.-]+\.(service|timer|socket)$")
+REPO = Path(__file__).resolve().parents[3]
 EVIDENCE_KINDS = {
     "unit-text": {"kind", "anchor"},
     "repo-note": {"kind", "path", "quote"},
@@ -245,7 +262,8 @@ def receipts(unit, row, jobs_by_name, since):
     """(entries, lines, problems) for the jobs that must cover this unit.
 
     A job counts when Zerobyte reports its last backup as successful and that
-    backup finished at or after `since`. A job that does not exist, or a unit no
+    backup finished at or after `since`. Each listed volume needs one such job
+    (any of the jobs listed for it). A job that does not exist, or a unit no
     job covers, cannot be satisfied inside this pass: that is a refusal naming
     the missing coverage, not a skip.
     """
@@ -255,43 +273,64 @@ def receipts(unit, row, jobs_by_name, since):
                         f"(assets/migrating-units.json lists none), so no backup can be shown for it; "
                         f"provision a job for its volume and add it to that file.")
         return entries, lines, problems
+    volumes = {}
     for spec in row["backups"]:
-        job = jobs_by_name.get(spec["job"])
-        if job is None:
-            problems.append(f'the Zerobyte job "{spec["job"]}" (volume "{spec["volume"]}") does not exist, '
-                            f"so {unit} has no backup; restore that job and its schedule first.")
-            continue
-        when = job.get("lastBackupAt")
-        at = seconds(when) if isinstance(when, int) and not isinstance(when, bool) and when > 0 else None
-        status = job.get("lastBackupStatus")
-        cron = job.get("cronExpression")
-        fresh = status in SUCCESS_JOBS and at is not None and at >= since
-        entry = {"job": spec["job"], "volume": spec["volume"], "status": status, "at": at,
-                 "fresh": fresh}
-        if isinstance(cron, str) and cron.strip():
-            entry["cron"] = cron.strip()
-        entries.append(entry)
-        label = f'"{spec["job"]}" (volume "{spec["volume"]}")'
-        last = f"the last change to {unit}'s definition on main"
-        copies = job.get("volume")
-        copies = copies.get("name") if isinstance(copies, dict) else None
-        if isinstance(copies, str) and copies.strip() and copies != spec["volume"]:
-            problems.append(f"{label} copies the volume \"{copies}\", not "
-                            f"\"{spec['volume']}\", so it does not cover {unit}; point that job or "
-                            f"assets/migrating-units.json at the right volume.")
-            continue
-        if fresh:
-            lines.append(f"{label} has a successful receipt from {utc(at)}"
-                         + (f", newer than {utc(since)}, {last}" if since else ""))
-        elif at is None:
-            problems.append(f"{label} has no completed backup at all"
-                            + (f" ({last} was {utc(since)})" if since else "")
-                            + f", so nothing covers {unit}")
-        else:
-            schedule = f'; its schedule is "{entry["cron"]}"' if entry.get("cron") else ""
-            problems.append(f"the newest receipt for {label} is {utc(at)}"
-                            + (f", before {utc(since)}, {last}" if since else "") + schedule)
+        volumes.setdefault(spec["volume"], []).append(spec)
+    for volume, specs in volumes.items():
+        found, missing = [], []
+        for spec in specs:
+            entry, line, problem, wrong = _receipt(unit, spec, jobs_by_name, since)
+            if entry is not None:
+                entries.append(entry)
+            if wrong:
+                # A row naming the wrong volume is a bug in the asset: it is
+                # refused even when another job covers the volume.
+                problems.append(problem)
+                continue
+            (found if line else missing).append(line or problem)
+        if found:
+            lines.append(" or ".join(found))
+        elif missing:
+            problems.append("; ".join(missing))
     return entries, lines, problems
+
+
+def _receipt(unit, spec, jobs_by_name, since):
+    """(entry, line, problem, wrong_volume) for one listed job: exactly one of
+    line/problem is set."""
+    job = jobs_by_name.get(spec["job"])
+    if job is None:
+        return None, None, (f'the Zerobyte job "{spec["job"]}" (volume "{spec["volume"]}") does not '
+                            f"exist, so {unit} has no backup; restore that job and its schedule first"), False
+    when = job.get("lastBackupAt")
+    at = seconds(when) if isinstance(when, int) and not isinstance(when, bool) and when > 0 else None
+    status = job.get("lastBackupStatus")
+    cron = job.get("cronExpression")
+    fresh = status in SUCCESS_JOBS and at is not None and at >= since
+    entry = {"job": spec["job"], "volume": spec["volume"], "status": status, "at": at,
+             "fresh": fresh}
+    if isinstance(cron, str) and cron.strip():
+        entry["cron"] = cron.strip()
+    label = f'"{spec["job"]}" (volume "{spec["volume"]}")'
+    last = f"the baseline for {unit} (its last definition change on main or its last start)"
+    copies = job.get("volume")
+    copies = copies.get("name") if isinstance(copies, dict) else None
+    if isinstance(copies, str) and copies.strip() and copies != spec["volume"]:
+        entry["fresh"] = False
+        return entry, None, (f"{label} copies the volume \"{copies}\", not "
+                             f"\"{spec['volume']}\", so it does not cover {unit}; point that job or "
+                             f"assets/migrating-units.json at the right volume"), True
+    if fresh:
+        return entry, (f"{label} has a successful receipt from {utc(at)}"
+                       + (f", newer than {utc(since)}, {last}" if since else "")), None, False
+    if at is None:
+        return entry, None, (f"{label} has no completed backup at all"
+                             + (f" ({last} is {utc(since)})" if since else "")
+                             + f", so nothing covers {unit}"), False
+    schedule = f'; its schedule is "{entry["cron"]}"' if entry.get("cron") else ""
+    return entry, None, (f"the newest receipt for {label} is {utc(at)}"
+                         + (f", before {utc(since)}, {last}" if since else "") + schedule
+                         + (f" (status {status!r})" if status not in SUCCESS_JOBS else "")), False
 
 
 def evaluate(*, affected, determination, changed, since, text, previous, jobs, worktree):
@@ -317,7 +356,8 @@ def evaluate(*, affected, determination, changed, since, text, previous, jobs, w
               "checked": list(affected), "units": units}
     if problems:
         deadline = max((since[unit]["at"] for unit in affected), default=0)
-        beat = (f"newer than {utc(deadline)}, the last change to its definition on main"
+        beat = (f"newer than {utc(deadline)}, the latest baseline (a unit's last definition "
+                f"change on main or its last start)"
                 if deadline else "newer than the last change to its definition on main")
         report["message"] = ("Backup gate refused, so nothing was pushed. " + " ".join(problems) +
                              f" Run the named job (or wait for its scheduled slot) so its receipt is "
@@ -343,6 +383,113 @@ def unavailable(*, affected, determination, changed, since, error):
                         f"the deploy.")}
 
 
+def definition_time(unit, git_fn=None):
+    """When main last rewrote this unit's definition (see the module notes)."""
+    git_fn = git_fn or _git
+    out = git_fn("log", "-1", "--format=%ct", "origin/main", "--",
+                 BUNDLE, f"systemd/user/{unit}", f"systemd/user/{unit}.d")
+    return int(out) if out.strip().isdigit() else 0
+
+
+def _git(*args):
+    proc = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
+                          timeout=60)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _ssh_host(script, timeout=60):
+    return subprocess.run(["ssh", "host", script], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=timeout)
+
+
+def started(units, host_fn=None):
+    """unit -> when its current run began on the host (seconds), or 0 when
+    systemd records no start. Raises Unavailable when the host cannot answer."""
+    host_fn = host_fn or _ssh_host
+    units = list(units)
+    if not units:
+        return {}
+    if not all(UNIT.match(unit) for unit in units):
+        raise Unavailable("a unit name is invalid")
+    script = ("systemctl --user show -p Id -p ActiveEnterTimestamp --timestamp=unix "
+              + " ".join(units))
+    try:
+        proc = host_fn(script, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unavailable(f"the host did not answer systemctl: {e}") from e
+    out = proc.stdout.decode(errors="replace") if isinstance(proc.stdout, bytes) else proc.stdout
+    if proc.returncode != 0:
+        raise Unavailable(f"systemctl show failed on the host (exit {proc.returncode})")
+    found, current = {}, {}
+    for line in (out or "").splitlines() + [""]:
+        if not line.strip():
+            if "Id" in current:
+                stamp = current.get("ActiveEnterTimestamp", "")
+                match = re.fullmatch(r"@(\d+)", stamp)
+                if stamp and not match:
+                    raise Unavailable(f"{current['Id']}: unreadable start time {stamp!r}")
+                found[current["Id"]] = int(match[1]) if match else 0
+            current = {}
+            continue
+        name, _, value = line.partition("=")
+        current[name] = value.strip()
+    missing = [unit for unit in units if unit not in found]
+    if missing:
+        raise Unavailable(f"systemctl show returned nothing for {', '.join(missing)}")
+    return found
+
+
+def baseline(units, git_fn=None, host_fn=None):
+    """unit -> {"at", "why"}: the later of main's last change to its definition
+    and its last start on the host. Raises Unavailable (host unreadable)."""
+    starts = started(units, host_fn)
+    since = {}
+    for unit in units:
+        defined, start = definition_time(unit, git_fn), starts[unit]
+        if start > defined:
+            since[unit] = {"at": start, "defined": defined, "started": start,
+                           "why": f"{unit} last started at {utc(start)} (after the last change "
+                                  f"to its definition on main)"}
+        else:
+            since[unit] = {"at": defined, "defined": defined, "started": start,
+                           "why": f"the last change to {unit}'s definition on main"}
+    return since
+
+
+def check(determination=None, jobs_fn=None, git_fn=None, host_fn=None):
+    """The verdict for every migrating unit, as if a deploy recreated them all."""
+    rows = determination or load()
+    affected = sorted(rows)
+    why = {unit: "backup_gate.py check asks about every migrating unit" for unit in affected}
+    try:
+        since = baseline(affected, git_fn, host_fn)
+    except Unavailable as e:
+        empty = {unit: {"at": 0, "why": "unknown"} for unit in affected}
+        return unavailable(affected=affected, determination=rows, changed=why, since=empty,
+                           error=str(e))
+    try:
+        live = (jobs_fn or jobs)()
+    except Unavailable as e:
+        return unavailable(affected=affected, determination=rows, changed=why, since=since,
+                           error=str(e))
+    text = sections((REPO / BUNDLE).read_text(errors="replace"))
+    user = REPO / "systemd" / "user"
+    for unit in affected:
+        if unit not in text and (user / unit).is_file():
+            text[unit] = (user / unit).read_text(errors="replace")
+    return evaluate(affected=affected, determination=rows, changed=why, since=since, text=text,
+                    previous=text, jobs=live, worktree=REPO)
+
+
+def main(argv):
+    if argv != ["check"]:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    report = check()
+    print(json.dumps(report, indent=1, sort_keys=True))
+    return {"allowed": 0, "refused": 1}.get(report["state"], 3)
+
+
 def seconds(value):
     """A Zerobyte timestamp in seconds."""
     return value // 1000 if value >= MILLISECONDS else value
@@ -354,3 +501,7 @@ def utc(value):
 
 def flat(text):
     return " ".join(str(text).split())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

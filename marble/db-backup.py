@@ -12,9 +12,13 @@ written last, so a failed run never leaves a verified-looking directory.
                                containers and compare row counts
 
 PostgreSQL databases use `pg_dump -Fc` plus globals, a recovery catalog and a
-bundle.  Redis databases use an RDB snapshot plus INFO.  Restore tests run
-with `--network none` against the same image the live container uses, so a
-dump is never called proof until it has been restored.
+bundle.  Redis databases use an RDB snapshot plus INFO.  SQLite databases
+(vaultwarden) use SQLite's online backup API, which copies a consistent
+snapshot of a live database in WAL mode under a read transaction, plus an
+integrity check and row counts.  Restore tests run with `--network none`
+against the same image the live container uses, so a dump is never called
+proof until it has been restored; an SQLite copy is restored by opening it
+and repeating the integrity check and the row counts.
 
 Secrets are read only inside the database containers.  A redis password is
 passed as an environment reference, never as an argv value on the host.
@@ -27,6 +31,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -85,6 +90,17 @@ PGSQL = {
 REDIS = {
     "blot-redis": {"container": "blot-redis", "auth": False},
     "tracearr-redis": {"container": "tracearr-redis", "auth": True},
+}
+
+# SQLite databases are files inside the app's volume.  The host user owns the
+# rootless volume (container root maps to it), so the online backup API reads
+# the live file directly; nothing is written into the app's volume.  Vaultwarden's
+# own `vaultwarden backup` (VACUUM INTO) is the same consistency guarantee but
+# can only write db_<time>.sqlite3 into /data, the live volume, which would
+# then need deleting there.  `tables` are the proof row counts.
+SQLITE = {
+    "vaultwarden": {"volume": "openclaw_vaultwarden_data", "file": "db.sqlite3",
+                    "tables": ("users", "ciphers", "folders", "organizations")},
 }
 
 CATALOG_SQL = r"""
@@ -357,6 +373,73 @@ def dump_redis(name, spec, stage):
                           f"{name}.info.json": sha256(stage / f"{name}.info.json")}}
 
 
+def sqlite_proof(connection, spec):
+    """(integrity, counts) read from one open SQLite connection."""
+    integrity = [row[0] for row in connection.execute("PRAGMA integrity_check")]
+    counts = {table: connection.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+              for table in spec["tables"]}
+    return integrity, counts
+
+
+def sqlite_source(spec):
+    mount = podman("volume", "inspect", spec["volume"], "--format", "{{.Mountpoint}}",
+                   text=True).strip()
+    source = Path(mount) / spec["file"]
+    if not source.is_file():
+        raise Failure(f"{source} is missing")
+    return source
+
+
+def dump_sqlite(name, spec, stage, source=None):
+    started = time.monotonic()
+    source = Path(source) if source else sqlite_source(spec)
+    target = stage / f"{name}.sqlite3"
+    # mode=ro: this process never writes the live database; in WAL mode the
+    # reader still maps the -shm file the app keeps, which is how SQLite
+    # readers share a live database.
+    live = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=60)
+    copy = sqlite3.connect(target)
+    try:
+        live.backup(copy)
+        version = live.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error as exc:
+        raise Failure(f"{name}: sqlite backup failed: {exc}") from None
+    finally:
+        live.close()
+    try:
+        copy.execute("PRAGMA journal_mode=DELETE")
+        integrity, counts = sqlite_proof(copy, spec)
+    except sqlite3.Error as exc:
+        raise Failure(f"{name}: the copy cannot be proven: {exc}") from None
+    finally:
+        copy.close()
+    if integrity != ["ok"]:
+        raise Failure(f"{name}: the copy fails PRAGMA integrity_check: {integrity[:5]}")
+    os.chmod(target, 0o600)
+    info = {"sqlite_version": sqlite3.sqlite_version, "user_version": version,
+            "integrity": "ok", "counts": counts, "bytes": target.stat().st_size}
+    write_atomic(stage / f"{name}.info.json",
+                 json.dumps(info, indent=1, sort_keys=True).encode() + b"\n")
+    log(f"{name}: sqlite {info['bytes']} B, {counts} in {time.monotonic() - started:.1f}s")
+    return {"kind": "sqlite", "proof": counts,
+            "artifacts": {f"{name}.sqlite3": sha256(target),
+                          f"{name}.info.json": sha256(stage / f"{name}.info.json")}}
+
+
+def restore_sqlite(name, spec, entry, current, proof):
+    """Open the published copy read-only and repeat the integrity check and the
+    row counts the dump recorded."""
+    copy = sqlite3.connect(f"file:{current / (name + '.sqlite3')}?mode=ro", uri=True)
+    try:
+        integrity, counts = sqlite_proof(copy, spec)
+    finally:
+        copy.close()
+    ok = integrity == ["ok"] and counts == entry["proof"]
+    proof[name] = {"ok": ok, "expected": entry["proof"], "actual": counts,
+                   "integrity": integrity[:5]}
+    log(f"{name}: reopened {counts} (expected {entry['proof']}, integrity {integrity[:1]})")
+
+
 def backup(root):
     current, stage = root / CURRENT, root / TMP
     for path in (current, stage):
@@ -378,6 +461,8 @@ def backup(root):
             databases[name] = dump_postgres(name, spec, stage)
         for name, spec in REDIS.items():
             databases[name] = dump_redis(name, spec, stage)
+        for name, spec in SQLITE.items():
+            databases[name] = dump_sqlite(name, spec, stage)
 
         artifacts = {path.name: sha256(path) for path in sorted(stage.iterdir())
                      if path.name != MANIFEST}
@@ -571,6 +656,8 @@ def restore_test(root):
             if entry["kind"] == "postgres":
                 restore_postgres(name, {**PGSQL[name], "name": name}, entry,
                                  current, results)
+            elif entry["kind"] == "sqlite":
+                restore_sqlite(name, SQLITE[name], entry, current, results)
             else:
                 restore_redis(name, REDIS[name], entry, current, results)
         ok = all(item["ok"] for item in results.values())
