@@ -7,11 +7,15 @@ which holds the 15 root-failed passes of the 360 review and the 18-hour
 ma-h3jwh. No call reaches podman or Telegram.
 """
 import contextlib
+import hashlib
+import hmac
 import importlib.util
 import io
 import json
 import sys
+import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -180,6 +184,96 @@ class MissedWindow(unittest.TestCase):
                                          [("post-update-pass", "05:15", "07:00")])
         self.assertEqual([(f, watchdog.show(b), watchdog.show(e), busy) for f, b, e, busy in missed],
                          [("post-update-pass", "2026-12-01 05:15 UTC", "2026-12-01 07:00 UTC", [])])
+
+
+class Deadman(unittest.TestCase):
+    """kypris-deadman's own cron is watched from here (bead home-manager-832c.12.6.2)."""
+    NOW = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+
+    def status(self, minutes_ago):
+        last = int((self.NOW - timedelta(minutes=minutes_ago)).timestamp())
+        return lambda: {"ok": True, "last_check": last, "senders": []}
+
+    @staticmethod
+    def failing(code=None):
+        def status():
+            if code:
+                raise urllib.error.HTTPError(watchdog.DEADMAN_URL, code, "x", {}, None)
+            raise urllib.error.URLError("no route")
+        return status
+
+    def test_fresh_cron_is_quiet(self):
+        self.assertIsNone(watchdog.check_deadman(self.NOW, {}, self.status(4)))
+
+    def test_cron_older_than_30_min_alarms(self):
+        self.assertIsNone(watchdog.check_deadman(self.NOW, {}, self.status(29)))
+        loud, clear = watchdog.check_deadman(self.NOW, {}, self.status(31))
+        self.assertIn("last ran its cron at 2026-12-01 11:29 UTC, 31 min ago", loud)
+        self.assertIn("runs its cron again", clear)
+
+    def test_never_ran(self):
+        loud, _ = watchdog.check_deadman(self.NOW, {}, lambda: {"last_check": 0})
+        self.assertIn("never ran its cron", loud)
+
+    def test_one_failed_read_is_quiet_two_alarm(self):
+        state = {}
+        self.assertIsNone(watchdog.check_deadman(self.NOW, state, self.failing(401)))
+        self.assertEqual(state[watchdog.DEADMAN_MISSES], 1)
+        loud, _ = watchdog.check_deadman(self.NOW, state, self.failing(401))
+        self.assertIn("failed on 2 watchdog runs in a row (HTTP 401)", loud)
+        self.assertIn("bot token", loud)
+        self.assertIsNotNone(watchdog.check_deadman(self.NOW, state, self.failing()))
+
+    def test_a_good_read_resets_the_count(self):
+        state = {}
+        watchdog.check_deadman(self.NOW, state, self.failing())
+        watchdog.check_deadman(self.NOW, state, self.status(1))
+        self.assertNotIn(watchdog.DEADMAN_MISSES, state)
+        self.assertIsNone(watchdog.check_deadman(self.NOW, state, self.failing()))
+
+    def test_status_uses_the_ping_hmac_and_user_agent(self):
+        seen = {}
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(request, timeout):
+            seen["url"], seen["headers"] = request.full_url, dict(request.header_items())
+            return Response(b'{"last_check": 5}')
+        with patch.object(watchdog.urllib.request, "urlopen", urlopen):
+            self.assertEqual(watchdog.deadman_status("tok")["last_check"], 5)
+        key = hmac.new(b"tok", b"deadman-heartbeat", hashlib.sha256).hexdigest()
+        self.assertEqual(seen["url"], watchdog.DEADMAN_URL + "/status")
+        self.assertEqual(seen["headers"]["Authorization"], f"Bearer {key}")
+        self.assertNotIn("Python-urllib", seen["headers"]["User-agent"])
+
+    def test_rehearsal_one_alert_then_one_clear(self):
+        """main() on three hourly runs: stale cron -> loud, still stale -> nothing,
+        fresh -> silent clear. Factory checks all well; nothing reaches podman."""
+        sent = []
+        runs = [(self.NOW, 45), (self.NOW + timedelta(hours=1), 105),
+                (self.NOW + timedelta(hours=2), 3)]
+        with tempfile.TemporaryDirectory() as tmp:
+            for now, ago in runs:
+                last = int((now - timedelta(minutes=ago)).timestamp())
+                with patch.object(watchdog, "STATE", Path(tmp) / "state.json"), \
+                        patch.object(watchdog, "check", lambda now: {"stale": None}), \
+                        patch.object(watchdog, "bot_token", lambda: "tok"), \
+                        patch.object(watchdog, "deadman_status", lambda t, last=last: {"last_check": last}), \
+                        patch.object(watchdog, "send", lambda t, text, silent: sent.append((text, silent)) or True), \
+                        patch.dict(watchdog.os.environ, {"MARBLE_WATCHDOG_NOW": now.isoformat()}), \
+                        patch.object(sys, "argv", ["marble-watchdog.py"]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(watchdog.main(), 0)
+            self.assertEqual(json.loads((Path(tmp) / "state.json").read_text()), {})
+        self.assertEqual(len(sent), 2, sent)
+        self.assertIn("kypris-deadman last ran its cron", sent[0][0])
+        self.assertFalse(sent[0][1])
+        self.assertEqual(sent[1], ("Marble: the dead-man checker kypris-deadman runs its cron again.", True))
 
 
 if __name__ == "__main__":

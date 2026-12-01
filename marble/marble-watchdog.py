@@ -19,7 +19,12 @@ the factory container. It speaks when:
   home-manager-832c.11.17.1; ma-h3jwh, open 18 h, ate the 2026-11-27 22:00
   window unseen). It names the workflows that were open then;
 - `human` mail has waited unsent for an hour (the relay isn't sending);
-- it can't reach the factory (`podman exec marble` fails or hangs).
+- it can't reach the factory (`podman exec marble` fails or hangs);
+- the off-host dead-man checker (Cloudflare Worker kypris-deadman, AGENTS.md
+  "Dead-man heartbeat") last ran its 5-minute cron over 30 minutes ago, or
+  its GET /status failed on 2 runs in a row (Worker deleted, or the bot
+  token changed so its HMAC no longer matches): nothing else watches the
+  watcher (bead home-manager-832c.12.6.2).
 
 Each problem gets one loud message, a repeat each day while it lasts, and one
 silent message when it clears. While the factory is unreachable, the other two
@@ -33,6 +38,8 @@ fails. Rehearsal only: MARBLE_WATCHDOG_NOW=<ISO time> sets the clock, and the
 watchdog reads the history as it stood then. `--dry-run` prints what it would
 say and sends and saves nothing.
 """
+import hashlib
+import hmac
 import json
 import os
 import shlex
@@ -57,6 +64,10 @@ ORDERS = Path(__file__).resolve().parent / "city" / "orders"
 MAIL_WAIT = timedelta(hours=1)
 REPEAT = timedelta(hours=24)
 TIMEOUT = 90  # seconds per call into the factory
+DEADMAN_URL = "https://kypris-deadman.crimson-thunder-f4a5.workers.dev"
+DEADMAN_STALE = timedelta(minutes=30)  # six missed */5 cron runs
+DEADMAN_FAILS = 2  # runs in a row whose GET /status failed
+DEADMAN_MISSES = "deadman-misses"  # state key: that count, not a problem
 STATE = Path(os.environ.get("STATE_DIRECTORY")
              or Path.home() / ".local/state/marble-watchdog") / "state.json"
 
@@ -258,6 +269,53 @@ def check(now):
     return found
 
 
+def deadman_status(token):
+    """GET /status from kypris-deadman, authenticated like deadman-ping.py."""
+    key = hmac.new(token.encode(), b"deadman-heartbeat", hashlib.sha256).hexdigest()
+    request = urllib.request.Request(f"{DEADMAN_URL}/status", headers={
+        "Authorization": f"Bearer {key}",
+        # workers.dev answers Python-urllib's default User-Agent with 403.
+        "User-Agent": "marble-watchdog/1",
+    })
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def check_deadman(now, state, status):
+    """(loud, silent) when kypris-deadman's cron stopped, else None.
+
+    `status` returns the Worker's /status JSON or raises. A failed read only
+    alarms on the DEADMAN_FAILS-th run in a row (count kept in `state`), so
+    one network blip says nothing."""
+    clear = "Marble: the dead-man checker kypris-deadman runs its cron again."
+    try:
+        body = status()
+        last = int(body["last_check"])
+    except Exception as e:  # noqa: BLE001 - any failure to read it is the finding
+        reason = getattr(e, "code", None)
+        reason = f"HTTP {reason}" if reason else type(e).__name__
+        misses = state.get(DEADMAN_MISSES, 0) + 1
+        state[DEADMAN_MISSES] = misses
+        if misses < DEADMAN_FAILS:
+            return None if "deadman" not in state else (
+                f"Marble: {DEADMAN_URL}/status fails ({reason}).", clear)
+        return (
+            f"Marble: the dead-man checker's {DEADMAN_URL}/status failed on {misses} "
+            f"watchdog runs in a row ({reason}). If the Worker is gone, nothing off "
+            "loving-kypris notices the host or Marble dying; a 401 means the bot token "
+            "changed: re-run deadman/deploy.sh from mahakala.", clear)
+    state.pop(DEADMAN_MISSES, None)
+    when = datetime.fromtimestamp(last, timezone.utc)
+    if now - when < DEADMAN_STALE:
+        return None
+    since = (f"last ran its cron at {show(when)}, "
+             f"{(now - when).total_seconds() / 60:.0f} min ago" if last else "never ran its cron")
+    return (
+        f"Marble: the dead-man checker kypris-deadman {since}, so nothing off "
+        "loving-kypris notices the host or Marble dying. Check its cron trigger: "
+        "`cf workers` on mahakala, or re-run deadman/deploy.sh.", clear)
+
+
 def send(token, text, silent):
     payload = json.dumps({
         "chat_id": CHAT_ID,
@@ -279,10 +337,15 @@ def send(token, text, silent):
 
 
 def bot_token():
-    out = subprocess.run(
-        ["podman", "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", SECRET],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-    return out.stdout.strip()
+    """The bot token, or None when the Podman secret can't be read."""
+    try:
+        out = subprocess.run(
+            ["podman", "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", SECRET],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=TIMEOUT)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"marble-watchdog: cannot read the bot token ({type(e).__name__})", file=sys.stderr)
+        return None
+    return out.stdout.strip() or None
 
 
 def run(now, state, found, send_message):
@@ -312,20 +375,29 @@ def main():
     now = (parse_time(os.environ["MARBLE_WATCHDOG_NOW"]) if os.environ.get("MARBLE_WATCHDOG_NOW")
            else datetime.now(timezone.utc))
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    before = json.dumps(state, sort_keys=True)
     found = check(now)
+    token = bot_token()  # also the dead-man checker's HMAC key
+
+    def status():
+        if not token:
+            raise LookupError("no bot token")
+        return deadman_status(token)
+    found["deadman"] = check_deadman(now, state, status)
     if "--dry-run" in sys.argv[1:]:
         for problem, texts in found.items():
             print(f"marble-watchdog: {problem}: {texts[0] if texts else 'ok'}")
         return 0
-    if not any(found.values()) and not state:
+    ok = True
+    if any(found.values()) or any(k in found for k in state):
+        ok = run(now, state, found, lambda text, silent: bool(token) and send(token, text, silent))
+    else:
         print("marble-watchdog: all well")
-        return 0
-    token = bot_token()
-    ok = run(now, state, found, lambda text, silent: send(token, text, silent))
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1) + "\n")
-    tmp.replace(STATE)
+    if json.dumps(state, sort_keys=True) != before:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=1) + "\n")
+        tmp.replace(STATE)
     return 0 if ok else 1
 
 
