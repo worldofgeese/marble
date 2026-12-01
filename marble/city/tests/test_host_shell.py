@@ -9,6 +9,7 @@ the file beside the install and through `logger -t marble-ro` (journald on
 mother). They do not touch mother and need no key.
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -129,6 +130,17 @@ class HostShellGrammar(unittest.TestCase):
         self.run_wrapper("uptime")
         self.assertRegex(self.journal_lines()[0],
                          r"^-t marble-ro -p auth\.info -- \S+ uptime$")
+
+    def test_durable_copy_keeps_the_journal_tag(self):
+        # DSM journald is volatile; mother's syslog-ng rule is the durable copy
+        # (bead home-manager-832c.12.12.1), so it must select the tag the
+        # wrapper logs under and write outside the volatile journal.
+        rule = (WRAPPER.parents[2] / "mother" / "marble-ro.syslog-ng.conf").read_text()
+        tag = re.search(r"logger -t (\S+)", WRAPPER.read_text()).group(1)
+        self.assertIn(f'program("{tag}" type(string))', rule)
+        self.assertIn('file("/volume1/homes/.marble-audit/marble-ro.log"', rule)
+        self.assertRegex(rule, r"log \{ source\(src\); filter\(f_marble_ro\); "
+                               r"destination\(d_marble_ro\); \}")
 
     def test_crlf_cannot_forge_a_line(self):
         forged = "2026-01-01T00:00:00Z taohansen uptime"
