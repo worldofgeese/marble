@@ -59,10 +59,12 @@ PROOF_FORMAT = 2
 FORMAT = 3
 
 # Tables a restore must bring back: ordinary and partitioned tables outside the
-# system schemas and TimescaleDB's own catalog schemas (CREATE EXTENSION makes
-# those in the scratch database, so they are not the dump's to prove). Hypertable
-# chunks in _timescaledb_internal hold data and are counted.
-TABLE_SCHEMA_SKIP = r"^(pg_|information_schema$|_?timescaledb(?!_internal$))"
+# system schemas and TimescaleDB's schemas. CREATE EXTENSION makes the catalog
+# tables in the scratch database, and chunk names in _timescaledb_internal are
+# not stable across a restore: on 2026-12-01 two chunks of tracearr's 1075 came
+# back as one `_hyper_4_<n>_chunk_compressed` under a new name. The hypertables'
+# data is proven by the row counts and the `hypertables` count instead.
+TABLE_SCHEMA_SKIP = r"^(pg_|information_schema$|_?timescaledb)"
 PG_TABLES_SQL = (
     "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
     "WHERE c.relkind IN ('r','p') "

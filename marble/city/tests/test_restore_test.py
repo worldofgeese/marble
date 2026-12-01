@@ -181,8 +181,9 @@ class TableCountTest(unittest.TestCase):
         {"schema": "pg_toast", "name": "pg_toast_1", "kind": "t"},
     ]}
 
-    def test_the_catalog_counts_data_tables_and_chunks_only(self):
-        self.assertEqual(db_backup.catalog_tables(self.CATALOG), 4)
+    def test_the_catalog_counts_the_apps_tables_only(self):
+        # Chunk names are not stable across a restore; timescale schemas are skipped.
+        self.assertEqual(db_backup.catalog_tables(self.CATALOG), 3)
 
     def test_the_sql_skips_the_same_schemas(self):
         self.assertIn(db_backup.TABLE_SCHEMA_SKIP, db_backup.PG_TABLES_SQL)
