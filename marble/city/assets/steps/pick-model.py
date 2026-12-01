@@ -6,36 +6,45 @@ Passes run only on free models, through OpenCode. The candidates, in order:
 
 1. OpenCode Zen with no key: DeepSeek V4.1 Flash Free, then the other free Zen
    models, newest first. Without a key, OpenCode lists only free Zen models.
-2. The OmniRoute gateway (key factory_omniroute_api_key, mode 0400): one model,
-   `marble-free`. That key may reach only the `marble-free` combo, and the combo
-   routes only free upstream models (omniroute-free.json, omniroute-free.py).
-3. The NVIDIA API catalog (key nvidia_api_key): the models in FALLBACKS, in
-   order. Each one did a whole classify in a probe before it went on the list.
-   The catalog's trial endpoints have rate limits and send no bill.
-4. The Groq free tier (key groq_api_key): gpt-oss-120b first, then Qwen3.8 27B.
-   Groq caps each model per day and each minute, so one cap never covers the
-   other id (bead home-manager-832c.10.4).
-5. Google AI Studio's free tier (key omniroute_gemini_key): Flash 3 Preview,
-   then Flash Lite 3.1. The free tier caps each model on its own counters.
-6. The Cohere trial tier (key omniroute_cohere_key): Command A, then Command R
-   Plus. One monthly token pool covers both ids.
-7. The Kilo Gateway free tier (key omniroute_kilo_key): Kilo's free router,
-   then Nemotron 3.5 Lightning, each on its own bucket.
+2. The OmniRoute gateway's combo, `omniroute/marble-free`: the combo routes
+   only free upstream models (omniroute-free.json, omniroute-free.py).
+3. The NVIDIA API catalog: the models in FALLBACKS, in order. Each one did a
+   whole classify in a probe before it went on the list. The catalog's trial
+   endpoints have rate limits and send no bill.
+4. The Groq free tier: gpt-oss-120b first, then Qwen3.8 27B. Groq caps each
+   model per day and each minute, so one cap never covers the other id (bead
+   home-manager-832c.10.4).
+5. Google AI Studio's free tier: Flash 3 Preview, then Flash Lite 3.1. The
+   free tier caps each model on its own counters.
+6. The Cohere trial tier: Command A, then Command R Plus. One monthly token
+   pool covers both ids.
+7. The Kilo Gateway free tier: Kilo's free router, then Nemotron 3.5
+   Lightning, each on its own bucket.
+8. Cloudflare Workers AI's free allocation: Llama 3.3 70B, then Qwen 2.5
+   Coder. One account-wide neuron pool covers both.
 
-The order is Zen, then the gateway, then NVIDIA direct, then Groq, Gemini,
-Cohere and Kilo direct (spec: "Free inference through OmniRoute"). A gateway with nothing free left answers with its own
-error shape; that is a short outage of the combo, not a long limit, so the pick
-falls through to the next provider and the next pass retries the gateway. When
-the gateway serves the pass, the pick asks it which upstream answered and
-records that `model` field in the pass dir (model-proof.json) and as
-marble.model.served, so the Report shows what actually ran.
+Every provider after Zen is reached through the gateway (bead
+home-manager-832c.10.23): the pass mounts one inference key,
+factory_omniroute_api_key, and opencode.json holds one provider block,
+`omniroute`. The key may name the combo and each allowlist model, so the pick
+still tries one provider at a time, as `omniroute/<provider>/<model>` (for
+example `omniroute/groq/openai/gpt-oss-120b`); the provider keys live in the
+gateway, never in the pass. Quota blocks and `gone` keep the plain
+`<provider>/<model>` id, so a block recorded before the move still applies.
 
-The pick reads each provider's list (`opencode models <provider> --verbose`:
-its free, active models) and sends a candidate one probe request (`opencode
-run`). A provider the gateway serves through its combo (`combo_only` in
-omniroute-free.json, such as Cloudflare Workers AI) is skipped with a line of
-reason, because it has no OpenCode block to read. A candidate that fails the
-probe moves the pick to the next one. A
+A gateway with nothing free left answers with its own error shape; that is a
+short outage of the combo, not a long limit, so the pick falls through to the
+next provider and the next pass retries the gateway. When the gateway serves
+the pass, the pick asks it which upstream answered and records that `model`
+field in the pass dir (model-proof.json) and as marble.model.served, so the
+Report shows what actually ran.
+
+The pick reads the lists (`opencode models <provider> --verbose`: free, active
+models; once for Zen, once for the gateway) and sends a candidate one probe
+request (`opencode run`). A provider the definitions name `combo_only` in
+omniroute-free.json reaches the pass only through the combo, so it is skipped
+with a line of reason (none is, since bead home-manager-832c.10.23). A
+candidate that fails the probe moves the pick to the next one. A
 quota, rate or timeout failure on Zen skips the other Zen models too, because
 one free limit covers all of them. When every candidate fails, the pass ends
 with nothing changed and no message: the next pass is the retry. When no
@@ -118,15 +127,18 @@ PROVIDERS = [
     # catalog lists as free chat models that answered a probe: the 70B Llama is
     # the strongest chat model there (the catalog puts it at roughly 150
     # responses a day) and Qwen 2.5 Coder is the coding model that returns
-    # `tool_calls`. The provider is served through the combo only (combo_only in
-    # omniroute-free.json): its executor builds `<url>/<account>/ai/...` and the
-    # marble container mounts neither Cloudflare secret, so `opencode models
-    # cloudflare-ai` has nothing to read and the pick skips it below.
+    # `tool_calls`. Like every provider after the gateway's combo, the pick
+    # reaches it through the gateway (omniroute/cloudflare-ai/@cf/...), whose
+    # executor holds the account id and token.
     ("cloudflare-ai", "Cloudflare Workers AI", True,
      ["cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"]),
 ]
 MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
+# The OpenCode provider that reaches every listed provider (bead
+# home-manager-832c.10.23). A provider with no model list (Zen) is OpenCode's
+# own and needs no key; every other provider is a gateway route.
+GATEWAY = "omniroute"
 # The gateway's definitions file: it names the providers the gateway serves only
 # through its combo (combo_only), which the pick cannot call directly.
 DEFS = Path(__file__).resolve().parents[1] / "omniroute-free.json"
@@ -186,8 +198,34 @@ def _parse_stamp(value):
     return parsed.astimezone(timezone.utc)
 
 
+def ref_of(model):
+    """The plain `<provider>/<model>` id of an OpenCode model id.
+
+    A gateway route (`omniroute/groq/openai/gpt-oss-120b`) names the provider
+    behind the gateway; its plain id is the PROVIDERS entry. The combo
+    (`omniroute/marble-free`) and Zen ids are their own plain ids.
+    """
+    head, _, rest = model.partition("/")
+    return rest if head == GATEWAY and "/" in rest else model
+
+
+def opencode_provider(provider):
+    """The OpenCode provider a PROVIDERS entry is called through."""
+    listing = next((p[3] for p in PROVIDERS if p[0] == provider), None)
+    return provider if provider == GATEWAY or listing is None else GATEWAY
+
+
+def route(provider, ref):
+    """The OpenCode model id for one allowlist ref of a provider."""
+    via = opencode_provider(provider)
+    return ref if via == provider else f"{via}/{ref}"
+
+
 def quota_key(provider, model):
-    """One key per provider/model. OpenCode model ids already carry the provider."""
+    """One key per provider/model, the plain id (a gateway route's is its upstream's)."""
+    ref = ref_of(model)
+    if ref != model:
+        return ref
     return model if model.startswith(provider + "/") else f"{provider}/{model}"
 
 
@@ -359,23 +397,38 @@ def combo_only(path=None):
 
 
 def candidates(gone, tried):
-    """[(model, provider, metadata)] in order. Writes what it skips to tried."""
+    """[(model, provider, metadata)] in order. Writes what it skips to tried.
+
+    `model` is the OpenCode id the probe and the pass use; `gone` may name it
+    or its plain id. Each OpenCode provider's list is read once.
+    """
     out = []
     served = combo_only()
+    gone = {ref_of(g) for g in gone}
+    lists = {}
     for provider, label, _, allowed in PROVIDERS:
         if provider in served:
             tried.append(f"{label}: served through the gateway's combo")
             continue
-        try:
-            models = free_models(provider)
-        except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
-            tried.append(f"{label}: cannot read its model list ({e})")
+        via = opencode_provider(provider)
+        if via not in lists:
+            try:
+                lists[via] = free_models(via)
+            except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
+                lists[via] = e
+        models = lists[via]
+        if isinstance(models, Exception):
+            tried.append(f"{label}: cannot read its model list ({models})")
             continue
-        for mid in gone & set(models):
-            tried.append(f"{mid}: treated as gone")
-        models = {mid: m for mid, m in models.items() if mid not in gone}
         if allowed is not None:
-            order = [mid for mid in allowed if mid in models]
+            routes = {route(provider, ref) for ref in allowed}
+            models = {mid: m for mid, m in models.items() if mid in routes}
+        for mid in sorted(mid for mid in models if ref_of(mid) in gone):
+            tried.append(f"{mid}: treated as gone")
+        models = {mid: m for mid, m in models.items() if ref_of(mid) not in gone}
+        if allowed is not None:
+            order = [route(provider, ref) for ref in allowed
+                     if route(provider, ref) in models]
         else:
             order = sorted(models, key=lambda mid: (models[mid].get("release_date") or "", mid),
                            reverse=True)
@@ -418,9 +471,11 @@ def next_free_model(quotas, gone=()):
 def gateway_base(provider):
     """The base URL OpenCode uses for a provider, read from the config it reads.
 
-    A built-in provider (Zen, the NVIDIA catalog) has no block and needs no
-    proof call: the one request the probe already made is the whole path.
+    A built-in provider (Zen) has no block and needs no proof call: the one
+    request the probe already made is the whole path. Every other provider is
+    reached through the gateway's block.
     """
+    provider = opencode_provider(provider)
     try:
         config = json.loads((Path(CITY) / "opencode.json").read_text())
     except (OSError, ValueError):
@@ -562,7 +617,7 @@ def main():
                {"marble.failure": "model-temporary"})
     served = None
     if base and time.monotonic() - START + GATEWAY_PROOF_RESERVE < DEADLINE:
-        served = served_upstream(base, model[len(provider) + 1:])
+        served = served_upstream(base, model[len(opencode_provider(provider)) + 1:])
         if served:
             write_proof(model, served)
     quotas.pop(quota_key(provider, model), None)

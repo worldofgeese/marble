@@ -12,6 +12,12 @@ Idempotence is the acceptance test of this step: after the apply, a plan-only
 run must find nothing to create, nothing to update and an unchanged combo, and
 `model_rank.py --check` must agree that the stored ranking is a fresh render.
 The step's output carries status codes and model ids only, never a credential.
+
+The pass holds no gateway admin credential (bead home-manager-832c.10.23): the
+apply and the plan run in the `omniroute-admin@` oneshot on the host, which
+mounts the dashboard password and the provider keys, and Marble starts it over
+her own host shell (assets/omniroute_admin.py).  The model-rank check reads only
+the work volume and runs here.
 """
 import json
 import subprocess
@@ -24,10 +30,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import done  # noqa: E402
 
 import model_rank  # noqa: E402
+import omniroute_admin  # noqa: E402
 
 ASSETS = Path(__file__).resolve().parents[1]
-APPLIER = ASSETS / "omniroute-free.py"
 RANKING = model_rank.RANKING_FILE
+
+
+def admin(action, timeout):
+    """Run one applier action in the omniroute-admin@ unit; (rc, json, stderr tail)."""
+    code, payload, err = omniroute_admin.request(action, timeout=timeout)
+    return code, payload, list(err)[-1:]
 
 
 def run(args, timeout):
@@ -47,21 +59,24 @@ def run(args, timeout):
 def main():
     if not RANKING.exists():
         done("fail", f"No ranking at {RANKING}: the rank step did not run.")
-    code, applied, err = run([str(APPLIER), "--apply", "--ranking", str(RANKING)], 180)
+    code, applied, err = admin("apply", 180)
     if code != 0 or not isinstance(applied, dict):
         done("fail", f"The apply failed (exit {code}): {err[0] if err else 'no output'}")
     if applied.get("failed"):
-        names = ", ".join(item.get("provider", "?") for item in applied["failed"])
+        names = ", ".join(item.get("provider") or item.get("key") or "?"
+                          for item in applied["failed"])
         done("fail", f"The gateway refused {names}; the combo keeps the rest.")
-    code, plan, err = run([str(APPLIER), "--ranking", str(RANKING)], 120)
+    code, plan, err = admin("plan", 120)
     if code != 0 or not isinstance(plan, dict):
         done("fail", f"The plan-only check failed (exit {code}): {err[0] if err else 'no output'}")
     left = plan.get("plan") or {}
-    if left.get("create") or left.get("update") or (left.get("combo") or {}).get("action") != "unchanged":
+    key = (left.get("key") or {}).get("action", "unchanged")
+    if left.get("create") or left.get("update") or key != "unchanged" or \
+            (left.get("combo") or {}).get("action") != "unchanged":
         done("fail", "The apply left work behind: "
                      f"{len(left.get('create') or [])} to create, "
                      f"{len(left.get('update') or [])} to update, combo "
-                     f"{(left.get('combo') or {}).get('action')}")
+                     f"{(left.get('combo') or {}).get('action')}, key {key}")
     code, checked, err = run([str(Path(model_rank.__file__)), "--check"], 120)
     if code != 0:
         done("fail", f"The ranking is not what the applier wrote (exit {code}): "

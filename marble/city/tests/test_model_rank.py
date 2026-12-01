@@ -568,12 +568,15 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("cooldown", order)
         self.assertEqual(model_rank.MIN_INTERVAL, timedelta(hours=1))
 
-    def test_the_marble_unit_mounts_the_password_the_applier_needs(self):
-        text = (CITY.parents[1] / "openclaw.quadlets").read_text()
-        marble = text.split("Secret=omniroute_kilo_key,type=mount", 1)
-        self.assertEqual(len(marble), 2)
-        self.assertIn("Secret=omniroute_initial_password,type=mount,uid=1000,gid=1000,mode=0400",
-                      marble[1].split("StopTimeout=", 1)[0])
+    def test_the_admin_unit_mounts_the_password_the_applier_needs(self):
+        # Bead home-manager-832c.10.23: the applier runs in omniroute-admin@,
+        # which Marble starts herself, so re-ranking needs no human and the pass
+        # container holds no admin credential.
+        unit = (CITY.parents[1] / "systemd" / "user" / "omniroute-admin@.service").read_text()
+        self.assertIn("--secret omniroute_initial_password,type=mount,uid=1000,gid=1000,"
+                      "mode=0400", unit)
+        self.assertIn("omniroute_admin.py serve %i", unit)
+        self.assertIn("Type=oneshot", unit)
 
     def test_the_report_line_names_the_head_the_moves_and_the_unranked(self):
         tmp = Path(tempfile.mkdtemp())

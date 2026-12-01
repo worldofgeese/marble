@@ -106,7 +106,7 @@ metadata = { "gc.run_target" = "runner", "marble.step" = "record-tiers" }
 [[steps]]
 id = "apply"
 title = "Apply: the ranking becomes the combo, and changes nothing twice"
-description = "assets/steps/apply-ranking.py: omniroute-free.py --apply --ranking, then a plan that must find nothing to change and a --check that must agree."
+description = "assets/steps/apply-ranking.py: omniroute-admin@apply.service (omniroute-free.py --apply --ranking, started over the host shell), then omniroute-admin@plan.service that must find nothing to change and a --check that must agree."
 needs = ["record-tiers"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "apply-ranking" }
 

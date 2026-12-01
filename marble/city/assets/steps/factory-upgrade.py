@@ -59,9 +59,10 @@ copy_volumes() {
   return 1
 }
 start() {
-  # opencode.json reads the NVIDIA key file: without it, OpenCode can't start (issue #211).
+  # opencode.json reads the gateway key file: without it, OpenCode can't start
+  # (issue #211; bead home-manager-832c.10.23). --network none: it reaches nothing.
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
-    --secret nvidia_api_key,uid=1000,gid=1000,mode=0400 \
+    --secret factory_omniroute_api_key,uid=1000,gid=1000,mode=0400 \
     -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
 in_city() { podman exec -w /srv/marble/city $c "$@"; }

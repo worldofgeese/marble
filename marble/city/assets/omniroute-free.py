@@ -13,7 +13,7 @@ maintain, and it keeps the provider connections that serve those models:
     omniroute-free.py --apply [--ranking FILE | --no-ranking]
                                   create missing connections, re-push a stored
                                   key the gateway's own test refuses, upsert
-                                  the combo
+                                  the combo and the restricted key's models
     omniroute-free.py --verify    read the state back, prove the guard and that
                                   the live combo holds the ranked order
     omniroute-free.py --check-free-only [--catalog FILE]
@@ -67,13 +67,22 @@ dead upstream.  A deferred provider is not a PROVIDERS entry, so it can never
 reach the combo or the free-only check.
 
 `combo_only` is the third shape (bead home-manager-dt9w): a connected provider
-whose base URL the gateway completes itself, so a direct OpenCode call cannot
-work and the models reach the pass only through the combo.  Cloudflare Workers
-AI is the case: the executor takes the account id from
-`providerSpecificData.accountId` and builds `<url>/<account>/ai/...`, and the
-marble container mounts neither of its secrets, so `opencode.json` must not hold
-a block for it.  A combo_only provider must be a connection, must have a reason,
-and may be neither direct_only, deferred, nor the gateway itself.
+the pass reaches only through the combo, never by its own model ids.  No
+provider needs it since bead home-manager-832c.10.23 (Cloudflare Workers AI is
+addressable through the gateway like the rest), but the shape stays: a
+combo_only provider's models join the combo and stay off the restricted key's
+`allowedModels`.  It must be a connection, must have a reason, and may be
+neither direct_only, deferred, nor the gateway itself.
+
+The pass reaches every provider through the gateway (bead
+home-manager-832c.10.23): the marble container mounts only the restricted
+inference key, and `opencode.json` holds one provider block, `omniroute`.  The
+key named by `key` in the definitions is restricted to the combo
+(`allowedCombos`) plus every allowlist model (`allowedModels`), so pick-model.py
+can still try one provider at a time as `omniroute/<provider>/<model>`; the
+applier keeps that list equal to the allowlist, the same way it keeps the
+combo.  The dashboard password and the provider secrets mount only into the
+`omniroute-admin@` unit this applier runs in (assets/omniroute_admin.py).
 
 A connection names the Podman secret that holds its key, never the value.  The
 value is read from /run/secrets, passed to the gateway once, and never printed,
@@ -81,8 +90,9 @@ logged, or written to the tree; the gateway stores it encrypted under
 API_KEY_SECRET.  A connection may name one more secret, `account_secret`, for a
 executor that needs an account id besides the key (Cloudflare Workers AI): that
 value travels in `providerSpecificData`, never in the definitions, and a gateway
-message that quotes it back is redacted before it is reported.  The marble container's restricted key is what makes the combo
-the only reachable route (`allowedModels` empty, `allowedCombos` this combo),
+message that quotes it back is redacted before it is reported.  The marble
+container's restricted key is what keeps the pass on the allowlist
+(`allowedModels` the allowlist, `allowedCombos` this combo, nothing else),
 `OMNIROUTE_EMERGENCY_FALLBACK` stays false, and `--check-free-only` is the
 check that refuses a paid model.
 
@@ -126,6 +136,8 @@ ACCOUNT_KEY = "account_secret"
 ACCOUNT_FIELD = "accountId"
 REDACTED = "<redacted-account-id>"
 # The gateway answers with a masked apiKey; nothing secret is ever printed.
+PUBLIC_KEY = ("id", "name", "isActive", "modelAccessMode", "allowedModels",
+              "allowedCombos")
 PUBLIC_CONNECTION = ("id", "provider", "name", "url", "isActive", "testStatus",
                      "priority", "lastTested", "createdAt")
 
@@ -237,9 +249,8 @@ def read_defs(path=DEFS_FILE):
 def combo_only_providers(defs):
     """Providers whose models reach the pass only through the gateway combo.
 
-    Cloudflare's executor completes the URL itself and the marble container
-    mounts no Cloudflare secret, so OpenCode has nothing to call: the provider
-    is connected, served by `marble-free`, and absent from `opencode.json`.
+    Their models stay off the restricted key's `allowedModels`, so the pass
+    cannot address them one at a time (none since bead home-manager-832c.10.23).
     """
     return set((defs or {}).get("combo_only") or {})
 
@@ -291,30 +302,42 @@ def served_models(models, failed):
     A connection the gateway refused is not in the combo: the combo routes to
     the providers that answered, never to a route that does not exist.
     """
-    missing = {item["provider"] for item in failed or []}
+    missing = {item.get("provider") for item in failed or []}
     return [ref for ref in models if ref.partition("/")[0] not in missing]
+
+
+def key_models(allow, defs):
+    """The models the restricted key may name one at a time.
+
+    Every allowlist model except a combo_only provider's: the pass addresses a
+    single provider as `omniroute/<provider>/<model>` through this list (bead
+    home-manager-832c.10.23), and the combo stays its own allowed route.
+    """
+    served = combo_only_providers(defs)
+    return [ref for ref in allow if ref.partition("/")[0] not in served]
 
 
 def opencode_whitelists(entries, defs=None):
     """provider -> the ids OpenCode should list, derived from the allowlist.
 
-    OpenCode model ids carry their provider prefix; the config's whitelist does
-    not, because the provider block supplies it. A provider with no model list
-    (OpenCode Zen) is built into OpenCode and needs no block, and a combo_only
-    provider is reached through the gateway, so it has no block either.
+    The pass holds one provider block, the gateway's (bead
+    home-manager-832c.10.23): its whitelist is the gateway's own routes
+    (`marble-free`) followed by every model the restricted key may name, as
+    `<provider>/<model>`.  OpenCode Zen (no model list) is built into OpenCode
+    and needs no block.
     """
+    defs = defs or {}
+    gateway = defs.get("gateway_provider") or "omniroute"
     served = combo_only_providers(defs)
-    whitelists = {}
+    ids = []
     for provider, listing in entries:
         if listing is None or provider in served:
             continue
-        ids = []
         for model in listing:
             if not model.startswith(provider + "/"):
                 raise Drift(f"{model!r} is not a {provider}/... model reference")
-            ids.append(model[len(provider) + 1:])
-        whitelists[provider] = ids
-    return whitelists
+            ids.append(model[len(gateway) + 1:] if provider == gateway else model)
+    return {gateway: ids}
 
 
 def check_opencode(entries, config, defs=None):
@@ -323,13 +346,16 @@ def check_opencode(entries, config, defs=None):
     if not isinstance(blocks, dict):
         return ["the OpenCode config has no provider object"]
     violations = []
-    served = combo_only_providers(defs)
     expected = opencode_whitelists(entries, defs)
+    inference = "{file:%s}" % (SECRETS / INFERENCE_SECRET)
     for provider, ids in sorted(expected.items()):
         block = blocks.get(provider)
         if not isinstance(block, dict):
             violations.append(f"the OpenCode config has no provider block for {provider!r}")
             continue
+        if block.get("options", {}).get("apiKey") != inference:
+            violations.append(f"the OpenCode config's {provider!r} block must read "
+                              f"its key from {inference}, the one key the pass mounts")
         allowed = block.get("whitelist")
         if allowed == ["*"]:
             violations.append(f"the OpenCode config lets the pass use any {provider!r} model")
@@ -343,13 +369,9 @@ def check_opencode(entries, config, defs=None):
                     violations.append(f"the OpenCode config does not define {provider!r} "
                                       f"model {model_id!r}")
     for provider in sorted(set(blocks) - set(expected)):
-        if provider in served:
-            violations.append(f"the OpenCode config has a provider block for {provider!r}, "
-                              "which the gateway serves through the combo and cannot be "
-                              "called directly")
-            continue
-        violations.append(f"the OpenCode config has a provider block for {provider!r}, "
-                          "which PROVIDERS does not allow")
+        violations.append(f"the OpenCode config has a provider block for {provider!r}; "
+                          "the pass reaches every provider through the gateway and "
+                          "mounts no other key")
     return violations
 
 
@@ -457,12 +479,35 @@ def probe_connections(api, state, defs, send=None):
     return broken, tests
 
 
-def plan_changes(defs, models, state, broken=()):
+def key_change(defs, allowed, state):
+    """The restricted key's diff: the combo plus every allowlist model, nothing else.
+
+    `missing` means the gateway holds no key by that name; the applier does not
+    mint one, because the key value lives in a Podman secret it cannot write.
+    """
+    name = (defs.get("key") or {}).get("name")
+    combo = f"combo/{defs['combo']['name']}"
+    want = {"allowedModels": list(allowed), "allowedCombos": [combo],
+            "modelAccessMode": "restricted"}
+    have = state.get("key")
+    if have is None:
+        return dict(want, action="missing", name=name)
+    drift = [field for field in ("allowedModels", "allowedCombos")
+             if sorted(have.get(field) or []) != sorted(want[field])]
+    if have.get("modelAccessMode") != "restricted":
+        drift.append("modelAccessMode")
+    return dict(want, action="update" if drift else "unchanged", name=name,
+                id=have.get("id"), drift=drift)
+
+
+def plan_changes(defs, models, state, broken=(), allowed=None):
     """Diff the definitions against the live gateway state; write nothing.
 
     A connection the gateway tested as broken is updated with its credential
     re-pushed even when its name and url match, so `--apply` repairs a stale
-    stored key instead of reporting it unchanged.
+    stored key instead of reporting it unchanged.  `allowed` is what the
+    restricted key may name (`key_models`); with it and a `key` in the
+    definitions the plan carries the key's diff too.
     """
     live = {conn.get("provider"): conn for conn in state.get("connections") or []}
     create, update, unchanged = [], [], []
@@ -502,9 +547,12 @@ def plan_changes(defs, models, state, broken=()):
     else:
         combo_change = {"action": "unchanged", "id": combo.get("id") or name,
                         "name": name, "models": list(models), "strategy": strategy}
-    return {"create": create, "update": update, "unchanged": unchanged,
+    plan = {"create": create, "update": update, "unchanged": unchanged,
             "extra": extra, "combo": combo_change,
             "deferred": defs.get("deferred") or {}}
+    if allowed is not None and defs.get("key"):
+        plan["key"] = key_change(defs, allowed, state)
+    return plan
 
 
 def read_secret(name, root=SECRETS):
@@ -606,6 +654,18 @@ def apply_changes(plan, defs, call, secret=read_secret):
     elif combo["action"] == "update" or models != list(combo["models"]):
         call("PUT", f"/api/combos/{combo['id']}", body)
         changes.append({"action": "updated", "combo": combo["name"]})
+    key = plan.get("key") or {}
+    if key.get("action") == "missing":
+        failed.append({"key": key.get("name"),
+                       "error": "the gateway holds no key by this name"})
+    elif key.get("action") == "update":
+        # The key's model list follows what the gateway holds, as the combo does.
+        fields = {field: key[field] for field in
+                  ("allowedModels", "allowedCombos", "modelAccessMode")}
+        fields["allowedModels"] = served_models(fields["allowedModels"], failed)
+        call("PATCH", f"/api/keys/{key['id']}", fields)
+        changes.append({"action": "updated", "key": key["name"],
+                        "drift": key.get("drift") or []})
     return {"changes": changes, "failed": failed, "models": models}
 
 
@@ -671,6 +731,15 @@ def read_state(api, defs):
         live["combo"] = {"id": combo.get("id"), "name": combo.get("name"),
                          "strategy": combo.get("strategy"),
                          "models": combo_model_refs(combo)}
+    name = (defs.get("key") or {}).get("name")
+    if name:
+        listing = api.call("GET", "/api/keys")
+        keys = listing.get("keys") if isinstance(listing, dict) else listing
+        key = next((item for item in keys or []
+                    if isinstance(item, dict) and item.get("name") == name), None)
+        # Public fields only: the listing may carry the key itself.
+        live["key"] = None if key is None else {
+            field: key.get(field) for field in PUBLIC_KEY}
     return live
 
 
@@ -730,8 +799,24 @@ def check_free_only(entries, defs, catalog, state=None):
     return violations, notes
 
 
-def guard_proof(inference, key, combo, models):
-    """Prove the restricted key reaches only this combo; return statuses, not keys."""
+def route_probes(models):
+    """provider -> the first model the key may name for it: one probe per provider."""
+    routes = {}
+    for ref in models:
+        routes.setdefault(ref.partition("/")[0], ref)
+    return routes
+
+
+def guard_proof(inference, key, combo, models, routes=None):
+    """Prove the restricted key reaches only the allowlist; return statuses, not keys.
+
+    `models` is what the key may name besides the combo.  The listing may show a
+    model under the gateway's short alias (`cf/...` for `cloudflare-ai/...`), so
+    a listed id also passes when its model part matches an allowed model's.
+    `routes` (provider -> model) adds one completion per provider through the
+    key: a route answers when the gateway does not refuse the key (401/403); a
+    provider out of quota still shows its own status.
+    """
     base = inference.rstrip("/")
     # The listing route reads a bearer token, chat reads x-api-key; send both so the
     # proof does not depend on which route accepts which header.
@@ -744,7 +829,9 @@ def guard_proof(inference, key, combo, models):
               if isinstance(row, dict) and isinstance(row.get("id"), str)]
     proof["models"] = listed
     reachable = {combo, f"combo/{combo}"} | set(models)
-    proof["onlyAllowlisted"] = bool(listed) and set(listed) <= reachable
+    tails = {ref.partition("/")[2] for ref in models}
+    proof["onlyAllowlisted"] = bool(listed) and all(
+        ref in reachable or ref.partition("/")[2] in tails for ref in listed)
     status, payload = request(f"{base}/v1/models", timeout=SHORT_TIMEOUT)
     proof["unauthenticatedStatus"] = status
     message = {"model": FORBIDDEN_MODEL, "max_tokens": 4,
@@ -758,10 +845,19 @@ def guard_proof(inference, key, combo, models):
     proof["completionStatus"] = status
     served = payload.get("model") if isinstance(payload, dict) else None
     proof["completionModel"] = served if isinstance(served, str) else None
+    proof["routes"] = {}
+    for provider, ref in sorted((routes or {}).items()):
+        status, payload = request(f"{base}/v1/chat/completions", "POST",
+                                  dict(completion, model=ref), auth)
+        served = payload.get("model") if isinstance(payload, dict) else None
+        proof["routes"][provider] = {"model": ref, "status": status,
+                                     "served": served if isinstance(served, str) else None,
+                                     "ok": status not in (401, 403)}
     proof["ok"] = (proof["modelsStatus"] == 200 and proof["onlyAllowlisted"]
                    and proof["unauthenticatedStatus"] == 401
                    and proof["forbiddenStatus"] == 403
-                   and proof["completionStatus"] == 200)
+                   and proof["completionStatus"] == 200
+                   and all(item["ok"] for item in proof["routes"].values()))
     return proof
 
 
@@ -812,6 +908,7 @@ def main():
         entries = read_providers(PICK_MODEL)
         allowlist = combo_models(entries, defs)
         models, order = combo_order(allowlist, ranking_path, default_ranking)
+        allowed = key_models(allowlist, defs)
     except (Drift, OSError, ValueError) as e:
         print(f"omniroute-free: {e}", file=sys.stderr)
         return 1
@@ -832,7 +929,7 @@ def main():
         api.login()
         state = read_state(api, defs)
         broken, tests = probe_connections(api, state, defs)
-        plan = plan_changes(defs, models, state, broken)
+        plan = plan_changes(defs, models, state, broken, allowed)
         result = {"applied": False, "models": models, "plan": plan, "order": order,
                   "connectionTests": tests,
                   "droppedByRanking": sorted(set(allowlist) - set(models))}
@@ -850,10 +947,11 @@ def main():
             result["failed"] = report["failed"]
             result["comboModels"] = report["models"]
             result["applied"] = True
-            remaining = plan_changes(defs, models, read_state(api, defs))
+            remaining = plan_changes(defs, models, read_state(api, defs), (), allowed)
             result["remaining"] = {"create": remaining["create"],
                                    "update": remaining["update"],
-                                   "combo": remaining["combo"]["action"]}
+                                   "combo": remaining["combo"]["action"],
+                                   "key": (remaining.get("key") or {}).get("action")}
             result["repaired"] = [want["provider"] for want in plan["update"]
                                   if want.get("rekey")]
         if verify:
@@ -873,10 +971,17 @@ def main():
             live = combo_model_refs(state.get("combo") or {})
             result["comboOrder"] = {"ok": live == list(models), "source": order["source"],
                                     "live": live, "want": list(models)}
+            # The key must still name every allowlist model: pick-model.py's
+            # per-provider routes go through it.
+            have = sorted((state.get("key") or {}).get("allowedModels") or [])
+            result["keyModels"] = {"ok": have == sorted(allowed),
+                                   "missing": sorted(set(allowed) - set(have)),
+                                   "extra": sorted(set(have) - set(allowed))}
             if Path(SECRETS, INFERENCE_SECRET).exists():
                 result["guard"] = guard_proof(defs["inference"],
                                               read_secret(INFERENCE_SECRET),
-                                              defs["combo"]["name"], models)
+                                              defs["combo"]["name"], allowed,
+                                              route_probes(allowed))
             else:
                 result["guard"] = {"ok": False,
                                    "reason": f"no {INFERENCE_SECRET} in {SECRETS}"}
@@ -884,6 +989,7 @@ def main():
         if verify:
             return 0 if result.get("guard", {}).get("ok") and \
                 not result.get("failed") and result["comboOrder"]["ok"] and \
+                result["keyModels"]["ok"] and \
                 all(item["ok"] for item in result["connectionsTested"].values()) else 1
         if result.get("failed"):
             print(f"omniroute-free: {len(result['failed'])} connection(s) failed; the combo "

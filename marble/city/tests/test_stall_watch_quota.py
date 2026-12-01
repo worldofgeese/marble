@@ -56,6 +56,9 @@ class FakePick:
     def quota_key(self, provider, model):
         return model
 
+    def ref_of(self, model):
+        return model
+
     def record_quota(self, provider, model, detail, session_id):
         entry = {"until": BLOCKED_UNTIL, "error_class": "QuotaRetry",
                  "error_text": detail[:160], "source_session": session_id,

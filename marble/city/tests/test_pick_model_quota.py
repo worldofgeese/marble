@@ -29,6 +29,10 @@ def _allowed(provider):
 
 NVIDIA = _allowed("nvidia")[0]
 NVIDIA_OTHER = _allowed("nvidia")[1]
+# The pass reaches NVIDIA through the gateway (bead home-manager-832c.10.23):
+# the probe and the model file name the route, the quota blocks the plain id.
+NVIDIA_ROUTE = pick.route("nvidia", NVIDIA)
+NVIDIA_OTHER_ROUTE = pick.route("nvidia", NVIDIA_OTHER)
 GATEWAY_PROVIDER = "omniroute"
 GATEWAY = _allowed(GATEWAY_PROVIDER)[0]
 SERVED = "nvidia/nemotron-3-ultra-550b-a55b"
@@ -77,6 +81,18 @@ def bead(entries, bead_id="ma-old", created_at="2026-11-28T10:00:00Z"):
 def free(*ids):
     return {mid: {"name": mid, "release_date": "2026-11-28T00:00:00Z",
                   "cost": {"input": 0, "output": 0}} for mid in ids}
+
+
+def listing(models, provider):
+    """What `opencode models <provider>` prints when each upstream's models are
+    gateway routes: a test names them per provider, OpenCode lists them under
+    the gateway."""
+    out = dict(models.get(provider, {}))
+    if provider == pick.GATEWAY:
+        for name, ids in models.items():
+            if pick.opencode_provider(name) == pick.GATEWAY and name != pick.GATEWAY:
+                out.update({pick.route(name, mid): meta for mid, meta in ids.items()})
+    return out
 
 
 def quota_event(session_id="ses_quota_1"):
@@ -238,7 +254,7 @@ class MainCase(unittest.TestCase):
             return list(beads)
 
         def fake_free_models(provider):
-            return models.get(provider, {})
+            return listing(models, provider)
 
         def fake_probe(model):
             self.probed.append(model)
@@ -302,11 +318,11 @@ class MainCase(unittest.TestCase):
         detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
         result = self.run_step(
             probes={DEEPSEEK: ("quota", detail, "ses_quota_1"),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(self.used, NVIDIA)
-        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA])
+        self.assertEqual(self.used, NVIDIA_ROUTE)
+        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA_ROUTE])
         state = self.quota_map(result)
         self.assertEqual(set(state), {DEEPSEEK})
         self.assertEqual(state[DEEPSEEK],
@@ -332,7 +348,7 @@ class MainCase(unittest.TestCase):
         detail = f"AI_APICallError 429: {OBSERVED_QUOTA_TEXT}"
         self.run_step(
             probes={DEEPSEEK: ("quota", detail, "ses_observed"),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)})
         payload = self.event_payload(self.events[0])
         self.assertEqual(payload["error_class"], "AI_APICallError")
@@ -357,12 +373,12 @@ class MainCase(unittest.TestCase):
     def test_a_prior_deepseek_block_skips_all_opencode_and_picks_nvidia(self):
         prior = {DEEPSEEK: entry(later(6))}
         result = self.run_step(
-            probes={NVIDIA: ("ok", "answered the probe", None)},
+            probes={NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)},
             beads=[bead(prior, "ma-old")])
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(self.used, NVIDIA)
-        self.assertEqual(self.probed, [NVIDIA])  # no paid or other Zen model probed
+        self.assertEqual(self.used, NVIDIA_ROUTE)
+        self.assertEqual(self.probed, [NVIDIA_ROUTE])  # no paid or other Zen model probed
         self.assertEqual(self.quota_map(result), prior)  # NVIDIA success keeps the block
         self.assertEqual(self.events, [])
 
@@ -381,7 +397,7 @@ class MainCase(unittest.TestCase):
     def test_generic_503_writes_no_quota_state_and_no_event(self):
         result = self.run_step(
             probes={DEEPSEEK: ("temporary", "APIError 503: service unavailable", None),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.root_metadata[pick.QUOTA_META_KEY], "{}")
@@ -390,11 +406,11 @@ class MainCase(unittest.TestCase):
     def test_shared_provider_skip_still_works_for_ordinary_temporary(self):
         result = self.run_step(
             probes={DEEPSEEK: ("temporary", "APIError 429: rate limit exceeded", None),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK, ZEN_OTHER), "nvidia": free(NVIDIA)})
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(self.used, NVIDIA)
-        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA])  # ZEN_OTHER was skipped
+        self.assertEqual(self.used, NVIDIA_ROUTE)
+        self.assertEqual(self.probed, [DEEPSEEK, NVIDIA_ROUTE])  # ZEN_OTHER was skipped
         self.assertIn("One limit covers every free model", result.summary)
         self.assertEqual(result.root_metadata[pick.QUOTA_META_KEY], "{}")
         self.assertEqual(self.events, [])
@@ -403,7 +419,7 @@ class MainCase(unittest.TestCase):
         detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
         result = self.run_step(
             probes={DEEPSEEK: ("quota", detail, None),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)})
         self.assertEqual(result.outcome, "pass")
         state = self.quota_map(result)
@@ -419,7 +435,7 @@ class MainCase(unittest.TestCase):
         detail = f"AI_APICallError 429: {clip_text(QUOTA_TEXT)}"
         result = self.run_step(
             probes={DEEPSEEK: ("quota", detail, "ses_quota_1"),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(DEEPSEEK), "nvidia": free(NVIDIA)},
             run_effect=fail_event)
         self.assertEqual(result.outcome, "pass")
@@ -452,12 +468,12 @@ class MainCase(unittest.TestCase):
         result = self.run_step(
             probes={GATEWAY: ("temporary",
                               "APIError 503: no free model available", None),
-                    NVIDIA: ("ok", "answered the probe", None)},
+                    NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(), "omniroute": free(GATEWAY),
                     "nvidia": free(NVIDIA)},
             beads=[bead({DEEPSEEK: entry(later(6))}, "ma-old")])
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(self.used, NVIDIA)
+        self.assertEqual(self.used, NVIDIA_ROUTE)
         self.assertEqual(self.quota_map(result), {DEEPSEEK: entry(later(6))})
         self.assertEqual(self.events, [])
 
@@ -501,7 +517,7 @@ class NextFreeModelTest(unittest.TestCase):
 
     def pick_next(self, quotas, gone=()):
         with mock.patch.object(pick, "free_models",
-                               side_effect=lambda provider: self.models.get(provider, {})):
+                               side_effect=lambda provider: listing(self.models, provider)):
             return pick.next_free_model(quotas, gone)
 
     def test_a_blocked_shared_provider_moves_to_the_gateway(self):
@@ -511,12 +527,12 @@ class NextFreeModelTest(unittest.TestCase):
     def test_a_blocked_gateway_is_skipped(self):
         model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6)),
                                              GATEWAY: entry(later(6))})
-        self.assertEqual((model, provider), (NVIDIA, "nvidia"))
+        self.assertEqual((model, provider), (NVIDIA_ROUTE, "nvidia"))
 
     def test_a_blocked_nvidia_id_moves_to_its_next_id(self):
         model, _, _ = self.pick_next({DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),
                                       NVIDIA: entry(later(6))})
-        self.assertEqual(model, NVIDIA_OTHER)
+        self.assertEqual(model, NVIDIA_OTHER_ROUTE)
 
     def test_every_provider_exhausted_is_none_never_a_paid_id(self):
         blocked = {DEEPSEEK: entry(later(6)), GATEWAY: entry(later(6)),

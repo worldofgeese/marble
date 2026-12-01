@@ -281,7 +281,8 @@ def recover_quota(step, root, name, now, session_id, line):
         # already says what moved. A new session on a new model is a new stall.
         return f"already moved off {prior.get('model')}; {root} records it"
     pick = pick_module()
-    provider = blocked.split("/", 1)[0] if "/" in blocked else ""
+    plain = pick.ref_of(blocked)  # a gateway route blocks its upstream's id
+    provider = plain.split("/", 1)[0] if "/" in plain else ""
     quotas = pick.load_quotas()
     until = None
     if blocked and provider:

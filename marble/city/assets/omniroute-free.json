@@ -1,11 +1,14 @@
 {
-  "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here. Every provider id here is a native gateway provider id: the gateway owns the base URL and auth header, so the connection carries the API root the gateway expects, not a chat path. A connection may also name an account_secret: an executor that needs an account id besides the key (Cloudflare Workers AI) reads it from providerSpecificData, so the id is never a literal and never printed.",
+  "note": "Provider connections the OmniRoute gateway holds for marble. The marble-free combo's models are NOT listed here: omniroute-free.py derives them at run time from PROVIDERS in steps/pick-model.py, the one model allowlist in the tree (ADR-0003). Each connection names the Podman secret that holds its key; the value is only ever read from /run/secrets and passed to the gateway, never kept here. Every provider id here is a native gateway provider id: the gateway owns the base URL and auth header, so the connection carries the API root the gateway expects, not a chat path. A connection may also name an account_secret: an executor that needs an account id besides the key (Cloudflare Workers AI) reads it from providerSpecificData, so the id is never a literal and never printed. Since bead home-manager-832c.10.23 the pass reaches every provider through the gateway: the restricted inference key named under key holds the marble-free combo plus every allowlist model as allowedModels, so pick-model.py can address one provider at a time as omniroute/<provider>/<model>. The marble container mounts only factory_omniroute_api_key; the connection secrets and the dashboard password mount only into omniroute-admin@.container, the oneshot that runs this applier.",
   "gateway": "http://omniroute:20128",
   "inference": "http://omniroute:20129",
   "gateway_provider": "omniroute",
   "combo": {
     "name": "marble-free",
     "strategy": "priority"
+  },
+  "key": {
+    "name": "marble"
   },
   "connections": [
     {
@@ -47,10 +50,8 @@
     }
   ],
   "deferred": {},
-  "combo_only": {
-    "cloudflare-ai": "The gateway's cloudflare-ai executor ignores the connection url's chat path and builds <url>/<account>/ai/run/<model> itself, taking the account from providerSpecificData.accountId (secret omniroute_cloudflare_account). The marble container mounts neither cloudflare secret, so OpenCode has no token to call and marble/city/opencode.json must hold no block for it: the models reach the pass only through marble-free. Its 10k neurons/day is one account-wide pool across every Workers AI model, so PROVIDERS marks it shared."
-  },
+  "combo_only": {},
   "direct_only": {
-    "opencode": "OpenCode Zen is not a provider in the gateway's registry, so it cannot be a connection; pick-model.py calls it directly (ADR-0003 section 1)."
+    "opencode": "OpenCode Zen is not a provider in the gateway's registry, so it cannot be a connection; pick-model.py calls it directly (ADR-0003 section 1). It needs no credential: Zen's free models are anonymous, so the marble container mounts nothing for it."
   }
 }
