@@ -60,10 +60,22 @@ gateway has no working route for stays out of the combo instead of becoming a
 dead upstream.  A deferred provider is not a PROVIDERS entry, so it can never
 reach the combo or the free-only check.
 
+`combo_only` is the third shape (bead home-manager-dt9w): a connected provider
+whose base URL the gateway completes itself, so a direct OpenCode call cannot
+work and the models reach the pass only through the combo.  Cloudflare Workers
+AI is the case: the executor takes the account id from
+`providerSpecificData.accountId` and builds `<url>/<account>/ai/...`, and the
+marble container mounts neither of its secrets, so `opencode.json` must not hold
+a block for it.  A combo_only provider must be a connection, must have a reason,
+and may be neither direct_only, deferred, nor the gateway itself.
+
 A connection names the Podman secret that holds its key, never the value.  The
 value is read from /run/secrets, passed to the gateway once, and never printed,
 logged, or written to the tree; the gateway stores it encrypted under
-API_KEY_SECRET.  The marble container's restricted key is what makes the combo
+API_KEY_SECRET.  A connection may name one more secret, `account_secret`, for a
+executor that needs an account id besides the key (Cloudflare Workers AI): that
+value travels in `providerSpecificData`, never in the definitions, and a gateway
+message that quotes it back is redacted before it is reported.  The marble container's restricted key is what makes the combo
 the only reachable route (`allowedModels` empty, `allowedCombos` this combo),
 `OMNIROUTE_EMERGENCY_FALLBACK` stays false, and `--check-free-only` is the
 check that refuses a paid model.
@@ -93,7 +105,11 @@ READ_TIMEOUT = 60
 SHORT_TIMEOUT = 20
 PENDING_EXIT = 4
 COST_KEYS = ("input", "output", "prompt", "completion")
-CONNECTION_KEYS = {"provider", "name", "url", "secret"}
+CONNECTION_KEYS = {"provider", "name", "url", "secret", "account_secret"}
+# The definitions key that names a second secret, and the body field it fills.
+ACCOUNT_KEY = "account_secret"
+ACCOUNT_FIELD = "accountId"
+REDACTED = "<redacted-account-id>"
 # The gateway answers with a masked apiKey; nothing secret is ever printed.
 PUBLIC_CONNECTION = ("id", "provider", "name", "url", "isActive", "testStatus",
                      "priority", "lastTested", "createdAt")
@@ -165,22 +181,52 @@ def read_defs(path=DEFS_FILE):
         if extra:
             raise Drift(f"connection {conn['provider']} carries unsupported keys: "
                         f"{sorted(extra)}")
-        if "secret" in conn and not isinstance(conn["secret"], str):
-            raise Drift(f"connection {conn['provider']} has a non-string secret name")
+        for key in ("secret", ACCOUNT_KEY):
+            if key in conn and not isinstance(conn[key], str):
+                raise Drift(f"connection {conn['provider']} has a non-string {key} name")
+        if ACCOUNT_KEY in conn and conn.get(ACCOUNT_KEY) == conn.get("secret"):
+            raise Drift(f"connection {conn['provider']} reads one secret twice")
     direct_only = defs.get("direct_only") or {}
     if not isinstance(direct_only, dict):
         raise Drift(f"{path} direct_only is not an object")
     deferred = defs.get("deferred") or {}
     if not isinstance(deferred, dict):
         raise Drift(f"{path} deferred is not an object")
+    connected = {conn["provider"] for conn in defs["connections"]}
     for provider, reason in deferred.items():
         if not isinstance(provider, str) or not provider:
             raise Drift(f"{path} deferred entry has no provider id: {provider!r}")
         if not isinstance(reason, str) or not reason.strip():
             raise Drift(f"{path} deferred entry {provider} has no reason")
-        if provider in {conn["provider"] for conn in defs["connections"]}:
+        if provider in connected:
             raise Drift(f"{path} defers {provider} and connects it")
+    combo_only = defs.get("combo_only") or {}
+    if not isinstance(combo_only, dict):
+        raise Drift(f"{path} combo_only is not an object")
+    for provider, reason in combo_only.items():
+        if not isinstance(provider, str) or not provider:
+            raise Drift(f"{path} combo_only entry has no provider id: {provider!r}")
+        if not isinstance(reason, str) or not reason.strip():
+            raise Drift(f"{path} combo_only entry {provider} has no reason")
+        if provider not in connected:
+            raise Drift(f"{path} calls {provider} combo_only but does not connect it")
+        if provider == defs.get("gateway_provider"):
+            raise Drift(f"{path} calls the gateway provider {provider} combo_only")
+        if provider in direct_only:
+            raise Drift(f"{path} calls {provider} combo_only and direct_only")
+        if provider in deferred:
+            raise Drift(f"{path} calls {provider} combo_only and deferred")
     return defs
+
+
+def combo_only_providers(defs):
+    """Providers whose models reach the pass only through the gateway combo.
+
+    Cloudflare's executor completes the URL itself and the marble container
+    mounts no Cloudflare secret, so OpenCode has nothing to call: the provider
+    is connected, served by `marble-free`, and absent from `opencode.json`.
+    """
+    return set((defs or {}).get("combo_only") or {})
 
 
 def combo_models(entries, defs):
@@ -234,16 +280,18 @@ def served_models(models, failed):
     return [ref for ref in models if ref.partition("/")[0] not in missing]
 
 
-def opencode_whitelists(entries):
+def opencode_whitelists(entries, defs=None):
     """provider -> the ids OpenCode should list, derived from the allowlist.
 
     OpenCode model ids carry their provider prefix; the config's whitelist does
     not, because the provider block supplies it. A provider with no model list
-    (OpenCode Zen) is built into OpenCode and needs no block.
+    (OpenCode Zen) is built into OpenCode and needs no block, and a combo_only
+    provider is reached through the gateway, so it has no block either.
     """
+    served = combo_only_providers(defs)
     whitelists = {}
     for provider, listing in entries:
-        if listing is None:
+        if listing is None or provider in served:
             continue
         ids = []
         for model in listing:
@@ -254,13 +302,14 @@ def opencode_whitelists(entries):
     return whitelists
 
 
-def check_opencode(entries, config):
+def check_opencode(entries, config, defs=None):
     """Violations between opencode.json's whitelists and the allowlist."""
     blocks = (config or {}).get("provider")
     if not isinstance(blocks, dict):
         return ["the OpenCode config has no provider object"]
     violations = []
-    expected = opencode_whitelists(entries)
+    served = combo_only_providers(defs)
+    expected = opencode_whitelists(entries, defs)
     for provider, ids in sorted(expected.items()):
         block = blocks.get(provider)
         if not isinstance(block, dict):
@@ -279,6 +328,11 @@ def check_opencode(entries, config):
                     violations.append(f"the OpenCode config does not define {provider!r} "
                                       f"model {model_id!r}")
     for provider in sorted(set(blocks) - set(expected)):
+        if provider in served:
+            violations.append(f"the OpenCode config has a provider block for {provider!r}, "
+                              "which the gateway serves through the combo and cannot be "
+                              "called directly")
+            continue
         violations.append(f"the OpenCode config has a provider block for {provider!r}, "
                           "which PROVIDERS does not allow")
     return violations
@@ -409,6 +463,28 @@ def read_secret(name, root=SECRETS):
     return value
 
 
+def provider_specific(conn, secret=read_secret):
+    """The body field an executor reads besides name, url and key.
+
+    Cloudflare's executor ignores the connection's chat path, builds
+    `<url>/<account>/ai/...`, and takes the account from
+    `providerSpecificData.accountId`.  The definitions name that secret and the
+    value is read here, so the id stays out of the tree and out of the plan.
+    """
+    name = (conn or {}).get(ACCOUNT_KEY)
+    if not name:
+        return None
+    return {ACCOUNT_FIELD: secret(name)}
+
+
+def redact(text, values):
+    """Remove every literal credential from a message before it is reported."""
+    for value in values:
+        if value:
+            text = text.replace(value, REDACTED)
+    return text
+
+
 def apply_changes(plan, defs, call, secret=read_secret):
     """Create the missing connections and upsert the combo; return what happened.
 
@@ -417,35 +493,50 @@ def apply_changes(plan, defs, call, secret=read_secret):
     are actually in place). A refused connection never aborts the run: the
     combo is written over the providers the gateway holds.
     """
-    secrets = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
+    connections = {conn["provider"]: conn for conn in defs["connections"]}
+    secrets = {provider: conn.get("secret") for provider, conn in connections.items()}
+    private = []  # the account ids read here: never printed, never reported
+
+    def body_for(want, base, with_key):
+        """The POST/PATCH body for one connection, credentials included."""
+        body = dict(base)
+        conn = connections.get(want["provider"]) or {}
+        if with_key:
+            body["apiKey"] = secret(conn["secret"])
+        specific = provider_specific(conn, secret)
+        if specific:
+            private.extend(specific.values())
+            body["providerSpecificData"] = specific
+        return body
+
     changes, failed = [], []
     for want in plan["create"]:
-        body = dict(want)
-        name = secrets.get(want["provider"])
-        if name:
-            body["apiKey"] = secret(name)
+        body = body_for(want, want, bool(secrets.get(want["provider"])))
         try:
             call("POST", "/api/providers", body)
         except Rejected as e:
-            failed.append({"provider": want["provider"], "error": str(e)[:200]})
+            failed.append({"provider": want["provider"], "error": str(e)})
             continue
         changes.append({"action": "created", "provider": want["provider"]})
     for want in plan["update"]:
-        body = {"name": want["name"], "url": want["url"]}
-        if want.get("rekey"):
-            name = secrets.get(want["provider"])
-            if not name:
-                failed.append({"provider": want["provider"],
-                               "error": "no credential in the definitions"})
-                continue
-            body["apiKey"] = secret(name)
+        name = secrets.get(want["provider"])
+        if want.get("rekey") and not name:
+            failed.append({"provider": want["provider"],
+                           "error": "no credential in the definitions"})
+            continue
+        body = body_for(want, {"name": want["name"], "url": want["url"]},
+                        bool(want.get("rekey")))
         try:
             call("PATCH", f"/api/providers/{want['id']}", body)
         except Rejected as e:
-            failed.append({"provider": want["provider"], "error": str(e)[:200]})
+            failed.append({"provider": want["provider"], "error": str(e)})
             continue
         changes.append({"action": "rekeyed" if want.get("rekey") else "updated",
                         "provider": want["provider"]})
+    # A gateway message can quote the request back. Redact every account id the
+    # run read before anything is reported, then clip: a clipped id still leaks.
+    for item in failed:
+        item["error"] = redact(item["error"], private)[:200]
     combo = plan["combo"]
     models = served_models(combo["models"], failed)
     if not models:
@@ -650,7 +741,8 @@ def main():
     if check_config:
         try:
             config = json.loads(OPENCODE_CONFIG.read_text())
-            violations = check_opencode(read_providers(PICK_MODEL), config)
+            violations = check_opencode(read_providers(PICK_MODEL), config,
+                                        read_defs(defs_path))
         except (Drift, OSError, ValueError) as e:
             print(f"omniroute-free: {e}", file=sys.stderr)
             return 1

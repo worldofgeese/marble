@@ -32,7 +32,10 @@ marble.model.served, so the Report shows what actually ran.
 
 The pick reads each provider's list (`opencode models <provider> --verbose`:
 its free, active models) and sends a candidate one probe request (`opencode
-run`). A candidate that fails the probe moves the pick to the next one. A
+run`). A provider the gateway serves through its combo (`combo_only` in
+omniroute-free.json, such as Cloudflare Workers AI) is skipped with a line of
+reason, because it has no OpenCode block to read. A candidate that fails the
+probe moves the pick to the next one. A
 quota, rate or timeout failure on Zen skips the other Zen models too, because
 one free limit covers all of them. When every candidate fails, the pass ends
 with nothing changed and no message: the next pass is the retry. When no
@@ -109,8 +112,24 @@ PROVIDERS = [
     ("kilo-gateway", "the Kilo Gateway free tier", False,
      ["kilo-gateway/kilo-auto/free",
       "kilo-gateway/nvidia/nemotron-3.5-lightning:free"]),
+    # Workers AI's free allowance is 10,000 neurons a day for the whole account,
+    # and every @cf model draws on that one pool, so a block on one id covers the
+    # rest: shared is true. The ids are the two the gateway's own cloudflare-ai
+    # catalog lists as free chat models that answered a probe: the 70B Llama is
+    # the strongest chat model there (the catalog puts it at roughly 150
+    # responses a day) and Qwen 2.5 Coder is the coding model that returns
+    # `tool_calls`. The provider is served through the combo only (combo_only in
+    # omniroute-free.json): its executor builds `<url>/<account>/ai/...` and the
+    # marble container mounts neither Cloudflare secret, so `opencode models
+    # cloudflare-ai` has nothing to read and the pick skips it below.
+    ("cloudflare-ai", "Cloudflare Workers AI", True,
+     ["cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"]),
 ]
 MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
+# The gateway's definitions file: it names the providers the gateway serves only
+# through its combo (combo_only), which the pick cannot call directly.
+DEFS = Path(__file__).resolve().parents[1] / "omniroute-free.json"
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
 PROBE_TIMEOUT = 60
 # run-step.py stops a step after 270 s: start no probe that can end after this.
@@ -323,10 +342,30 @@ def record_quota(provider, model, detail, sid):
     return entry
 
 
+def combo_only(path=None):
+    """Providers the gateway serves through its combo, so a direct call cannot work.
+
+    omniroute-free.json names them under `combo_only`: they are gateway
+    connections with no OpenCode block (`opencode models <provider>` has nothing
+    to read), and their models still reach the pass through `marble-free`. A
+    provider listed here is skipped instead of spending a doomed call on it.
+    """
+    try:
+        defs = json.loads(Path(path or DEFS).read_text())
+    except (OSError, ValueError):
+        return set()
+    served = defs.get("combo_only") if isinstance(defs, dict) else None
+    return set(served) if isinstance(served, dict) else set()
+
+
 def candidates(gone, tried):
     """[(model, provider, metadata)] in order. Writes what it skips to tried."""
     out = []
+    served = combo_only()
     for provider, label, _, allowed in PROVIDERS:
+        if provider in served:
+            tried.append(f"{label}: served through the gateway's combo")
+            continue
         try:
             models = free_models(provider)
         except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:

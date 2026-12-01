@@ -33,6 +33,7 @@ spec.loader.exec_module(omniroute_free)
 
 DEFS = ASSETS / "omniroute-free.json"
 PLACEHOLDER = "placeholder-not-a-credential"
+ACCOUNT_ID = "0123456789abcdef0123456789abcdef"  # shape of a Cloudflare account id
 
 
 def load_defs():
@@ -134,7 +135,39 @@ class AllowlistDerivation(unittest.TestCase):
         with self.assertRaises(omniroute_free.Drift):
             omniroute_free.combo_models(omniroute_free.read_providers(), defs)
 
-    def test_the_groq_models_join_the_combo_after_nvidia(self):
+    def test_the_cloudflare_models_join_the_combo_after_kilo(self):
+        models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
+        cloudflare = [ref for ref in models if ref.startswith("cloudflare-ai/")]
+        self.assertEqual(cloudflare,
+                         ["cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                          "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"])
+        kilo = [ref for ref in models if ref.startswith("kilo-gateway/")]
+        self.assertLess(models.index(kilo[-1]), models.index(cloudflare[0]))
+
+    def test_the_cloudflare_pool_blocks_every_model_it_lists(self):
+        # 10,000 neurons a day is one account-wide pool across every @cf model, so
+        # a block on one id has to block the rest: PROVIDERS marks it shared, and
+        # the pick skips it entirely because OpenCode has no block to read.
+        spec = importlib.util.spec_from_file_location("pick_model_shared",
+                                                     ASSETS / "steps" / "pick-model.py")
+        pick = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pick)
+        shared = {provider: keyless
+                  for provider, _label, keyless, _models in pick.PROVIDERS}
+        self.assertTrue(shared["cloudflare-ai"])
+        self.assertFalse(shared["groq"])
+        self.assertEqual(pick.combo_only(), {"cloudflare-ai"})
+
+        def free_models(provider):
+            if provider == "cloudflare-ai":
+                raise AssertionError("the pick called a combo_only provider directly")
+            return {}
+
+        tried = []
+        with mock.patch.object(pick, "free_models", free_models):
+            self.assertEqual(pick.candidates(set(), tried), [])
+        self.assertTrue(any("Cloudflare" in line and "combo" in line for line in tried),
+                        tried)
         models = omniroute_free.combo_models(omniroute_free.read_providers(), load_defs())
         groq = [ref for ref in models if ref.startswith("groq/")]
         self.assertEqual(groq, ["groq/openai/gpt-oss-120b", "groq/qwen/qwen3.8-27b"])
@@ -240,8 +273,45 @@ class Planner(unittest.TestCase):
         plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
         omniroute_free.apply_changes(plan, self.defs, gateway.call, secret=secret)
         self.assertEqual(sorted(names), ["groq_api_key", "nvidia_api_key",
+                                         "omniroute_cloudflare_account",
+                                         "omniroute_cloudflare_key",
                                          "omniroute_cohere_key", "omniroute_gemini_key",
                                          "omniroute_kilo_key"])
+
+    def test_the_cloudflare_connection_carries_its_account_as_provider_specific_data(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+        omniroute_free.apply_changes(
+            plan, self.defs, gateway.call,
+            secret=lambda name: (ACCOUNT_ID if name == "omniroute_cloudflare_account"
+                                 else PLACEHOLDER))
+        created = [body for method, path, body in gateway.writes
+                   if method == "POST" and path == "/api/providers"
+                   and body.get("provider") == "cloudflare-ai"]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0]["providerSpecificData"], {"accountId": ACCOUNT_ID})
+        # The executor reads the account id from providerSpecificData only: a
+        # top-level field is not what the gateway's cloudflare-ai executor reads.
+        self.assertNotIn("accountId", created[0])
+        self.assertNotIn(ACCOUNT_ID, json.dumps(plan))
+
+    def test_a_refused_connection_never_echoes_the_account_id(self):
+        gateway = FakeGateway()
+        plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
+
+        def refuses(method, path, body=None, timeout=None):
+            if method == "POST" and path == "/api/providers":
+                raise omniroute_free.Rejected(
+                    f"POST /api/providers answered 400: unknown account {ACCOUNT_ID}")
+            return gateway.call(method, path, body, timeout)
+
+        report = omniroute_free.apply_changes(
+            plan, self.defs, refuses,
+            secret=lambda name: (ACCOUNT_ID if name == "omniroute_cloudflare_account"
+                                 else PLACEHOLDER))
+        self.assertIn("cloudflare-ai", [item["provider"] for item in report["failed"]])
+        self.assertNotIn(ACCOUNT_ID, json.dumps(report))
+        self.assertIn(omniroute_free.REDACTED, json.dumps(report["failed"]))
 
     def test_the_groq_connection_names_only_a_secret(self):
         conn = next(conn for conn in self.defs["connections"] if conn["provider"] == "groq")
@@ -331,14 +401,30 @@ class OpencodeAllowlist(unittest.TestCase):
 
     def test_the_repository_config_matches_the_allowlist(self):
         self.assertEqual(omniroute_free.check_opencode(
-            omniroute_free.read_providers(), self.config()), [])
+            omniroute_free.read_providers(), self.config(), load_defs()), [])
 
     def test_the_provider_prefix_is_stripped_once(self):
-        whitelists = omniroute_free.opencode_whitelists(omniroute_free.read_providers())
+        whitelists = omniroute_free.opencode_whitelists(omniroute_free.read_providers(),
+                                                        load_defs())
         self.assertEqual(whitelists["nvidia"], ["nvidia/nemotron-3-ultra-550b-a55b",
                                                  "minimaxai/minimax-m3.1-flash"])
         self.assertEqual(whitelists["omniroute"], ["marble-free"])
         self.assertEqual(whitelists["groq"], ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+
+    def test_a_combo_only_provider_has_no_block_and_is_refused_one(self):
+        entries = omniroute_free.read_providers()
+        defs = load_defs()
+        # Cloudflare carries <url>/<account>/ai/... behind the gateway and the
+        # marble container mounts no Cloudflare secret, so it cannot be called
+        # directly: built in OpenCode, it would need a block it cannot have.
+        self.assertNotIn("cloudflare-ai", omniroute_free.opencode_whitelists(entries, defs))
+        config = self.config()
+        self.assertNotIn("cloudflare-ai", config["provider"])
+        self.assertEqual(omniroute_free.check_opencode(entries, config, defs), [])
+        config["provider"]["cloudflare-ai"] = {"whitelist": ["@cf/meta/llama-3.2-3b-instruct"]}
+        violations = omniroute_free.check_opencode(entries, config, defs)
+        self.assertTrue(any("cloudflare-ai" in violation and "combo" in violation
+                            for violation in violations), violations)
 
     def test_groq_is_a_direct_provider_not_only_a_combo_upstream(self):
         # The combo reaches Groq through the gateway; pick-model reaches the same
@@ -566,8 +652,13 @@ class DeferredProviders(unittest.TestCase):
         self.assertEqual(sorted(plan["deferred"]), sorted(self.defs["deferred"]))
         self.assertNotIn(PLACEHOLDER, json.dumps(plan))
 
-    def test_the_cloudflare_note_names_the_account_id_requirement(self):
-        reason = self.defs["deferred"]["cloudflare-ai"]
+    def test_the_cloudflare_connection_names_the_account_id_requirement(self):
+        conn = next(conn for conn in self.defs["connections"]
+                    if conn["provider"] == "cloudflare-ai")
+        self.assertEqual(conn["secret"], "omniroute_cloudflare_key")
+        self.assertEqual(conn["account_secret"], "omniroute_cloudflare_account")
+        self.assertEqual(conn["url"], "https://api.cloudflare.com/client/v4/accounts")
+        reason = self.defs["combo_only"]["cloudflare-ai"]
         self.assertIn("providerSpecificData.accountId", reason)
         self.assertIn("omniroute_cloudflare_account", reason)
         # The account id is not a key, but it is still not a literal in the tree:
@@ -575,13 +666,42 @@ class DeferredProviders(unittest.TestCase):
         self.assertFalse(re.search(r"\b[0-9a-f]{32}\b", DEFS.read_text()))
         for conn in self.defs["connections"]:
             self.assertNotIn("accountId", json.dumps(conn))
+        self.assertNotIn("cloudflare-ai", self.defs["deferred"])
+
+    def test_a_combo_only_provider_is_connected_and_has_a_reason(self):
+        connected = {conn["provider"] for conn in self.defs["connections"]}
+        allowed = {provider for provider, models in omniroute_free.read_providers()
+                   if models is not None}
+        for provider, reason in self.defs["combo_only"].items():
+            self.assertIn(provider, connected)
+            self.assertIn(provider, allowed)
+            self.assertGreater(len(reason.strip()), 40, provider)
+
+    def test_a_combo_only_provider_without_a_connection_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "defs.json")
+            defs = json.loads(DEFS.read_text())
+            defs["connections"] = [conn for conn in defs["connections"]
+                                    if conn["provider"] != "cloudflare-ai"]
+            path.write_text(json.dumps(defs))
+            with self.assertRaises(omniroute_free.Drift):
+                omniroute_free.read_defs(path)
+
+    def test_a_combo_only_provider_that_is_also_deferred_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "defs.json")
+            defs = json.loads(DEFS.read_text())
+            defs["deferred"]["cloudflare-ai"] = "deferred and connected at once"
+            path.write_text(json.dumps(defs))
+            with self.assertRaises(omniroute_free.Drift):
+                omniroute_free.read_defs(path)
 
     def test_a_deferred_provider_that_is_also_connected_is_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root, "defs.json")
             defs = json.loads(DEFS.read_text())
-            defs["connections"].append({"provider": "cloudflare-ai",
-                                        "url": "https://api.cloudflare.com/client/v4/accounts"})
+            defs["connections"].append({"provider": "github-models",
+                                        "url": "https://models.github.ai"})
             path.write_text(json.dumps(defs))
             with self.assertRaises(omniroute_free.Drift):
                 omniroute_free.read_defs(path)
@@ -675,7 +795,8 @@ class NoSecretInOutput(unittest.TestCase):
     def test_every_secret_value_stays_off_every_output(self):
         values = {name: f"value-of-{name}" for name in
                   ("nvidia_api_key", "groq_api_key", "omniroute_gemini_key",
-                   "omniroute_cohere_key", "omniroute_kilo_key")}
+                   "omniroute_cohere_key", "omniroute_kilo_key",
+                   "omniroute_cloudflare_key", "omniroute_cloudflare_account")}
         gateway = FakeGateway()
         plan = omniroute_free.plan_changes(self.defs, self.models, gateway.state)
         out, err = io.StringIO(), io.StringIO()
