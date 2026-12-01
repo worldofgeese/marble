@@ -124,6 +124,12 @@
       "volume": "Marble Passes",
       "repository": "Mother NAS",
       "enabled": true
+    },
+    {
+      "name": "Vaultwarden Data - Daily",
+      "volume": "Vaultwarden Data",
+      "repository": "Mother NAS",
+      "enabled": true
     }
   ]
 }
