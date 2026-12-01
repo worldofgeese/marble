@@ -66,6 +66,7 @@ class Mounts(unittest.TestCase):
         self.assertIn("\nVolume=/var/home/worldofgeese/openclaw-config/marble/entrypoint.sh:"
                       "/usr/local/bin/marble-entrypoint:ro,Z\n", section)
         self.assertIn("\nSecret=marble_forgejo_token,type=mount,uid=1000,gid=1000,mode=0400\n", section)
+        self.assertNotIn("Secret=factory_forgejo_token", section)
         entrypoint = (REPO / "marble" / "entrypoint.sh").read_text()
         self.assertIn("echo username=marble;", entrypoint)
         self.assertNotIn("factory_forgejo_token", entrypoint)
