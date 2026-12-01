@@ -17,8 +17,11 @@ plan prints under its line, wrapped and capped, so Tao reads the reason without
 opening the run page (Forgejo #249).
 Reports are silent.
 
-A failing pass is loud, once when failures start; the first pass that works
-again says so, silently. A pass that ended on a temporary model error, or for
+A failing pass is loud when failures start and again whenever the set of
+failure causes differs from the previous pass's (bead home-manager-832c.11.35:
+ma-e5fhd failed for four new reasons and said nothing because ma-c3510 had
+already failed); the same causes again stay quiet. A failed pass always mails
+its Report, changed or not. The first pass that works again says so, silently. A pass that ended on a temporary model error, or for
 lack of a free model, counts as neither: its pick step handled the message.
 A pass whose model stopped answering (marble.stalled, set by stall-watch.py,
 issue #228) counts as neither too. Its request stays open and runs again, and
@@ -38,6 +41,9 @@ import mother  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds as holdlib  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import model_rank  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -174,20 +180,56 @@ def undo_notice(cid, title, note):
          key=f"marble-undo-broken-{PASS}-{cid}")
 
 
+def cause_key(fail):
+    """A failure line without what changes from pass to pass (pass and bead
+    ids, commit hashes, numbers), so the same cause in two passes compares
+    equal and a new cause does not."""
+    text = " ".join(str(fail).lower().split())
+    text = re.sub(r"(?<![\w-])ma-[a-z0-9.]+", "ma-*", text)
+    text = re.sub(r"\b[0-9a-f]{7,40}\b", "#", text)
+    text = re.sub(r"\d+", "#", text)
+    return clip(text, 120)
+
+
+def causes(fails):
+    """The pass's failure causes, as a sorted list of cause keys."""
+    return sorted({cause_key(f) for f in fails})
+
+
 def previous_failed():
+    return previous_verdict()[0]
+
+
+def previous_verdict():
+    """(whether the last counted pass failed, its failure causes or None when
+    it did not record them)."""
     roots = [b for b in bd_json("list", "--all", "--metadata-field", "gc.kind=workflow", "--limit", "0")
              if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.outcome")
              and (b.get("metadata") or {}).get("marble.model")
              and not (b.get("metadata") or {}).get("marble.stalled")
              and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
     if not roots:
-        return False
+        return False, None
     last = max(roots, key=lambda b: b.get("created_at") or "")["metadata"]
+    recorded = last.get("marble.failing_causes")
+    try:
+        recorded = json.loads(recorded) if isinstance(recorded, str) else recorded
+    except ValueError:
+        recorded = None
+    recorded = sorted(recorded) if isinstance(recorded, list) else None
     # A pass's root can close as pass while one of its steps failed (ma-dgh), so
     # the report step records its own verdict in marble.failing.
     if "marble.failing" in last:
-        return last["marble.failing"] == "yes"
-    return last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES
+        return last["marble.failing"] == "yes", recorded
+    return (last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES), recorded
+
+
+def failing_notice_due(fails, was_failing, previous_causes):
+    """Whether this pass sends the loud failing Notice: when failures start, and
+    when a failing pass follows one whose causes differ or are unknown."""
+    if not fails:
+        return False
+    return not was_failing or previous_causes != causes(fails)
 
 
 def answer_request(number, lines, fails):
@@ -283,8 +325,35 @@ def served_line(pass_dir):
     return f"Served by {served} (the gateway was asked for {requested})."
 
 
-def ranking_line(pass_dir):
+def latest_ranking(state=None):
+    """The city's current ranking from the model state (model-ranking.json),
+    with its movement against ranking.prev.json, or None."""
+    state = Path(state or model_rank.STATE)
+    try:
+        document = json.loads((state / "model-ranking.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict) or not isinstance(document.get("order"), list):
+        return None
+    try:
+        previous = json.loads((state / "ranking.prev.json").read_text())
+    except (OSError, ValueError):
+        previous = {}
+    try:
+        movement = model_rank.movement(previous if isinstance(previous, dict) else {}, document)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return dict(document, movement=movement)
+
+
+def ranking_line(pass_dir, latest=False, state=None):
     """One sentence about the pass's model ranking, or None.
+
+    With latest=True (the maintenance Report), a pass that ranked nothing
+    itself names the city's current ranking from the model state instead, with
+    the day it was ranked: only model-rank passes write models/ranking.json,
+    and model-rank mails nothing, so the Report never showed the ranking (bead
+    home-manager-832c.11.34).
 
     The rank step writes models/ranking.json: the head the combo now leads
     with, how many models changed place since the previous ranking, and how
@@ -293,10 +362,14 @@ def ranking_line(pass_dir):
     so instead of letting the report imply they were ranked (bead
     home-manager-832c.10.11).
     """
+    prefix = ""
     try:
-        document = json.loads((pass_dir / "models" / "ranking.json").read_text())
+        document = json.loads((Path(pass_dir) / "models" / "ranking.json").read_text())
     except (OSError, ValueError):
-        return None
+        document = latest_ranking(state) if latest else None
+        if document is None:
+            return None
+        prefix = f"Latest model ranking ({document.get('ranked_at') or 'undated'}): "
     if not isinstance(document, dict):
         return None
     counts = document.get("counts") or {}
@@ -313,8 +386,8 @@ def ranking_line(pass_dir):
         line = f"Ranked {ranked} free model(s) and put {head} first"
         if was and was != head:
             line += f" (was {was})"
-        return f"{line}, {moved} re-ranked; {tail}."
-    return f"Ranking unchanged: {head} still first of {ranked} ranked model(s); {tail}."
+        return f"{prefix}{line}, {moved} re-ranked; {tail}."
+    return f"{prefix}Ranking unchanged: {head} still first of {ranked} ranked model(s); {tail}."
 
 
 def limits_lines(pass_dir):
@@ -488,17 +561,19 @@ def main():
         unanswered = answer_request(request, lines, request_failures(steps, fails)) if request else None
 
     sent = []
-    if changed or request:
+    if changed or request or fails:
         body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
         if request:
             title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
             body += [f"Request #{request}, {title}: {FORGEJO_WEB}/{REPO}/issues/{request}"
                      + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
         body += ["Changes:"] + (lines or ["- none"])
+        if fails:
+            body += ["", "Failed: " + sentences(fails)]
         served = served_line(PASS_DIR)
         if served:
             body += ["", served]
-        ranked = ranking_line(PASS_DIR)
+        ranked = ranking_line(PASS_DIR, latest=True)
         if ranked:
             body += ["", ranked]
         preexisting = preexisting_line(steps)
@@ -525,12 +600,16 @@ def main():
         mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")
-    was_failing = previous_failed()
+    was_failing, previous_causes = previous_verdict()
     for cid, title, note in broken_undoes:
         undo_notice(cid, title, note)
         sent.append(f"undo Notice for {cid}")
-    if fails and not was_failing:
-        mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
+    if failing_notice_due(fails, was_failing, previous_causes):
+        if was_failing:
+            mail("passes fail for a new reason", f"Pass {PASS} failed, and not for the previous pass's "
+                 "reasons. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
+        else:
+            mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         sent.append("failing Notice")
     elif not fails and was_failing and not stalled and not unanswered:
         mail("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", loud=False)
@@ -545,7 +624,8 @@ def main():
     if recovered:
         summary += " " + recovered
     done("fail" if unanswered and not stalled else "pass", summary, {"marble.sent": ", ".join(sent) or "none"},
-         {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no"})
+         {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no",
+          "marble.failing_causes": json.dumps(causes(fails))})
 
 
 if __name__ == "__main__":

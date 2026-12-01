@@ -13,6 +13,11 @@ the factory container. It speaks when:
 - the last 2 scheduled passes (opened by the controller) both failed;
 - a pass or other workflow has been open for 6 hours (a hung pass blocks the
   next scheduled slots);
+- a scheduled pass window (the pre-update-pass and post-update-pass orders'
+  order-check.py window, read from marble/city/orders) closed without its pass
+  starting: no root of the formula was created inside it (bead
+  home-manager-832c.11.17.1; ma-h3jwh, open 18 h, ate the 2026-11-27 22:00
+  window unseen). It names the workflows that were open then;
 - `human` mail has waited unsent for an hour (the relay isn't sending);
 - it can't reach the factory (`podman exec marble` fails or hangs).
 
@@ -30,8 +35,10 @@ say and sends and saves nothing.
 """
 import json
 import os
+import shlex
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -46,6 +53,7 @@ STALE = timedelta(hours=24)
 OPEN_TOO_LONG = timedelta(hours=6)
 FAILS_IN_A_ROW = 2
 SCHEDULED = ("pre-update-pass", "post-update-pass", "maintenance-pass")
+ORDERS = Path(__file__).resolve().parent / "city" / "orders"
 MAIL_WAIT = timedelta(hours=1)
 REPEAT = timedelta(hours=24)
 TIMEOUT = 90  # seconds per call into the factory
@@ -153,6 +161,41 @@ def failing_in_a_row(roots):
     return []
 
 
+def windows(orders=ORDERS):
+    """(formula, HH:MM from, HH:MM until) of each enabled scheduled pass order,
+    from the same order-check.py arguments the city fires them by."""
+    for path in sorted(Path(orders).glob("*.toml")):
+        order = tomllib.loads(path.read_text()).get("order", {})
+        args = shlex.split(order.get("check", ""))
+        if order.get("enabled", True) and len(args) == 6 and args[1].endswith("order-check.py") \
+                and args[2] == "pass":
+            yield args[3], args[4], args[5]
+
+
+def at_clock(day, hhmm):
+    h, m = map(int, hhmm.split(":"))
+    return day.replace(hour=h, minute=m, second=0, microsecond=0)
+
+
+def missed_windows(roots, now, schedule):
+    """[(formula, window start, window end, roots open then)] for each
+    scheduled window whose last close is at or before `now` and that saw no
+    root of its formula start inside it."""
+    missed = []
+    for formula, start, until in schedule:
+        end = at_clock(now, until)
+        if end > now:
+            end -= timedelta(days=1)
+        begin = at_clock(end, start)
+        if any(((r.get("metadata") or {}).get("gc.formula_name") or r.get("title")) == formula
+               and begin <= parse_time(r["created_at"]) < end for r in roots):
+            continue
+        busy = [r for r in roots if parse_time(r["created_at"]) < end
+                and not (closed(r) and parse_time(r["closed_at"]) <= begin)]
+        missed.append((formula, begin, end, sorted(busy, key=lambda r: r["created_at"])))
+    return missed
+
+
 def unsent_mail():
     data = factory("gc", "mail", "inbox", "human", "--json") or {}
     return [m for m in data.get("messages", []) if not m.get("read")]
@@ -194,6 +237,17 @@ def check(now):
             + (f" {len(hung) - 1} more workflow(s) are open over "
                f"{OPEN_TOO_LONG.total_seconds() / 3600:.0f} h." if len(hung) > 1 else ""),
             "Marble: no workflow is open too long any more.")
+    schedule = list(windows())
+    for formula, _, _ in schedule:
+        found[f"missed-{formula}"] = None
+    for formula, begin, end, busy in missed_windows(roots, now, schedule):
+        found[f"missed-{formula}"] = (
+            f"Marble: the {formula} window {begin.strftime('%Y-%m-%d %H:%M')}–{end.strftime('%H:%M')} UTC closed "
+            "without the pass starting. "
+            + (("Open then: " + ", ".join(f"{r.get('title')} since {show(parse_time(r['created_at']))} "
+                                          f"({RUN_PAGE}{r['id']})" for r in busy[:3]) + ".")
+               if busy else "No workflow was open then: the order did not fire."),
+            f"Marble: {formula} starts in its window again.")
     waiting = [m for m in mail if now - parse_time(m["created_at"]) >= MAIL_WAIT]
     if waiting:
         oldest = min(parse_time(m["created_at"]) for m in waiting)

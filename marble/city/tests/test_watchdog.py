@@ -142,5 +142,45 @@ class Run(unittest.TestCase):
                      lambda t, s: sent.append((t, s)) or True)
 
 
+class MissedWindow(unittest.TestCase):
+    """A scheduled window that closes without its pass starting alarms
+    (bead home-manager-832c.11.17.1). ma-h3jwh (post-update-pass, open
+    11-27 05:15 to 23:15) kept the 11-27 22:00 pre-update-pass from starting."""
+
+    def test_windows_come_from_the_pass_orders(self):
+        self.assertEqual(sorted(watchdog.windows()),
+                         [("post-update-pass", "05:15", "07:00"),
+                          ("pre-update-pass", "22:00", "23:00")])
+
+    def test_window_eaten_by_ma_h3jwh_alarms(self):
+        found = found_at(at("2026-11-27T23:00:00Z"))
+        text = found["missed-pre-update-pass"][0]
+        self.assertIn("pre-update-pass window 2026-11-27 22:00–23:00 UTC closed", text)
+        self.assertIn("ma-h3jwh", text)
+        self.assertIsNone(found["missed-post-update-pass"])
+
+    def test_no_alarm_while_the_window_is_open(self):
+        # 22:30: the last closed pre-update window is 11-26's, not tonight's.
+        found = found_at(at("2026-11-27T22:30:00Z"))
+        self.assertNotIn("2026-11-27 22:00", found["missed-pre-update-pass"][0]
+                         if found["missed-pre-update-pass"] else "")
+
+    def test_clears_when_the_next_window_starts_its_pass(self):
+        # 11-28 22:00: ma-vrgq6 started in the window.
+        self.assertIsNone(found_at(at("2026-11-28T23:00:00Z"))["missed-pre-update-pass"])
+
+    def test_a_pass_started_in_the_window_is_not_missed(self):
+        roots = [{"id": "ma-x", "title": "post-update-pass", "created_at": "2026-12-01T05:15:30Z",
+                  "status": "closed", "closed_at": "2026-12-01T06:00:00Z", "metadata": {}}]
+        self.assertEqual(watchdog.missed_windows(
+            roots, at("2026-12-01T07:00:00Z"), [("post-update-pass", "05:15", "07:00")]), [])
+
+    def test_no_open_workflow_says_the_order_did_not_fire(self):
+        missed = watchdog.missed_windows([], at("2026-12-01T07:10:00Z"),
+                                         [("post-update-pass", "05:15", "07:00")])
+        self.assertEqual([(f, watchdog.show(b), watchdog.show(e), busy) for f, b, e, busy in missed],
+                         [("post-update-pass", "2026-12-01 05:15 UTC", "2026-12-01 07:00 UTC", [])])
+
+
 if __name__ == "__main__":
     unittest.main()

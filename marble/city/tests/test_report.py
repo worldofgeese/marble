@@ -450,7 +450,8 @@ class TestMainIntegration(unittest.TestCase):
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
     @patch.object(report, "done")
-    @patch.object(report, "previous_failed", return_value=True)
+    @patch.object(report, "previous_verdict", return_value=(True, None))
+    @patch.object(report, "ranking_line", lambda *a, **k: None)
     @patch.object(report, "PASS", "ma-current")
     @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
     @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
@@ -511,7 +512,8 @@ class TestMainIntegration(unittest.TestCase):
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
     @patch.object(report, "done")
-    @patch.object(report, "previous_failed", return_value=True)
+    @patch.object(report, "previous_verdict", return_value=(True, None))
+    @patch.object(report, "ranking_line", lambda *a, **k: None)
     @patch.object(report, "PASS", "ma-current")
     @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
     @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
@@ -632,7 +634,8 @@ class TestPlansInReport(unittest.TestCase):
             with patch.object(report, "bd_json", side_effect=[[root], steps, []]), \
                  patch.object(report, "mail") as mail, \
                  patch.object(report, "done"), \
-                 patch.object(report, "previous_failed", return_value=False), \
+                 patch.object(report, "previous_verdict", return_value=(False, None)), \
+                 patch.object(report, "ranking_line", lambda *a, **k: None), \
                  patch.object(report, "PASS", "ma-plans"), \
                  patch.object(report, "PASS_DIR", pass_dir):
                 report.main()
@@ -761,7 +764,8 @@ class TestPreexisting(unittest.TestCase):
     @patch.object(report, "mail")
     @patch.object(report, "forgejo")
     @patch.object(report, "done")
-    @patch.object(report, "previous_failed", return_value=False)
+    @patch.object(report, "previous_verdict", return_value=(False, None))
+    @patch.object(report, "ranking_line", lambda *a, **k: None)
     @patch.object(report, "PASS", "ma-current")
     @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
     @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
@@ -790,6 +794,125 @@ class TestPreexisting(unittest.TestCase):
         self.assertIn("Already failed before the pass began, not caused by it and not failing it: "
                       "mother-recovery-checkpoint.service.", bodies[0])
         self.assertIn("mother-recovery-checkpoint.service", mock_done.call_args[0][1])
+
+
+class TestFailingNoticeOnNewCauses(unittest.TestCase):
+    """A failing pass is loud when its failure causes differ from the previous
+    pass's, and every failed pass mails its Report (home-manager-832c.11.35:
+    ma-e5fhd failed for new reasons after ma-c3510 and said 'Nothing to send')."""
+
+    def run_pass(self, pass_id, steps, previous_roots):
+        """main() for one pass whose steps are `steps`, after `previous_roots`;
+        returns (mail calls, the root metadata the pass recorded)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pass_dir = Path(tmp)
+            (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
+            root = {"id": pass_id, "metadata": {"marble.model": "m"}}
+            with patch.object(report, "bd_json", side_effect=[[root], steps, [], previous_roots]), \
+                 patch.object(report, "mail") as mail, \
+                 patch.object(report, "done") as done, \
+                 patch.object(report, "ranking_line", lambda *a, **k: None), \
+                 patch.object(report, "limits_lines", return_value=["Limits widened: none."]), \
+                 patch.object(report, "PASS", pass_id), \
+                 patch.object(report, "PASS_DIR", pass_dir):
+                report.main()
+        return mail.call_args_list, done.call_args[0][3]
+
+    @staticmethod
+    def failed_step(step, reason):
+        return {"metadata": {"marble.step": step, "gc.outcome": "fail"}, "close_reason": reason}
+
+    def passes(self, first_steps, second_steps):
+        """Two consecutive passes; the loud failing Notices each one sent."""
+        first_mail, first_meta = self.run_pass("ma-first1", first_steps, [])
+        previous = [{"id": "ma-first1", "created_at": "2026-12-01T05:15:00Z",
+                     "metadata": dict(first_meta, **{"gc.outcome": "pass", "marble.model": "m"})}]
+        second_mail, _ = self.run_pass("ma-second", second_steps, previous)
+        loud = lambda calls: [c for c in calls if c[1].get("loud")]  # noqa: E731
+        return loud(first_mail), loud(second_mail), first_mail, second_mail
+
+    def test_different_causes_send_two_notices(self):
+        first, second, _, _ = self.passes(
+            [self.failed_step("verify", "unit mother-recovery-checkpoint.service failed")],
+            [self.failed_step("prepare", "worktree ma-second-c1 already exists")])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertIn("new reason", second[0][0][0])
+        self.assertIn("worktree", second[0][0][1])
+
+    def test_same_cause_sends_one_notice(self):
+        # Only the pass id and a count differ: the cause is the same.
+        first, second, _, _ = self.passes(
+            [self.failed_step("verify", "2 units failed in pass ma-first1")],
+            [self.failed_step("verify", "3 units failed in pass ma-second")])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, [])
+
+    def test_a_failed_pass_with_no_change_mails_its_report(self):
+        _, _, first_mail, second_mail = self.passes(
+            [self.failed_step("verify", "unit a.service failed")],
+            [self.failed_step("verify", "unit a.service failed")])
+        for calls in (first_mail, second_mail):
+            reports = [c for c in calls if c[0][0].startswith("Report for pass")]
+            self.assertEqual(len(reports), 1)
+            self.assertIn("Failed: verify: unit a.service failed.", reports[0][0][1])
+
+    def test_a_clean_pass_without_changes_sends_nothing(self):
+        calls, meta = self.run_pass("ma-clean", [], [])
+        self.assertEqual(calls, [])
+        self.assertEqual(meta["marble.failing_causes"], "[]")
+
+    def test_unrecorded_previous_causes_count_as_different(self):
+        self.assertTrue(report.failing_notice_due(["verify: x"], True, None))
+        self.assertFalse(report.failing_notice_due(["verify: x"], True, ["verify: x"]))
+        self.assertFalse(report.failing_notice_due([], True, ["verify: x"]))
+
+
+class TestRankingInReport(unittest.TestCase):
+    """The maintenance Report names the city's latest ranking: only model-rank
+    passes write models/ranking.json (home-manager-832c.11.34)."""
+
+    def state(self, tmp, head="nvidia/nem-a", prev_head="gemini/gem-a"):
+        state = Path(tmp) / "state"
+        state.mkdir()
+        doc = {"ranked_at": "2026-12-01", "head": head, "order": [head, prev_head],
+               "counts": {"ranked": 18, "unranked": 2}, "models": [{"ref": head}, {"ref": prev_head}]}
+        prev = dict(doc, head=prev_head, order=[prev_head, head],
+                    models=[{"ref": prev_head}, {"ref": head}])
+        (state / "model-ranking.json").write_text(json.dumps(doc))
+        (state / "ranking.prev.json").write_text(json.dumps(prev))
+        return state
+
+    def test_report_uses_latest_ranking_from_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            line = report.ranking_line(Path(tmp), latest=True, state=self.state(tmp))
+        self.assertEqual(line, "Latest model ranking (2026-12-01): Ranked 18 free model(s) and put "
+                               "nvidia/nem-a first (was gemini/gem-a), 2 re-ranked; "
+                               "2 unranked model(s) placed last in catalog order.")
+
+    def test_rank_report_keeps_reading_only_the_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(report.ranking_line(Path(tmp), state=self.state(tmp)))
+
+    def test_no_state_no_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(report.ranking_line(Path(tmp), latest=True, state=Path(tmp) / "none"))
+
+    def test_main_mails_the_ranking_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pass_dir = Path(tmp) / "pass"
+            pass_dir.mkdir()
+            (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
+            steps = [{"metadata": {"marble.step": "deploy", "marble.result": "applied",
+                                   "marble.change": "c1"}, "notes": "log-noise: x", "close_reason": "x"}]
+            with patch.object(report.model_rank, "STATE", self.state(tmp)), \
+                 patch.object(report, "bd_json", side_effect=[[{"id": "ma-r", "metadata": {}}], steps, [], []]), \
+                 patch.object(report, "mail") as mail, patch.object(report, "done"), \
+                 patch.object(report, "limits_lines", return_value=["Limits widened: none."]), \
+                 patch.object(report, "PASS", "ma-r"), patch.object(report, "PASS_DIR", pass_dir):
+                report.main()
+        body = next(c[0][1] for c in mail.call_args_list if c[0][0].startswith("Report for pass"))
+        self.assertIn("Latest model ranking (2026-12-01): Ranked 18", body)
 
 
 if __name__ == "__main__":
