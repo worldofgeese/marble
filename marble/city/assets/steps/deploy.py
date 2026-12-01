@@ -645,8 +645,11 @@ def gate_backups(paths, restart):
     been copied after the last time that happened: the later of main's last
     change to the definition (its own section, its systemd file and the stack
     files it reads, never another app's section: bead home-manager-832c.8.12)
-    and the unit's last start on the host (backup_gate.baseline). Reading the start times and the jobs are the only
-    calls out, and only when a unit is affected.
+    and the unit's last start on the host (backup_gate.baseline). A unit whose
+    database is in the logical dumps also needs a passing restore-test receipt no
+    older than 7 d (backup_gate.restore_receipt, bead home-manager-832c.8.8.2.1).
+    Reading the start times, the jobs and that receipt are the only calls out,
+    and only when a unit is affected.
     """
     rows = backup_gate.load()
     root = Path(WORKTREE)
@@ -666,12 +669,16 @@ def gate_backups(paths, restart):
         # git must answer: a failed git is GitFailed (fail closed), never "no change".
         since = backup_gate.baseline(affected, git_fn=git, host_fn=host, reads=reads)
         jobs = backup_gate.jobs()
+        # The restore test's receipt (bead home-manager-832c.8.8.2.1), read only
+        # when a unit's database is in the dumps it restores.
+        restore = (backup_gate.restore_receipt(host)
+                   if any(backup_gate.uses_dump(rows[unit]) for unit in affected) else None)
     except backup_gate.Unavailable as e:
         return backup_gate.unavailable(affected=affected, determination=rows, changed=rewritten,
                                        since=since, error=e)
     return backup_gate.evaluate(affected=affected, determination=rows, changed=rewritten, since=since,
                                 text=texts,
-                                previous=before, jobs=jobs, worktree=root)
+                                previous=before, jobs=jobs, worktree=root, restore=restore)
 
 
 def result(outcome, res, change, summary, gc=None, cleanup=True, **extra):

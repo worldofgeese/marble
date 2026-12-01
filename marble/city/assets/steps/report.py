@@ -39,7 +39,7 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, sentences  # noqa: E402
+from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, host, sentences  # noqa: E402
 import limits  # noqa: E402
 import mother  # noqa: E402
 
@@ -51,6 +51,7 @@ import holds as holdlib  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import model_rank  # noqa: E402
+import backup_gate  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -400,6 +401,21 @@ def mother_lines(pass_dir):
     return mother.lines(data, lambda n: f"{FORGEJO_WEB}/{REPO}/issues/{n}")
 
 
+def read_restore():
+    """The nightly restore-test receipt, read through `ssh host` as the backup
+    gate reads it (bead home-manager-832c.8.8.2.1)."""
+    return backup_gate.restore_receipt(lambda script, timeout: host(script, timeout=timeout))
+
+
+def restore_line(read=None):
+    """The Report's restore-test line: the receipt's age and verdict, or why it
+    could not be read. Never raises: a Report goes out either way."""
+    try:
+        return backup_gate.restore_line((read or read_restore)())
+    except (backup_gate.Unavailable, OSError, ValueError, KeyError, TypeError) as e:
+        return f"Restore test: the receipt {backup_gate.RESTORE_PATH} could not be read ({clip(str(e), 200)})."
+
+
 def served_line(pass_dir):
     """The upstream the gateway named for this pass's model, or None.
 
@@ -720,6 +736,7 @@ def main():
         held = holds_lines(PASS_DIR)
         if held:
             body += [""] + held
+        body += ["", restore_line()]
         body += [""] + mother_lines(PASS_DIR)
         body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
         mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",

@@ -21,6 +21,9 @@ import limits  # noqa: E402
 # No test reads the host's shared clone: the Report's guard line comes from a
 # repository a test builds, or none.
 report.CLONE = "/nonexistent/openclaw-config"
+# No test reaches the host: the restore-test receipt is read from a fixture.
+RESTORE_FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures" / "restore-proof.json").read_text())
+report.read_restore = lambda: report.backup_gate.summarize(RESTORE_FIXTURE, now=1796115964 + 7200)
 
 QUIET_FAILURES = {"model-temporary", "no-free-model"}
 
@@ -1124,6 +1127,56 @@ class TestFailureReason(unittest.TestCase):
                                "gc.failure_reason": "volume_copy_failed"}}]
         self.assertEqual(report.failure_reason({}, steps, ["factory-upgrade"]),
                          "factory-upgrade (ma-u): volume_copy_failed")
+
+
+class TestRestoreLine(unittest.TestCase):
+    """Bead home-manager-832c.8.8.2.1: the Report names the nightly restore-test
+    receipt's age and verdict, read from the real first receipt."""
+
+    def test_the_real_receipt_reads_as_ok_with_its_age(self):
+        self.assertEqual(report.restore_line(),
+                         "Restore test: ok, 7 dumps restored on 2026-12-01 09:06 UTC "
+                         "(2 h old; the limit is 7 d).")
+
+    def test_a_stale_receipt_says_so(self):
+        line = report.restore_line(lambda: report.backup_gate.summarize(
+            RESTORE_FIXTURE, now=1796115964 + 9 * 86400))
+        self.assertIn("9 d old, older than the 7 d limit", line)
+
+    def test_a_failed_receipt_says_so(self):
+        line = report.restore_line(lambda: report.backup_gate.summarize(
+            dict(RESTORE_FIXTURE, ok=False, error="restore of joshu failed"), now=1796115964))
+        self.assertIn("failed (restore of joshu failed)", line)
+
+    def test_a_host_that_cannot_answer_still_gives_a_line(self):
+        def broken():
+            raise report.backup_gate.Unavailable("the host did not answer")
+        self.assertEqual(report.restore_line(broken),
+                         "Restore test: the receipt openclaw_db_logical_backups/restore-proof.json "
+                         "could not be read (the host did not answer).")
+
+    def test_the_default_read_goes_through_the_step_host(self):
+        proc = subprocess.CompletedProcess(["ssh"], 0, json.dumps(RESTORE_FIXTURE).encode(), b"")
+        with patch.object(report, "host", return_value=proc) as host:
+            entry = report.backup_gate.restore_receipt(
+                lambda script, timeout: report.host(script, timeout=timeout), now=1796115964)
+            self.assertIsNone(entry["problem"])
+        self.assertEqual(host.call_args.args[0], report.backup_gate.RESTORE_SCRIPT)
+
+    def test_the_mailed_report_carries_the_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pass_dir = Path(tmp)
+            (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
+            root = {"id": "ma-restore", "metadata": {"marble.model": "m"}}
+            failed = {"metadata": {"marble.step": "verify", "gc.outcome": "fail"}, "close_reason": "x"}
+            with patch.object(report, "bd_json", side_effect=[[root], [failed], [], []]), \
+                 patch.object(report, "mail") as mail, patch.object(report, "done"), \
+                 patch.object(report, "ranking_line", lambda *a, **k: None), \
+                 patch.object(report, "limits_lines", return_value=["Limits widened: none."]), \
+                 patch.object(report, "PASS", "ma-restore"), patch.object(report, "PASS_DIR", pass_dir):
+                report.main()
+        body = next(c[0][1] for c in mail.call_args_list if c[0][0].startswith("Report for"))
+        self.assertIn("Restore test: ok, 7 dumps restored on 2026-12-01 09:06 UTC", body)
 
 
 if __name__ == "__main__":

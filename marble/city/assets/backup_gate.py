@@ -74,7 +74,8 @@ copies: `backup_gate.py check` shows whether they landed.
                            as JSON; exit 0 allowed, 1 refused, 3 unavailable,
                            78 git could not read main's history.
                            Runs in the marble container (Zerobyte key, git
-                           origin/main, `ssh host` for the start times).
+                           origin/main, `ssh host` for the start times and
+                           the restore-test receipt).
 
 Exit codes are the deploy step's; this module only raises Unavailable for
 infrastructure (no key, no answer, an unreadable answer) so a broken API can
@@ -86,6 +87,26 @@ The classify step's check (assets/checks/classify.py) asks check(units=...)
 for the migrating units a plan names, so a change the deploy would refuse is
 refused at plan time with the reason, and the model drops it from the pass;
 the deploy step's gate stays the authority.
+
+check() runs a bounded `git fetch -q origin` (FETCH_TIMEOUT) before it dates
+any definition (bead home-manager-832c.8.12.1): Marble's clone's origin/main is
+only as fresh as its last fetch, and a commit on Forgejo that the clone has not
+fetched would date a definition too early. A fetch that fails or runs out of
+time does not fail the check: the report's "origin_main" says so and the
+message names the lag, because the deploy step fetches before its own gate and
+stays the authority.
+
+The restore test (bead home-manager-832c.8.8.2.1). A unit whose data the
+logical dumps carry (a row listing the Zerobyte volume DUMP_VOLUME) also needs
+the nightly restore-test receipt, openclaw_db_logical_backups/restore-proof.json
+(db-restore-test.timer, 04:20 UTC, marble/db-backup.py restore-test), to be ok
+and no older than RESTORE_MAX_AGE (7 d, the restore-proof freshness SLO). A
+fresh Zerobyte copy of a dump that does not restore proves nothing. The marble
+container does not mount that volume; restore_receipt() reads the one file
+through `ssh host`, the path this gate already uses for the start times, so no
+mount (and no restart of the city's container) widens Marble's reach to every
+dump. A host that cannot answer is Unavailable; a missing, unreadable, failed
+or stale receipt is a refusal.
 """
 import importlib.util
 import json
@@ -126,6 +147,24 @@ def repo_root(here=Path(__file__).resolve(), clone=CLONE):
 
 
 REPO = repo_root()
+# A fetch that takes longer reads as "not refreshed": the classify check
+# bounds the whole of `check` at 35 s (checks/classify.py GATE_TIMEOUT).
+FETCH_TIMEOUT = 10
+
+# The nightly restore test's receipt (marble/db-backup.py PROOF, format 2).
+RESTORE_VOLUME = "openclaw_db_logical_backups"
+RESTORE_FILE = "restore-proof.json"
+RESTORE_PATH = f"{RESTORE_VOLUME}/{RESTORE_FILE}"
+RESTORE_FORMAT = 2
+RESTORE_MAX_AGE = 7 * 86400
+# The Zerobyte volume that copies the logical dumps: a row naming it is a unit
+# whose database the restore test restores.
+DUMP_VOLUME = "Database Logical Backups"
+# The host script's exit code for "the volume has no receipt".
+NO_RECEIPT = 44
+RESTORE_SCRIPT = (f"f=$(podman volume inspect {RESTORE_VOLUME} --format '{{{{.Mountpoint}}}}' "
+                  f"</dev/null) || exit 3; f=\"$f/{RESTORE_FILE}\"; "
+                  f"[ -e \"$f\" ] || exit {NO_RECEIPT}; exec cat -- \"$f\"")
 EVIDENCE_KINDS = {
     "unit-text": {"kind", "anchor"},
     "repo-note": {"kind", "path", "quote"},
@@ -367,14 +406,106 @@ def _receipt(unit, spec, jobs_by_name, since):
                          + (f" (status {status!r})" if status not in SUCCESS_JOBS else "")), False
 
 
-def evaluate(*, affected, determination, changed, since, text, previous, jobs, worktree):
-    """The gate's verdict for one deploy, with the receipt it read for each unit."""
+def uses_dump(row):
+    """Whether this unit's data is in the logical dumps the restore test restores."""
+    return any(spec["volume"] == DUMP_VOLUME for spec in row["backups"])
+
+
+def restore_receipt(host_fn=None, now=None):
+    """The restore-test receipt as the gate and the Report read it: a summary
+    with "problem" set (str) when it does not prove a restore, None when it does.
+    Raises Unavailable when the host cannot answer."""
+    host_fn = host_fn or _ssh_host
+    try:
+        proc = host_fn(RESTORE_SCRIPT, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unavailable(f"the host did not answer for {RESTORE_PATH}: {e}") from e
+    if proc.returncode == NO_RECEIPT:
+        return summarize(None, now)
+    if proc.returncode != 0:
+        raise Unavailable(f"reading {RESTORE_PATH} failed on the host (exit {proc.returncode})")
+    out = proc.stdout.decode(errors="replace") if isinstance(proc.stdout, bytes) else proc.stdout
+    try:
+        receipt = json.loads(out or "")
+    except ValueError:
+        receipt = "unreadable"
+    return summarize(receipt, now)
+
+
+def summarize(receipt, now=None):
+    """receipt (the parsed file, None when there is none) -> the summary
+    restore_receipt() returns. Only a format-2 receipt whose ok is true and that
+    was created within RESTORE_MAX_AGE proves a restore."""
+    now = datetime.now(timezone.utc).timestamp() if now is None else now
+    entry = {"path": RESTORE_PATH, "found": receipt is not None, "ok": None, "created": None,
+             "age": None, "databases": [], "failed": [], "error": None, "problem": None}
+    if receipt is None:
+        entry["problem"] = (f"there is no restore-test receipt ({RESTORE_PATH}): "
+                            f"db-restore-test.timer (04:20 UTC) has not written one, so no dump is "
+                            f"proven to restore")
+        return entry
+    created = receipt.get("created") if isinstance(receipt, dict) else None
+    try:
+        at = datetime.fromisoformat(created).timestamp()
+    except (TypeError, ValueError):
+        at = None
+    if not isinstance(receipt, dict) or receipt.get("format") != RESTORE_FORMAT or at is None:
+        entry["problem"] = (f"the restore-test receipt ({RESTORE_PATH}) is not a readable format "
+                            f"{RESTORE_FORMAT} receipt, so it proves no restore")
+        return entry
+    dbs = receipt.get("databases") if isinstance(receipt.get("databases"), dict) else {}
+    entry.update(ok=receipt.get("ok") is True, created=int(at), age=int(now - at),
+                 databases=sorted(dbs),
+                 failed=sorted(n for n, d in dbs.items() if not (isinstance(d, dict) and d.get("ok") is True)),
+                 error=flat(receipt["error"])[:300] if receipt.get("error") else None)
+    if not entry["ok"]:
+        why = entry["error"] or ("failed: " + ", ".join(entry["failed"]) if entry["failed"] else "ok is not true")
+        entry["problem"] = (f"the restore test of {utc(at)} failed ({why}), so the dumps are not "
+                            f"proven to restore; read {RESTORE_PATH} and the db-restore-test.service "
+                            f"journal, fix the dump or the test, and let the next 04:20 UTC run pass")
+    elif now - at > RESTORE_MAX_AGE:
+        entry["problem"] = (f"the newest restore-test receipt is from {utc(at)}, "
+                            f"{age_text(now - at)} old, older than the {age_text(RESTORE_MAX_AGE)} "
+                            f"limit; db-restore-test.timer (04:20 UTC) has stopped proving the dumps "
+                            f"restore")
+    return entry
+
+
+def restore_line(entry):
+    """One sentence for a person: what the receipt proves."""
+    if entry["problem"]:
+        return f"Restore test: {entry['problem']}."
+    return (f"Restore test: ok, {len(entry['databases'])} dumps restored on {utc(entry['created'])} "
+            f"({age_text(entry['age'])} old; the limit is {age_text(RESTORE_MAX_AGE)}).")
+
+
+def age_text(secs):
+    secs = max(int(secs), 0)
+    if secs >= 2 * 86400:
+        return f"{secs // 86400} d"
+    if secs >= 3600:
+        return f"{secs // 3600} h"
+    return f"{secs // 60} min"
+
+
+def evaluate(*, affected, determination, changed, since, text, previous, jobs, worktree, restore):
+    """The gate's verdict for one deploy, with the receipt it read for each unit.
+    restore: restore_receipt()'s summary; required whenever an affected unit
+    uses_dump(), and a None there refuses (no receipt was read)."""
     units, proven, problems = [], [], []
     for unit in affected:
         row = determination[unit]
         ev_lines, ev_problems, summary = evidence(unit, row, text.get(unit, ""),
                                                   previous.get(unit, ""), worktree)
         entries, receipt_lines, receipt_problems = receipts(unit, row, jobs, since[unit]["at"])
+        if uses_dump(row):
+            if restore is None:
+                receipt_problems.append(f"no restore-test receipt was read for {unit}")
+            elif restore["problem"]:
+                receipt_problems.append(restore["problem"])
+            else:
+                receipt_lines.append(f"the restore test of {utc(restore['created'])} restored "
+                                     f"every dump ({age_text(restore['age'])} old)")
         lead = (f"{unit} migrates on start ({'; '.join(summary)}) and this deploy creates it again "
                 f"because {changed[unit]}")
         problems += ev_problems
@@ -383,6 +514,7 @@ def evaluate(*, affected, determination, changed, since, text, previous, jobs, w
             proven.append(f"{lead}; {' and '.join(receipt_lines)}")
         units.append({"unit": unit, "why": changed[unit], "what": row["what"],
                       "evidence": ev_lines, "since": since[unit], "backups": entries,
+                      **({"restore": restore} if uses_dump(row) else {}),
                       "problems": ev_problems + receipt_problems,
                       "ok": not ev_problems and not receipt_problems})
     report = {"format": GATE_FORMAT, "state": "refused" if problems else "allowed",
@@ -592,25 +724,57 @@ def check(determination=None, jobs_fn=None, git_fn=None, host_fn=None, units=Non
     if not affected:
         return None
     why = {unit: "backup_gate.py check asks about every migrating unit" for unit in affected}
+    fetched = fetch(git_fn)
     try:
         reads = reads_of() if reads is None else reads
         since = baseline(affected, git_fn, host_fn, reads)
     except Unavailable as e:
         empty = {unit: {"at": 0, "why": "unknown"} for unit in affected}
-        return unavailable(affected=affected, determination=rows, changed=why, since=empty,
-                           error=e)
+        return noted(unavailable(affected=affected, determination=rows, changed=why, since=empty,
+                                 error=e), fetched)
     try:
         live = (jobs_fn or jobs)()
+        restore = (restore_receipt(host_fn) if any(uses_dump(rows[u]) for u in affected)
+                   else None)
     except Unavailable as e:
-        return unavailable(affected=affected, determination=rows, changed=why, since=since,
-                           error=e)
+        return noted(unavailable(affected=affected, determination=rows, changed=why, since=since,
+                                 error=e), fetched)
     text = sections((REPO / BUNDLE).read_text(errors="replace"))
     user = REPO / "systemd" / "user"
     for unit in affected:
         if unit not in text and (user / unit).is_file():
             text[unit] = (user / unit).read_text(errors="replace")
-    return evaluate(affected=affected, determination=rows, changed=why, since=since, text=text,
-                    previous=text, jobs=live, worktree=REPO)
+    return noted(evaluate(affected=affected, determination=rows, changed=why, since=since,
+                          text=text, previous=text, jobs=live, worktree=REPO, restore=restore),
+                 fetched)
+
+
+def fetch(git_fn=None):
+    """Refresh origin/main before dating definitions (bead home-manager-832c.8.12.1):
+    {"fetched": True} or {"fetched": False, "error": ...}. Never raises: a stale
+    ref is named in the report, and the deploy's gate fetches before it decides."""
+    try:
+        if git_fn is None:
+            proc = subprocess.run(["git", "-C", str(REPO), "fetch", "-q", "origin"],
+                                  capture_output=True, text=True, timeout=FETCH_TIMEOUT,
+                                  stdin=subprocess.DEVNULL)
+            if proc.returncode != 0:
+                raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+        else:
+            git_fn("fetch", "-q", "origin")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        return {"fetched": False, "error": flat(e)[:200]}
+    return {"fetched": True}
+
+
+def noted(report, fetched):
+    """The check's report with the fetch it ran; a failed fetch names the lag."""
+    report["origin_main"] = fetched
+    if not fetched["fetched"]:
+        report["message"] += (f" origin/main was not refreshed ({fetched['error']}), so definition "
+                              f"times are as of the clone's last fetch; the deploy step's gate "
+                              f"fetches first and decides.")
+    return report
 
 
 def main(argv):

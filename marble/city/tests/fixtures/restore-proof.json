@@ -1,0 +1,120 @@
+{
+ "created": "2026-12-01T09:06:04+00:00",
+ "databases": {
+  "blot-redis": {
+   "actual": 6776,
+   "expected": [
+    6776,
+    6776
+   ],
+   "expires": 733,
+   "image": "c2883fed99b2c7d025a2380effe3a20da5ae1fd16e71e17f83adf8b9071e8bb2",
+   "missing": 0,
+   "ok": true
+  },
+  "joshu": {
+   "actual": {
+    "documents": 6,
+    "entities": 6,
+    "memory_units": 7
+   },
+   "expected": {
+    "documents": 6,
+    "entities": 6,
+    "memory_units": 7
+   },
+   "expected_tables": 16,
+   "image": "048a25662ad684130fcc137c1afe8b010235ed8310cf31a5c7f437c77e5a773c",
+   "ok": true,
+   "tables": 16
+  },
+  "miniflux": {
+   "actual": {
+    "entries": 4,
+    "feed_icons": 1,
+    "users": 1
+   },
+   "expected": {
+    "entries": 4,
+    "feed_icons": 1,
+    "users": 1
+   },
+   "expected_tables": 14,
+   "image": "d4bc84774caeb69f85d1453368c340824392d6ca9bca20ba8594b7f47ffa39e2",
+   "ok": true,
+   "tables": 14
+  },
+  "readeck": {
+   "actual": {
+    "bookmark": 64,
+    "bookmark_search": 64,
+    "user": 1
+   },
+   "expected": {
+    "bookmark": 64,
+    "bookmark_search": 64,
+    "user": 1
+   },
+   "expected_tables": 8,
+   "image": "d4bc84774caeb69f85d1453368c340824392d6ca9bca20ba8594b7f47ffa39e2",
+   "ok": true,
+   "tables": 8
+  },
+  "tracearr": {
+   "actual": {
+    "hypertables": 2,
+    "library_item_versions": 16420,
+    "library_items": 19022,
+    "media": 22193
+   },
+   "expected": {
+    "hypertables": 2,
+    "library_item_versions": 16420,
+    "library_items": 19022,
+    "media": 22193
+   },
+   "expected_tables": 42,
+   "image": "023c003e1fc759480bca54e2f2a514d19b7873b737e47a62fcd957ea5c198cfa",
+   "ok": true,
+   "tables": 42
+  },
+  "tracearr-redis": {
+   "actual": 211,
+   "expected": [
+    226,
+    226
+   ],
+   "expires": 37,
+   "image": "c2883fed99b2c7d025a2380effe3a20da5ae1fd16e71e17f83adf8b9071e8bb2",
+   "missing": 15,
+   "ok": true
+  },
+  "vaultwarden": {
+   "actual": {
+    "ciphers": 1604,
+    "folders": 12,
+    "organizations": 0,
+    "users": 1
+   },
+   "expected": {
+    "ciphers": 1604,
+    "folders": 12,
+    "organizations": 0,
+    "users": 1
+   },
+   "expected_tables": 29,
+   "integrity": [
+    "ok"
+   ],
+   "ok": true,
+   "tables": 29
+  }
+ },
+ "error": null,
+ "format": 2,
+ "manifest": "2026-12-01T09:04:20+00:00",
+ "ok": true,
+ "seconds": 103.3,
+ "source": "marble/db-backup.py restore-test",
+ "started": "2026-12-01T09:04:20+00:00"
+}

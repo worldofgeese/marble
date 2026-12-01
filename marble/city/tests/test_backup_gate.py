@@ -55,9 +55,34 @@ def row(**overrides):
     return {"miniflux.service": base}
 
 
-def systemctl(starts):
-    """A fake `ssh host` answering `systemctl --user show` with these starts."""
+# The first real restore-test receipt (db-restore-test, loving-kypris,
+# 2026-12-01 09:06 UTC, format 2, every dump ok), copied byte for byte.
+RECEIPT = json.loads((Path(__file__).resolve().parent / "fixtures" / "restore-proof.json").read_text())
+RECEIPT_AT = 1796115964  # its "created", 2026-12-01T09:06:04+00:00
+
+
+def fresh_receipt(**overrides):
+    """The real receipt, re-dated to an hour ago (or as overridden)."""
+    from datetime import datetime, timezone
+    receipt = dict(RECEIPT, **overrides)
+    if "created" not in overrides:
+        receipt["created"] = datetime.fromtimestamp(
+            datetime.now(timezone.utc).timestamp() - 3600, timezone.utc).isoformat()
+    return receipt
+
+
+def systemctl(starts, receipt=None):
+    """A fake `ssh host` answering `systemctl --user show` with these starts and
+    the restore-test read with this receipt (default: a fresh real one; the
+    string "missing" for none; an int for that exit code)."""
     def host(script, timeout=None):
+        if script == backup_gate.RESTORE_SCRIPT:
+            got = fresh_receipt() if receipt is None else receipt
+            if got == "missing":
+                return subprocess.CompletedProcess(["ssh"], backup_gate.NO_RECEIPT, b"", b"")
+            if isinstance(got, int):
+                return subprocess.CompletedProcess(["ssh"], got, b"", b"boom")
+            return subprocess.CompletedProcess(["ssh"], 0, json.dumps(got).encode(), b"")
         units = script.split("--timestamp=unix", 1)[1].split()
         out = "".join(f"Id={unit}\nActiveEnterTimestamp="
                       f"{'' if starts.get(unit) is None else '@' + str(starts[unit])}\n\n"
@@ -89,6 +114,8 @@ class FakeGit:
 
     def __call__(self, *args, check=True):
         self.calls.append(args)
+        if args[0] == "fetch":
+            return ""
         if args[0] == "show":
             return self.show
         if args[0] == "cat-file":
@@ -124,8 +151,9 @@ def unit_text():
     return deploy._unit_texts(CITY.parents[1], CITY.parents[1] / "systemd" / "user")["miniflux.service"]
 
 
-def evaluate(jobs, *, determination=None, text=None, previous="", since=SINCE):
+def evaluate(jobs, *, determination=None, text=None, previous="", since=SINCE, restore=None):
     return backup_gate.evaluate(
+        restore=backup_gate.summarize(fresh_receipt()) if restore is None else restore,
         affected=["miniflux.service"], determination=determination or row(),
         changed={"miniflux.service": "its section in openclaw.quadlets changes"},
         since={"miniflux.service": {"at": since, "why": "the last change to its definition on main"}},
@@ -390,7 +418,7 @@ class DeployWiringTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def host(self, script, timeout=None):
-        return systemctl(self.starts)(script, timeout)
+        return systemctl(self.starts, getattr(self, "receipt", None))(script, timeout)
 
     def git(self, *args, check=True):
         if args[0] == "show":
@@ -615,7 +643,8 @@ class SectionScopedDefinitionTest(unittest.TestCase):
             affected=["miniflux.service"], determination=row(),
             changed={"miniflux.service": "its section in openclaw.quadlets changes"}, since=since,
             text={"miniflux.service": unit_text()}, previous={"miniflux.service": ""},
-            jobs=backup_gate.index([job(SINCE + 60)]), worktree=REPO)
+            jobs=backup_gate.index([job(SINCE + 60)]), worktree=REPO,
+            restore=backup_gate.summarize(fresh_receipt()))
         self.assertEqual(report["state"], "allowed", report["message"])
 
     def test_a_file_the_unit_reads_moves_the_baseline(self):
@@ -699,6 +728,167 @@ class DeployInPassTest(DeployWiringTest):
             report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
         self.assertEqual(report["state"], "unavailable")
         self.assertEqual(report["reason"], "backup_gate_git_failed")
+
+
+class RestoreReceiptTest(unittest.TestCase):
+    """Bead home-manager-832c.8.8.2.1: a unit whose database is in the logical
+    dumps needs the nightly restore-test receipt to be ok and at most 7 d old."""
+
+    def test_the_real_receipt_proves_a_restore_and_reads_as_a_report_line(self):
+        entry = backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 3 * 3600)
+        self.assertIsNone(entry["problem"])
+        self.assertEqual(entry["created"], RECEIPT_AT)
+        self.assertEqual(entry["age"], 3 * 3600)
+        self.assertEqual(len(entry["databases"]), 7)
+        self.assertEqual(entry["failed"], [])
+        self.assertEqual(backup_gate.restore_line(entry),
+                         "Restore test: ok, 7 dumps restored on 2026-12-01 09:06 UTC "
+                         "(3 h old; the limit is 7 d).")
+
+    def test_a_receipt_older_than_seven_days_is_a_problem(self):
+        self.assertIsNone(backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 7 * 86400)["problem"])
+        entry = backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 8 * 86400)
+        self.assertIn("8 d old, older than the 7 d limit", entry["problem"])
+        self.assertIn("older than the 7 d limit", backup_gate.restore_line(entry))
+
+    def test_a_failed_receipt_is_a_problem_with_its_error(self):
+        failed = dict(RECEIPT, ok=False, error="miniflux: 3 tables, expected 14")
+        entry = backup_gate.summarize(failed, now=RECEIPT_AT + 60)
+        self.assertIn("failed (miniflux: 3 tables, expected 14)", entry["problem"])
+        dbs = dict(RECEIPT["databases"], joshu=dict(RECEIPT["databases"]["joshu"], ok=False))
+        entry = backup_gate.summarize(dict(RECEIPT, ok=False, databases=dbs), now=RECEIPT_AT + 60)
+        self.assertIn("failed: joshu", entry["problem"])
+
+    def test_an_unreadable_or_old_format_receipt_is_a_problem(self):
+        for bad in ("unreadable", {"format": 1, "ok": True, "created": RECEIPT["created"]},
+                    dict(RECEIPT, created="yesterday")):
+            self.assertIn("not a readable format 2", backup_gate.summarize(bad)["problem"])
+
+    def test_the_host_read_maps_missing_to_a_problem_and_a_dead_host_to_unavailable(self):
+        self.assertIn("there is no restore-test receipt",
+                      backup_gate.restore_receipt(systemctl({}, "missing"))["problem"])
+        with self.assertRaises(backup_gate.Unavailable):
+            backup_gate.restore_receipt(systemctl({}, 255))
+        got = backup_gate.restore_receipt(systemctl({}, RECEIPT), now=RECEIPT_AT + 60)
+        self.assertIsNone(got["problem"])
+        self.assertIn("podman volume inspect openclaw_db_logical_backups --format '{{.Mountpoint}}'",
+                      backup_gate.RESTORE_SCRIPT)
+        self.assertIn('/restore-proof.json"', backup_gate.RESTORE_SCRIPT)
+
+    def test_a_stale_receipt_refuses_a_dump_unit_with_a_fresh_zerobyte_copy(self):
+        stale = backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 8 * 86400)
+        report = evaluate([job(SINCE + 3600)], restore=stale)
+        self.assertEqual(report["state"], "refused")
+        self.assertIn("older than the 7 d limit", report["message"])
+        self.assertEqual(report["units"][0]["restore"]["created"], RECEIPT_AT)
+        fresh = backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 3600)
+        report = evaluate([job(SINCE + 3600)], restore=fresh)
+        self.assertEqual(report["state"], "allowed", report["message"])
+        self.assertIn("the restore test of 2026-12-01 09:06 UTC restored every dump", report["message"])
+
+    def test_a_failed_receipt_refuses_a_dump_unit(self):
+        failed = backup_gate.summarize(dict(RECEIPT, ok=False, error="boom"), now=RECEIPT_AT + 60)
+        self.assertEqual(evaluate([job(SINCE + 3600)], restore=failed)["state"], "refused")
+
+    def test_a_dump_unit_with_no_receipt_read_refuses(self):
+        report = backup_gate.evaluate(
+            affected=["miniflux.service"], determination=row(),
+            changed={"miniflux.service": "x"}, since={"miniflux.service": {"at": SINCE, "why": "x"}},
+            text={"miniflux.service": unit_text()}, previous={"miniflux.service": ""},
+            jobs=backup_gate.index([job(SINCE + 3600)]), worktree=REPO, restore=None)
+        self.assertEqual(report["state"], "refused")
+        self.assertIn("no restore-test receipt was read", report["message"])
+
+    def test_a_unit_outside_the_dumps_ignores_the_receipt(self):
+        determination = row(backups=[{"job": "OpenClaw Data - Daily", "volume": "OpenClaw Data"}])
+        stale = backup_gate.summarize(RECEIPT, now=RECEIPT_AT + 30 * 86400)
+        report = evaluate([job(SINCE + 3600, name="OpenClaw Data - Daily", volume="OpenClaw Data")],
+                          determination=determination, restore=stale)
+        self.assertEqual(report["state"], "allowed", report["message"])
+        self.assertNotIn("restore", report["units"][0])
+
+    def test_the_real_rows_that_carry_dumps(self):
+        dump = sorted(u for u, r in backup_gate.load().items() if backup_gate.uses_dump(r))
+        self.assertEqual(dump, ["joshu.service", "miniflux.service", "readeck.service",
+                                "tracearr.service", "vaultwarden.service"])
+
+
+class DeployRestoreTest(DeployWiringTest):
+    """The deploy step's gate reads the receipt through its own host() and
+    refuses a migrating database update on a stale or failed one."""
+
+    def gate(self):
+        with mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 60)])):
+            return deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+
+    def test_a_stale_receipt_refuses_the_deploy(self):
+        self.receipt = fresh_receipt(created="2026-11-20T04:22:00+00:00")
+        report = self.gate()
+        self.assertEqual(report["state"], "refused")
+        self.assertEqual(report["reason"], "backup_gate_refused")
+        self.assertIn("older than the 7 d limit", report["message"])
+
+    def test_a_failed_receipt_refuses_the_deploy(self):
+        self.receipt = fresh_receipt(ok=False, error="restore of miniflux failed")
+        self.assertEqual(self.gate()["state"], "refused")
+
+    def test_no_receipt_refuses_the_deploy(self):
+        self.receipt = "missing"
+        self.assertIn("there is no restore-test receipt", self.gate()["message"])
+
+    def test_an_unreadable_host_is_unavailable(self):
+        self.receipt = 255
+        self.assertEqual(self.gate()["state"], "unavailable")
+
+    def test_a_fresh_receipt_allows_the_deploy(self):
+        self.assertEqual(self.gate()["state"], "allowed")
+
+
+class CheckRestoreAndFetchTest(unittest.TestCase):
+    """`backup_gate.py check`: the receipt (8.8.2.1) and a fetch before dating
+    definitions (8.12.1)."""
+
+    def live(self, rows):
+        found = {spec["job"]: job(SINCE + 60, name=spec["job"], volume=spec["volume"])
+                 for unit_row in rows.values() for spec in unit_row["backups"]}
+        return lambda: backup_gate.index(list(found.values()))
+
+    def test_a_stale_receipt_refuses_exactly_the_dump_units(self):
+        rows = backup_gate.load()
+        report = backup_gate.check(rows, jobs_fn=self.live(rows), git_fn=added(SINCE),
+                                   host_fn=systemctl({}, fresh_receipt(created="2026-11-01T04:20:00+00:00")))
+        self.assertEqual(report["state"], "refused")
+        self.assertEqual(sorted(u["unit"] for u in report["units"] if not u["ok"]),
+                         sorted(u for u, r in rows.items() if backup_gate.uses_dump(r)))
+
+    def test_check_fetches_origin_before_it_reads_main(self):
+        git = added(SINCE)
+        report = backup_gate.check(row(), jobs_fn=self.live(row()), git_fn=git,
+                                   host_fn=systemctl({}), reads={})
+        self.assertEqual(git.calls[0], ("fetch", "-q", "origin"))
+        self.assertEqual(report["origin_main"], {"fetched": True})
+        self.assertEqual(report["state"], "allowed", report["message"])
+
+    def test_a_failed_fetch_is_named_and_does_not_change_the_verdict(self):
+        inner = added(SINCE)
+
+        def git(*args, check=True):
+            if args[0] == "fetch":
+                raise RuntimeError("exit 128: Could not resolve host")
+            return inner(*args, check=check)
+        report = backup_gate.check(row(), jobs_fn=self.live(row()), git_fn=git,
+                                   host_fn=systemctl({}), reads={})
+        self.assertEqual(report["state"], "allowed")
+        self.assertFalse(report["origin_main"]["fetched"])
+        self.assertIn("origin/main was not refreshed (exit 128: Could not resolve host)",
+                      report["message"])
+
+    def test_the_default_fetch_is_bounded(self):
+        with mock.patch.object(backup_gate.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("git", backup_gate.FETCH_TIMEOUT)) as run:
+            self.assertFalse(backup_gate.fetch()["fetched"])
+        self.assertEqual(run.call_args.kwargs["timeout"], backup_gate.FETCH_TIMEOUT)
+        self.assertEqual(run.call_args.args[0][-3:], ["fetch", "-q", "origin"])
 
 
 if __name__ == "__main__":
