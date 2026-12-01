@@ -566,6 +566,18 @@ class StackNameTest(unittest.TestCase):
             self.assertEqual(deploy.STACK_NAME, "openclaw-config")
 
 
+def drift_files():
+    """/tmp/marble-drift.* by path, with what tells a rewrite from a leftover."""
+    found = {}
+    for path in Path("/tmp").glob("marble-drift.*"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        found[str(path)] = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+    return found
+
+
 class HostRunTest(unittest.TestCase):
     """Runs the emitted script against a fake stack: stub systemctl and podman on
     PATH record every call, and a local bare remote lets `git pull` succeed."""
@@ -624,12 +636,16 @@ class HostRunTest(unittest.TestCase):
                    PATH=f"{self.top / 'bin'}:{os.environ['PATH']}", GIT_TERMINAL_PROMPT="0")
         if fail_start:
             env["FAIL_START"] = "1"
+        before = drift_files()
         with subprocess.Popen(["bash", "-c", script], env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-            # The script's $$ is this pid: a file it names after $$ is findable.
-            self.drift_file = Path(f"/tmp/marble-drift.{child.pid}")
-            self.addCleanup(self.drift_file.unlink, missing_ok=True)
             out, err = child.communicate(timeout=60)
+        # Only a drift file this run wrote or rewrote counts. /tmp is shared and
+        # pids are reused: a file an older deploy left at this child's pid is
+        # not this run's leak (home-manager-832c.11.37).
+        self.left = sorted(p for p, stamp in drift_files().items() if before.get(p) != stamp)
+        for path in self.left:
+            self.addCleanup(Path(path).unlink, missing_ok=True)
         proc = subprocess.CompletedProcess(child.args, child.returncode, out, err)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return proc, calls
@@ -639,12 +655,12 @@ class HostRunTest(unittest.TestCase):
         home-manager-832c.11.28.3.2); the drift output is held in a variable."""
         proc, _ = self.run_script(["scripts/once.sh"], fail_start=True)
         self.assertEqual(proc.returncode, 13)
-        self.assertFalse(self.drift_file.exists(), "exit 13 left the drift file")
+        self.assertEqual(self.left, [], "exit 13 left a drift file")
         (self.stack / "quadlet-drift.py").write_text("#!/bin/sh\necho 'drift: app'\nexit 1\n")
         proc, _ = self.run_script([deploy.BUNDLE])
         self.assertEqual(proc.returncode, 11)
         self.assertIn("drift: app", proc.stdout, "the drift report is still printed")
-        self.assertFalse(self.drift_file.exists(), "exit 11 left the drift file")
+        self.assertEqual(self.left, [], "exit 11 left a drift file")
 
     def test_the_script_restarts_the_reader_and_starts_the_oneshot_once(self):
         proc, calls = self.run_script(["conf/app.toml", "scripts/once.sh", "scripts/nightly.sh",
