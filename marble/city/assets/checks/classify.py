@@ -21,9 +21,13 @@ ClassifyInfraBlind); it reads 78 like 1, so a 78 spends an attempt and, repeated
 fails the step when `max_attempts` runs out. The 78 is for the record and for
 people (assets/exitcodes.py; home-manager-af4k).
 
-plan.py keeps its own validation as the last line of defence, but it drops a bad
-item and plans the rest. This check refuses the whole plan before the pass
-spends a single change, and it names every problem at once.
+This check is the one place plan-time policy is enforced (bead
+home-manager-832c.6.7). plan.py holds no rule: it fans out a plan only when
+classify-check.json says ok for the classify.json it reads (`plan_sha256`), so
+every refusal reaches the model through classify-feedback.md and nothing is
+dropped after the check passed it. The prompt describes these rules for the
+model; the deploy step's guard and backup gate test the committed diff, which
+does not exist at plan time.
 
 The rules come from the bead and the no-pin policy (AGENTS.md, the `# marble-hold:`
 form, docs/adr/0003 "free inference only"):
@@ -33,8 +37,12 @@ form, docs/adr/0003 "free inference only"):
   are lists of names;
 - every class is known and not retired (`version-bump` is retired: an image
   floats or the unit carries a hold, nothing bumps a version);
-- every unit is a key in units.json, the map the context step wrote, and every
-  file exists in the repository checkout;
+- every unit is a unit name and a key in units.json, the map the context step
+  wrote, and every file is a path inside the repository that exists in the
+  checkout;
+- no change touches a file or unit another agent claims (context.json's
+  `claims`, written by the same context step); AGENTS.md and GLOSSARY.md are
+  shared and never count as claimed;
 - a check tests real behaviour (health, logs, an HTTP or database query), not
   only whether a unit is running;
 - no exact non-database image tag is introduced: the unit floats (a floating
@@ -45,16 +53,15 @@ form, docs/adr/0003 "free inference only"):
   marble-migration workflow, which is not built yet;
 - migration and deletion need that workflow too, so they are refused until it
   lands;
-- `marble/Containerfile` is the factory's image: only class factory touches it;
+- `marble/Containerfile` is the factory's image: no plan touches it, whatever
+  its class; the post-update pass's factory steps build, rehearse and ship it;
 - AutoUpdate= is removed only by class hold, with its `# marble-hold:` comment
   and an issue URL;
 - a hold's `# marble-hold:` line is the form assets/checks/holds.py parses: the
   unit it holds, `<N`, the issue URL, `reason="..."`, `lift=issue` or
   `lift=release:X.Y.Z`, `created=YYYY-MM-DD` and `bead=<id>`. A line without the
-  fields is accepted only when the checkout already carries it, so a plan may
-  lift the Containerfile's legacy hold but may not write a new one;
-- the unit a hold names is a key in units.json, unless the hold is a factory
-  tool (marble/Containerfile, class factory);
+  fields is accepted only when the checkout already carries it;
+- the unit a hold names is a key in units.json;
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value.
 
@@ -63,6 +70,7 @@ decision work (ticket home-manager-832c.7.2) and is dormant until that writes
 its decisions; this check has no artifact to read for it yet.
 """
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -87,11 +95,14 @@ DATABASES = ("postgres", "redis", "timescale", "pgvector", "mysql", "mariadb")
 FLOATING = {"latest", "main", "master", "stable", "lts", "current", "edge", "rolling",
             "nightly", "dev"}
 FACTORY_IMAGE = "marble/Containerfile"
+# Shared files every change may touch even while another agent claims them.
+ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 PASSES = Path(os.environ.get("MARBLE_PASSES") or "/srv/marble/passes")
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 REPO = Path(os.environ.get("MARBLE_REPO") or "/srv/marble/openclaw-config")
 FEEDBACK = "classify-feedback.md"
 VERDICT = "classify-check.json"
+CONTEXT = "context.json"
 
 UNIT_NAME = re.compile(r"[\w@.-]+\.(?:service|timer|container|socket)")
 # name:tag, but not 22:00 or a scheme:// URL. The name must start a word and
@@ -123,6 +134,34 @@ class Unreachable(Exception):
 def clip(text, limit=200):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit].rpartition(" ")[0] + " ..."
+
+
+def plan_digest(raw):
+    """The digest of classify.json's bytes that a verdict is for (plan.py compares)."""
+    return hashlib.sha256(raw).hexdigest()
+
+
+def clean_path(path):
+    """A path as the change names it, without a leading `./`; None when it is
+    not inside the repository (absolute, empty, or climbing out with `..`)."""
+    path = str(path).strip()
+    while path.startswith("./"):
+        path = path[2:]
+    if not path or path.startswith("/") or ".." in Path(path).parts:
+        return None
+    return path
+
+
+def read_claims(pass_dir):
+    """context.json's claims as (files, units); Missing when the context step
+    left none (it writes context.json beside units.json)."""
+    try:
+        claims = json.loads((pass_dir / CONTEXT).read_text())["claims"]
+        files = {str(f) for f in claims.get("files") or []}
+        units = {str(u) for u in claims.get("units") or []}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise Missing(f"{CONTEXT} carries no claims in {pass_dir}: {clip(e)}")
+    return files, units
 
 
 def write_json(path, data):
@@ -244,7 +283,6 @@ def hold_problems(change, units, repo):
     text = text_of(change)
     problems_found = []
     existing = holdlib.known_lines(repo) if repo is not None else set()
-    factory = FACTORY_IMAGE in [str(f).lstrip("./") for f in (change.get("files") or [])]
     for line in text.splitlines():
         if holdlib.MARK not in line:
             continue
@@ -255,7 +293,7 @@ def hold_problems(change, units, repo):
         if not hold["ok"]:
             problems_found.append(f"{label} is not a hold line: {hold['error']}")
             continue
-        if hold["unit"] not in units and not factory:
+        if hold["unit"] not in units:
             problems_found.append(
                 f"{label} names `{hold['unit']}`, which is not a unit in units.json. A hold "
                 "names the unit it holds, so its name is in that map.")
@@ -302,8 +340,9 @@ def schema_problems(n, change):
     return problems
 
 
-def change_problems(n, change, units, repo):
-    """Every problem the policy finds in one change."""
+def change_problems(n, change, units, repo, claims=(set(), set())):
+    """Every problem the policy finds in one change. claims is (files, units)
+    another agent holds."""
     label = f"item {n} ({clip(change.get('title') or 'no title', 60)})"
     cls = change.get("class")
     cls = cls.strip() if isinstance(cls, str) else ""
@@ -331,12 +370,31 @@ def change_problems(n, change, units, repo):
         problems.append(f"{label}: a {cls} needs the marble-migration workflow (Phase 4), which "
                         "is not built yet. Plan no migration and no deletion.")
 
-    if FACTORY_IMAGE in files and cls != "factory":
-        problems.append(f"{label}: `{FACTORY_IMAGE}` is the factory's image, and only class "
-                        "factory may change it. The factory steps build, rehearse and ship it.")
+    paths = [clean_path(p) for p in files]
+    if FACTORY_IMAGE in paths:
+        problems.append(f"{label}: `{FACTORY_IMAGE}` is the factory's image, and no plan "
+                        "changes it, whatever its class. The post-update pass's factory steps "
+                        "build, rehearse and ship it.")
+
+    claimed_files, claimed_units = claims
+    hit = sorted(({p for p in paths if p} - ALWAYS_ALLOWED) & claimed_files)
+    if hit:
+        problems.append(f"{label}: it touches {', '.join(f'`{p}`' for p in hit)}, and another "
+                        "agent's claim holds it. Plan no change to a claimed file; leave it for "
+                        "a later pass.")
+    busy = sorted({str(u).rsplit(".", 1)[0] for u in named}
+                  & {u.rsplit(".", 1)[0] for u in claimed_units})
+    if busy:
+        problems.append(f"{label}: another agent's claim holds the units "
+                        f"{', '.join(f'`{u}`' for u in busy)}. Plan no change to a claimed unit.")
 
     names = sorted(units)
     for unit in named:
+        if not UNIT_NAME.fullmatch(str(unit).strip()):
+            problems.append(f"{label}: `{unit}` is not a unit name: spell it as units.json "
+                            "does, with its suffix (`.service`, `.timer`, `.container` or "
+                            "`.socket`).")
+            continue
         if unit in units:
             continue
         close = difflib.get_close_matches(unit, names, n=3, cutoff=0.6)
@@ -344,10 +402,10 @@ def change_problems(n, change, units, repo):
             ", ".join(f"`{u}`" for u in names[:5]) or "none"
         problems.append(f"{label}: `{unit}` is not in units.json, so it does not exist. "
                         f"Real names are {real}.")
-    for path in files:
-        path = str(path).strip().lstrip("./")
-        if not path or path.startswith("/") or ".." in Path(path).parts:
-            problems.append(f"{label}: `{path or '(empty)'}` is not a path inside the repository.")
+    for raw, path in zip(files, paths):
+        if path is None:
+            problems.append(f"{label}: `{str(raw).strip() or '(empty)'}` is not a path inside "
+                            "the repository.")
         elif repo is not None and not (Path(repo) / path).exists():
             problems.append(f"{label}: `{path}` is not a file in openclaw-config. Name a path "
                             "that exists there.")
@@ -396,7 +454,7 @@ def change_problems(n, change, units, repo):
     return problems
 
 
-def plan_problems(plan, units, repo):
+def plan_problems(plan, units, repo, claims=(set(), set())):
     """Every problem in the plan, in a stable order."""
     if not isinstance(plan, dict):
         return ["the plan is not an object with a `changes` list"]
@@ -415,7 +473,7 @@ def plan_problems(plan, units, repo):
         shape = schema_problems(n, change)
         problems += shape
         if not shape:
-            problems += change_problems(n, change, units, repo)
+            problems += change_problems(n, change, units, repo, claims)
     for finding in secret_findings(plan.get("answer") or ""):
         problems.append(f"the answer {finding}. Name the secret's file or Podman secret instead.")
     return problems
@@ -428,10 +486,11 @@ def feedback_text(pass_id, problems):
              "", "Only `classify.json` changes here. Do not apply anything.", ""]
     lines += [f"- {p}" for p in problems]
     lines += ["", "The rules: a plan makes at most 3 changes; every class is known; every unit is",
-              "a name in `units.json`; every file exists in the repository; a check tests",
-              "behaviour; an image floats or the unit has a hold; a database moves only through",
-              "the migration workflow; `marble/Containerfile` is the factory's; and a secret is",
-              "never written out.", ""]
+              "a name in `units.json`; every file exists in the repository; nothing another",
+              "agent claims in `context.json` is touched; a check tests behaviour; an image",
+              "floats or the unit has a hold; a database moves only through the migration",
+              "workflow; `marble/Containerfile` is the factory's; and a secret is never",
+              "written out.", ""]
     return "\n".join(lines)
 
 
@@ -465,18 +524,28 @@ def main():
         return EX_CONFIG
 
     try:
-        plan = json.loads((pass_dir / "classify.json").read_text())
+        claims = read_claims(pass_dir)
+    except Missing as e:
+        print(clip(e), file=sys.stderr)
+        return EX_CONFIG
+
+    digest = None
+    try:
+        raw = (pass_dir / "classify.json").read_bytes()
+        digest = plan_digest(raw)
+        plan = json.loads(raw)
     except (OSError, ValueError) as e:
         plan = None
         problems = [f"classify.json is missing or not JSON in {pass_dir}: {clip(e)}. "
                     "Write {\"changes\": [...]} there."]
     else:
-        problems = plan_problems(plan, units, repo)
+        problems = plan_problems(plan, units, repo, claims)
 
     checked = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         write_json(pass_dir / VERDICT, {"ok": not problems, "pass": pass_id,
-                                        "checked": checked, "problems": problems})
+                                        "checked": checked, "problems": problems,
+                                        "plan_sha256": digest})
     except OSError as e:
         print(f"cannot write {pass_dir / VERDICT}: {clip(e)}", file=sys.stderr)
         return EX_CONFIG

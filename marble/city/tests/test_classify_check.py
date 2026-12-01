@@ -46,8 +46,13 @@ GOOD = {
 }
 
 
-def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None):
-    """Run the check over this plan; return (exit code, verdict, feedback, stdout)."""
+def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
+              claims=None, keep=None, context=None):
+    """Run the check over this plan; return (exit code, verdict, feedback, stdout).
+
+    claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
+    directory, receives the pass directory's files so a test can run plan.py on
+    them afterwards."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         pass_dir = root / "passes" / "p1"
@@ -58,6 +63,8 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
             (working / name).write_text("")
         if units is not None:
             (pass_dir / "units.json").write_text(json.dumps(units))
+        (pass_dir / "context.json").write_text(json.dumps(
+            dict(context or {}, claims=claims or {"files": [], "units": []})))
         if plan is not ABSENT:
             (pass_dir / "classify.json").write_text(
                 plan if isinstance(plan, str) else json.dumps(plan))
@@ -75,6 +82,9 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
         feedback = None
         if (pass_dir / "classify-feedback.md").exists():
             feedback = (pass_dir / "classify-feedback.md").read_text()
+        if keep is not None:
+            for path in pass_dir.iterdir():
+                (Path(keep) / path.name).write_bytes(path.read_bytes())
         return code, verdict, feedback, out.getvalue()
 
 
@@ -118,12 +128,14 @@ class GoodPlanTest(unittest.TestCase):
         self.assertEqual(code, classify.EX_OK)
         self.assertTrue(verdict["ok"])
 
-    def test_only_the_factory_changes_the_factory_image(self):
+    def test_no_plan_changes_the_factory_image_not_even_class_factory(self):
+        # plan.py dropped this after the check passed it; the check now refuses it
+        # itself, with feedback (bead home-manager-832c.6.7).
         factory = dict(GOOD, **{"class": "factory", "title": "Pin the factory's base image",
                                 "files": ["marble/Containerfile"]})
-        code, verdict, _, _ = run_check({"changes": [factory]})
-        self.assertEqual(code, classify.EX_OK)
-        self.assertTrue(verdict["ok"])
+        code, verdict, feedback, _ = run_check({"changes": [factory]})
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("whatever its class", feedback)
 
 
 class NamesAndClassesTest(unittest.TestCase):
@@ -186,9 +198,9 @@ class ImageRulesTest(unittest.TestCase):
         _, feedback = refused(dict(GOOD, **{"class": "deletion"}))
         self.assertIn("the marble-migration workflow (Phase 4)", feedback)
 
-    def test_the_factory_image_is_refused_outside_the_factory_class(self):
+    def test_the_factory_image_is_refused_in_any_class(self):
         _, feedback = refused(dict(GOOD, files=["marble/Containerfile"]))
-        self.assertIn("only class factory may change it", feedback)
+        self.assertIn("no plan changes it, whatever its class", feedback)
 
 
 class CheckRuleTest(unittest.TestCase):

@@ -1,59 +1,44 @@
 #!/usr/bin/env python3
-"""Migration/deletion changes stay blocked without a real restore proof."""
-import importlib.util
-import json
+"""Migration/deletion changes stay blocked without a real restore proof.
+
+The refusal is the classify check's (assets/checks/classify.py, bead
+home-manager-832c.6.7): an offline Zerobyte receipt in context.json is no proof,
+so the check refuses both classes, writes classify-feedback.md, and plan.py
+plans nothing.
+"""
 import sys
-import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-ASSETS = Path(__file__).resolve().parents[1] / "assets"
-sys.path.insert(0, str(ASSETS / "steps"))
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))
 sys.dont_write_bytecode = True
 
-spec = importlib.util.spec_from_file_location("plan_backup_guard", ASSETS / "steps" / "plan.py")
-plan = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(plan)
+import test_classify_check as tc  # noqa: E402
+from test_plan_classes import check_then_plan  # noqa: E402
+
+FAKE_RECEIPT = {"backup_guard": True,
+                "backup_receipt": {"taskId": "task-1", "status": "succeeded"}}
 
 
 class BackupGuardTest(unittest.TestCase):
-    def test_offline_receipt_is_not_proof(self):
-        context = {"backup_guard": True,
-                   "backup_receipt": {"taskId": "task-1", "status": "succeeded"},
-                   "claims": {"files": [], "units": []}}
-        self.assertIsNone(plan.backup_proof(context))
-        self.assertEqual(plan.NEEDS_BACKUP, {"migration", "deletion"})
+    def test_migration_and_deletion_are_refused_with_a_fake_receipt(self):
+        plan = {"changes": [dict(tc.GOOD, **{"class": "migration", "title": "Migrate a table"}),
+                            dict(tc.GOOD, **{"class": "deletion", "title": "Delete a volume"})]}
+        code, verdict, feedback, _ = tc.run_check(plan, context=FAKE_RECEIPT)
+        self.assertEqual(code, tc.classify.EX_REFUSED)
+        self.assertIs(verdict["ok"], False)
+        self.assertIn("a migration needs the marble-migration workflow", feedback)
+        self.assertIn("a deletion needs the marble-migration workflow", feedback)
 
-    def test_plan_drops_migration_and_deletion_with_fake_receipt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            pass_dir = Path(directory)
-            context = {"backup_guard": True,
-                       "backup_receipt": {"taskId": "task-1", "status": "succeeded"},
-                       "claims": {"files": [], "units": []}}
-            (pass_dir / "context.json").write_text(json.dumps(context))
-            proposed = {"changes": [
-                {"class": "migration", "title": "Migrate a table", "plan": "run SQL",
-                 "files": ["docs/a.md"], "check": "true"},
-                {"class": "deletion", "title": "Delete a volume", "plan": "remove it",
-                 "files": ["docs/b.md"], "check": "true"},
-            ]}
-            (pass_dir / "classify.json").write_text(json.dumps(proposed))
-            outputs = []
-
-            def capture(outcome, summary, metadata=None, root_metadata=None):
-                outputs.append((outcome, summary, metadata))
-
-            with patch.object(plan, "PASS_DIR", pass_dir), \
-                    patch.object(plan, "verify_after_fanout"), \
-                    patch.object(plan, "write_source"), \
-                    patch.object(plan, "done", side_effect=capture):
-                plan.main()
-            result = json.loads((pass_dir / "plan.json").read_text())
-            self.assertEqual(result["changes"], [])
-            self.assertEqual(len(result["dropped"]), 2)
-            self.assertTrue(all("verified backup" in line for line in result["dropped"]))
-            self.assertEqual(outputs[0][0], "pass")  # pass reports the drops
+    def test_plan_plans_neither(self):
+        _, _, kept, dropped, outputs = check_then_plan(
+            [dict(tc.GOOD, **{"class": "migration", "title": "Migrate a table"}),
+             dict(tc.GOOD, **{"class": "deletion", "title": "Delete a volume"})])
+        self.assertEqual(kept, [])
+        self.assertTrue(any("a migration needs" in d for d in dropped))
+        self.assertTrue(any("a deletion needs" in d for d in dropped))
+        self.assertEqual(outputs[0][0], "pass")  # the pass reports the refusals
 
 
 if __name__ == "__main__":

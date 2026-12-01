@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""A unit image version bump is no change class: the plan step refuses it by name.
+"""A unit image version bump is no change class: the classify check refuses it by name.
 
 GLOSSARY.md, "Change class": an exact image tag is not a change class; an image
 either floats or the unit carries a hold. The classify prompt stopped offering
-the class (home-manager-832c.6.1), so plan.py retired it rather than keeping it
-alive in the validator.
+the class (home-manager-832c.6.1), so it is retired. Since bead
+home-manager-832c.6.7 the class set lives only in the classify check
+(assets/checks/classify.py), and plan.py fans out what the check passed.
 """
 import importlib.util
 import json
@@ -14,31 +15,32 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-ASSETS = Path(__file__).resolve().parents[1] / "assets"
+TESTS = Path(__file__).resolve().parent
+ASSETS = TESTS.parent / "assets"
+sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(ASSETS / "steps"))
 sys.dont_write_bytecode = True
 
+import test_classify_check as tc  # noqa: E402
+
+classify = tc.classify
 spec = importlib.util.spec_from_file_location("plan_classes", ASSETS / "steps" / "plan.py")
 plan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plan)
 
 
-def run_plan(proposed, verdict=None):
-    """Run plan.main() over these changes; return (kept, dropped, outputs)."""
+def check_then_plan(proposed):
+    """Run the check, then plan.main() on its pass directory; return
+    (check exit code, feedback, kept, dropped, outputs)."""
     with tempfile.TemporaryDirectory() as directory:
-        pass_dir = Path(directory)
-        context = {"claims": {"files": [], "units": []}}
-        (pass_dir / "context.json").write_text(json.dumps(context))
-        (pass_dir / "classify.json").write_text(json.dumps({"changes": proposed}))
-        if verdict is not None:
-            (pass_dir / "classify-check.json").write_text(json.dumps(verdict))
+        code, _, feedback, _ = tc.run_check({"changes": proposed}, keep=directory)
         outputs = []
 
-        def capture(outcome, summary, metadata=None, root_metadata=None):
+        def capture(outcome, summary, metadata=None, root_metadata=None, **_):
             outputs.append((outcome, summary, metadata))
             raise SystemExit(0)  # the real done() exits, so one call ends the step
 
-        with patch.object(plan, "PASS_DIR", pass_dir), \
+        with patch.object(plan, "PASS_DIR", Path(directory)), \
                 patch.object(plan, "verify_after_fanout"), \
                 patch.object(plan, "write_source"), \
                 patch.object(plan, "done", side_effect=capture):
@@ -46,39 +48,41 @@ def run_plan(proposed, verdict=None):
                 plan.main()
             except SystemExit:
                 pass
-        result = json.loads((pass_dir / "plan.json").read_text())
-        return result["changes"], result["dropped"], outputs
+        result = json.loads((Path(directory) / "plan.json").read_text())
+        return code, feedback, result["changes"], result["dropped"], outputs
 
 
 class VersionBumpRetiredTest(unittest.TestCase):
     def test_version_bump_is_not_a_class(self):
-        self.assertNotIn("version-bump", plan.CLASSES)
-        self.assertIn("version-bump", plan.RETIRED)
+        self.assertNotIn("version-bump", classify.CLASSES)
+        self.assertIn("version-bump", classify.RETIRED)
 
     def test_unit_version_bump_is_refused_by_name(self):
-        kept, dropped, outputs = run_plan([
-            {"class": "version-bump", "title": "Bump the gateway image to 3.9.2",
-             "plan": "set Image=localhost/openclaw-docker-openclaw-gateway:3.9.2",
-             "files": ["openclaw.quadlets"], "units": ["openclaw-gateway.service"],
-             "check": "true"},
+        code, feedback, kept, dropped, outputs = check_then_plan([
+            {"class": "version-bump", "title": "Bump the calendar image to 3.9.2",
+             "plan": "set Image=localhost/calendar:3.9.2",
+             "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+             "check": "podman healthcheck run calendar"},
         ])
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("retired class", feedback)
         self.assertEqual(kept, [])
         self.assertEqual(len(dropped), 1)
-        self.assertIn("retired class 'version-bump'", dropped[0])
+        self.assertIn("`version-bump` is a retired class", dropped[0])
         self.assertIn("floats, or the unit carries a hold", dropped[0])
-        self.assertEqual(outputs[0][0], "pass")  # the pass reports the drop
+        self.assertEqual(outputs[0][0], "pass")  # the pass reports the refusal
 
     def test_floating_tag_and_hold_are_still_accepted(self):
-        kept, dropped, _ = run_plan([
-            {"class": "config", "title": "Float the gateway image",
-             "plan": "replace the exact tag with latest and add AutoUpdate=registry",
-             "files": ["openclaw.quadlets"], "units": ["openclaw-gateway.service"],
-             "check": "true"},
-            {"class": "hold", "title": "Hold the gateway image below 4",
-             "plan": "add an # marble-hold: line with the reason, the lift condition and the issue",
-             "files": ["openclaw.quadlets"], "units": ["openclaw-gateway.service"],
-             "check": "true"},
+        code, _, kept, dropped, _ = check_then_plan([
+            tc.GOOD,
+            {"class": "hold", "title": "Hold the calendar image below 4",
+             "plan": "add a `# marble-hold: 4.0 drops the CalDAV sync` comment above the "
+                     "Image= line. reason: the 4.0 release notes drop CalDAV. lift: when "
+                     "upstream 4.1 restores it. issue: https://forgejo.example/issues/31",
+             "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+             "check": "podman logs --since 10m calendar | grep -c 'caldav'"},
         ])
+        self.assertEqual(code, classify.EX_OK)
         self.assertEqual(dropped, [])
         self.assertEqual([c["class"] for c in kept], ["config", "hold"])
 
@@ -87,27 +91,22 @@ class ClassifyCheckVerdictTest(unittest.TestCase):
     """The classify check's refusal stops the pass before it spends a change."""
 
     def test_a_refused_plan_plans_nothing_and_reports_why(self):
-        problems = ["item 1: `calendar-sync.service` is not in units.json"]
-        kept, dropped, outputs = run_plan(
+        code, _, kept, dropped, outputs = check_then_plan(
             [{"class": "config", "title": "Restart the sync", "plan": "restart it",
               "files": ["openclaw.quadlets"], "units": ["calendar-sync.service"],
-              "check": "podman logs calendar | grep -c sync"}],
-            verdict={"ok": False, "pass": "p1", "checked": "2026-11-30T00:00:00Z",
-                     "problems": problems})
+              "check": "podman logs calendar | grep -c sync"}])
+        self.assertEqual(code, classify.EX_REFUSED)
         self.assertEqual(kept, [])
-        self.assertEqual(dropped, problems)
+        self.assertTrue(any("`calendar-sync.service` is not in units.json" in d for d in dropped))
         outcome, summary, metadata = outputs[0]
         self.assertEqual(outcome, "pass")
         self.assertIn("the classify check refused the plan", summary)
-        self.assertIn(problems[0], summary)
+        self.assertIn(dropped[0], summary)
         self.assertEqual(metadata["marble.changes"], 0)
 
     def test_a_passing_verdict_plans_the_changes(self):
-        kept, dropped, _ = run_plan(
-            [{"class": "config", "title": "Float the image", "plan": "float it",
-              "files": ["openclaw.quadlets"], "units": ["calendar.service"],
-              "check": "podman logs calendar | grep -c up"}],
-            verdict={"ok": True, "pass": "p1", "problems": []})
+        code, _, kept, dropped, _ = check_then_plan([tc.GOOD])
+        self.assertEqual(code, classify.EX_OK)
         self.assertEqual(dropped, [])
         self.assertEqual(len(kept), 1)
 

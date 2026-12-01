@@ -345,6 +345,7 @@ class TestClassify(unittest.TestCase):
         pass_dir = root / "pass"
         pass_dir.mkdir()
         (pass_dir / "units.json").write_text(json.dumps(units or UNITS))
+        (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
         (pass_dir / "classify.json").write_text(json.dumps(plan))
         working = repo if repo is not None else root / "repo"
         working.mkdir(parents=True, exist_ok=True)
@@ -417,7 +418,10 @@ class TestClassify(unittest.TestCase):
                         verdict["problems"])
 
     def test_the_repositorys_own_legacy_line_may_be_quoted(self):
-        """A lift of the Containerfile hold is class factory; its line is already there."""
+        """The legacy line the checkout carries passes the hold-line rule; the plan is
+        still refused, because no plan changes marble/Containerfile whatever its class
+        (plan.py dropped it before; bead home-manager-832c.6.7 made it the check's
+        refusal). The factory steps own that file and its holds."""
         repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
         (repo / "marble").mkdir()
@@ -433,8 +437,10 @@ class TestClassify(unittest.TestCase):
         code, verdict, out = self.run_check(
             self.plan([change]), units={**UNITS, "marble.service": {"image": "localhost/marble:latest"}},
             repo=repo)
-        self.assertEqual(code, 0, out)
-        self.assertTrue(verdict["ok"], verdict)
+        self.assertEqual(code, classify.EX_REFUSED, out)
+        self.assertEqual(len(verdict["problems"]), 1, verdict)
+        self.assertIn("whatever its class", verdict["problems"][0])
+        self.assertEqual(classify.hold_problems(change, UNITS, repo), [])
 
 
 class TestRender(unittest.TestCase):

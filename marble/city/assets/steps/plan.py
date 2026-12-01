@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check the classify step's changes and hand them to the change fan-out (spec:
-Forgejo issue #27, "Change classes and guards"; built in issue #33).
+"""Hand the classify step's changes to the change fan-out (spec: Forgejo issue
+#27, "Change classes and guards"; built in issue #33).
 
 classify writes classify.json in the pass directory:
 
@@ -9,25 +9,32 @@ classify writes classify.json in the pass directory:
                   "check": "a host command that exits 0 when the change works",
                   "issue": 123}]}
 
+This step holds no policy (bead home-manager-832c.6.7). Every plan-time rule --
+the class set and the retired classes, claims, paths, units, the factory's
+image, migration and deletion, at most MAX_CHANGES -- is enforced in one place,
+the classify step's native check, assets/checks/classify.py, which writes
+classify-feedback.md so the model learns why a plan was refused. This step
+reads that check's verdict, classify-check.json:
+
+- refused: plan nothing and report every problem the check named;
+- passed, for these exact bytes of classify.json (`plan_sha256`): fan out every
+  change, normalised, and drop none;
+- missing, unreadable, or for other bytes: that is a bug (the check runs before
+  this step and the model writes nothing after it), so plan nothing and fail
+  loudly instead of guessing.
+
 It also writes source.md, the words the changes come from (the request, or the
 pass's focus), so the apply step can copy exact text that the plan summarized.
-
-A change is dropped, with its reason in the summary, when it names an unknown
-or retired class, touches a claimed file or unit, leaves a path inside the repository,
-has no check, changes the factory's image (marble/Containerfile: the
-factory steps own it), or is a migration or a deletion. Those two classes need the
-backup-first guard (run the volume's Zerobyte job, read the new snapshot back)
-and a rehearsal on a copy, and no step does either yet, so a pass never makes
-them (follow-up of issue #33). At most MAX_CHANGES go ahead, one at a time: this step's
-gc.output_json feeds the formula marble-change for each.
+This step's gc.output_json feeds the formula marble-change for each change, one
+at a time.
 
 The verify step must wait for those changes, but a formula can't name the
 fan-out step that the compiler adds (plan-fanout). So this step makes verify
 depend on it at run time (`bd dep add`) before it closes.
 """
+import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,39 +44,18 @@ from _common import PASS, PASS_DIR, done  # noqa: E402
 
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
 
-MAX_CHANGES = 3
-CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",
-           "migration", "deletion", "factory", "log-noise"}
-# An exact image tag is not a change class (GLOSSARY.md, "Change class"): a unit's
-# image floats, or the unit carries a hold. The factory steps own the factory's
-# image and the tool versions its Containerfile pins, so no step bumps an image
-# version, and a plan that still names this class is refused by name (issue #832c.6.1).
-RETIRED = {"version-bump": "no class bumps an image version: a unit's image floats, or the "
-                           "unit carries a hold, and the factory steps own marble/Containerfile "
-                           "and the tool versions it pins"}
-NEEDS_BACKUP = {"migration", "deletion"}
-UNIT = re.compile(r"[\w@.-]+\.(service|timer|container|socket)")
-ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
-# factory-build and factory-upgrade own the factory's image (issue #34).
-FACTORY_IMAGE = {"marble/Containerfile"}
+
+def _load_check():
+    """assets/checks/classify.py, the one place the plan-time rules live."""
+    path = Path(__file__).resolve().parents[1] / "checks" / "classify.py"
+    spec = importlib.util.spec_from_file_location("marble_classify_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def backup_proof(context):
-    """Return verified backup-and-rehearsal proof, or None.
-
-    assets/zerobyte.py can verify an offline task receipt, but it does not
-    restore a database or rehearse a migration on a copy. No step records a
-    rehearsal, so this stays None and NEEDS_BACKUP changes stay blocked. Do
-    not replace this with a bare backup_guard flag or a receipt alone.
-    """
-    return None
-
-
-def clean_path(p):
-    p = str(p).strip().lstrip("./")
-    if not p or p.startswith("/") or ".." in Path(p).parts:
-        raise ValueError(f"path {p!r} is not inside the repository")
-    return p
+check = _load_check()
+MAX_CHANGES = check.MAX_CHANGES
 
 
 def verify_after_fanout():
@@ -105,79 +91,57 @@ def write_source():
         (PASS_DIR / "source.md").write_text(text.strip() + "\n")
 
 
+def fan_out_item(change, number):
+    """One change as marble-change receives it; normalises, never judges."""
+    issue = change.get("issue")
+    return {
+        "pass": PASS, "change_id": f"c{number}", "class": change["class"].strip(),
+        "title": " ".join(change["title"].split())[:120],
+        "plan": " ".join(str(change.get("plan") or "").split())[:2000],
+        "files": ",".join(check.clean_path(p) for p in change.get("files") or []),
+        "units": ",".join(str(u).strip() for u in change.get("units") or []),
+        "check": " ".join(change["check"].split()),
+        "issue": str(issue) if isinstance(issue, int) else "",
+    }
+
+
+def bug(why):
+    """A verdict this step cannot trust: plan nothing, fail, and say it is a bug."""
+    done("fail", f"Bug: {why}. The classify check (assets/checks/classify.py) is the only "
+                 "place plan-time policy is enforced and it runs before this step, so this "
+                 "step plans nothing rather than guess (bead home-manager-832c.6.7).")
+
+
 def main():
     try:
-        context = json.loads((PASS_DIR / "context.json").read_text())
-    except (OSError, ValueError) as e:
-        done("fail", f"No context for the plan: {e}")
-    try:
-        proposed = json.loads((PASS_DIR / "classify.json").read_text()).get("changes") or []
+        raw = (PASS_DIR / "classify.json").read_bytes()
+        proposed = json.loads(raw).get("changes") or []
     except (OSError, ValueError, AttributeError) as e:
         done("fail", f"classify.json is missing or not JSON: {e}")
-    claimed = set(context["claims"]["files"])
-    claimed_units = set(context["claims"]["units"])
-    # The classify check runs before this step and leaves its verdict beside the plan
-    # (assets/checks/classify.py). When it refused, plan nothing and report why: the pass
-    # must not spend changes its own plan can no longer trust. The validation below stays
-    # the last line of defence for a plan that no check saw.
-    refused = []
     try:
-        verdict = json.loads((PASS_DIR / "classify-check.json").read_text())
-        if verdict.get("ok") is False:
-            refused = [str(p) for p in verdict.get("problems") or []]
-    except (OSError, ValueError, AttributeError):
-        pass
-    if refused:
+        verdict = json.loads((PASS_DIR / check.VERDICT).read_text())
+        ok = verdict["ok"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        bug(f"no readable classify check verdict ({check.VERDICT}): {e}")
+    if ok is False:
+        refused = [str(p) for p in verdict.get("problems") or []]
         (PASS_DIR / "plan.json").write_text(
             json.dumps({"changes": [], "dropped": refused}, indent=1) + "\n")
         done("pass", "\n".join(["0 changes go ahead: the classify check refused the plan."]
                                + [f"Refused {p}" for p in refused]),
              {"marble.changes": 0, "marble.dropped": len(refused),
               "gc.output_json": json.dumps({"changes": []})})
-    kept, dropped = [], []
-    for n, change in enumerate(proposed if isinstance(proposed, list) else [], start=1):
-        try:
-            cls = str(change.get("class", "")).strip()
-            if cls in RETIRED:
-                raise ValueError(f"retired class {cls!r}: {RETIRED[cls]}")
-            if cls not in CLASSES:
-                raise ValueError(f"unknown class {cls!r}")
-            files = [clean_path(p) for p in change.get("files") or []]
-            units = [str(u).strip() for u in change.get("units") or []]
-            for u in units:
-                if not UNIT.fullmatch(u):
-                    raise ValueError(f"unit {u!r} is not a unit name")
-            hit = sorted((set(files) - ALWAYS_ALLOWED) & claimed)
-            if hit:
-                raise ValueError(f"another agent's claim on {', '.join(hit)}")
-            busy = sorted({u.rsplit(".", 1)[0] for u in units}
-                          & {u.rsplit(".", 1)[0] for u in claimed_units})
-            if busy:
-                raise ValueError(f"another agent's claim on the units {', '.join(busy)}")
-            check = " ".join(str(change.get("check") or "").split())
-            if not check:
-                raise ValueError("no check")
-            if FACTORY_IMAGE & set(files):
-                raise ValueError("the factory steps build, rehearse and ship the factory's image")
-            if cls in NEEDS_BACKUP and backup_proof(context) is None:
-                raise ValueError("a migration or deletion needs a verified backup and a rehearsal "
-                                 "on a copy; no step supplies either")
-            title = " ".join(str(change.get("title") or "").split())[:120]
-            if not title:
-                raise ValueError("no title")
-            issue = change.get("issue")
-            kept.append({
-                "pass": PASS, "change_id": f"c{len(kept) + 1}", "class": cls, "title": title,
-                "plan": " ".join(str(change.get("plan") or "").split())[:2000],
-                "files": ",".join(files), "units": ",".join(units), "check": check,
-                "issue": str(issue) if isinstance(issue, int) else "",
-            })
-        except (ValueError, AttributeError, TypeError) as e:
-            dropped.append(f"change {n} ({change.get('title') if isinstance(change, dict) else change}): {e}")
-    if len(kept) > MAX_CHANGES:
-        dropped += [f"{c['title']}: over the limit of {MAX_CHANGES} changes a pass" for c in kept[MAX_CHANGES:]]
-        kept = kept[:MAX_CHANGES]
-    (PASS_DIR / "plan.json").write_text(json.dumps({"changes": kept, "dropped": dropped}, indent=1) + "\n")
+    if ok is not True or verdict.get("plan_sha256") != check.plan_digest(raw):
+        bug("the classify check's verdict is not a pass for this classify.json")
+    if not isinstance(proposed, list) or len(proposed) > MAX_CHANGES:
+        bug(f"the check passed a plan that is not a list of at most {MAX_CHANGES} changes")
+    kept = []
+    try:
+        for change in proposed:
+            kept.append(fan_out_item(change, len(kept) + 1))
+    except (KeyError, AttributeError, TypeError) as e:
+        bug(f"the check passed a change plan.py cannot read: {e!r}")
+    (PASS_DIR / "plan.json").write_text(json.dumps({"changes": kept, "dropped": []}, indent=1) + "\n")
     no_source = None
     try:
         write_source()
@@ -189,8 +153,8 @@ def main():
         done("fail", f"Cannot make verify wait for the changes: {e}")
     summary = [f"{len(kept)} changes go ahead, one at a time"
                + (": " + "; ".join(f"{c['change_id']} {c['class']}: {c['title']}" for c in kept) if kept else ".")]
-    summary += [f"Dropped {d}" for d in dropped] + ([no_source] if no_source else [])
-    done("pass", "\n".join(summary), {"marble.changes": len(kept), "marble.dropped": len(dropped),
+    summary += [no_source] if no_source else []
+    done("pass", "\n".join(summary), {"marble.changes": len(kept), "marble.dropped": 0,
                                        "gc.output_json": json.dumps({"changes": kept})})
 
 

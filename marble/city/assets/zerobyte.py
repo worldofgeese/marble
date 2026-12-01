@@ -24,7 +24,7 @@ snapshots (blot-redis, tracearr-redis) and the SQLite online backup
 (vaultwarden).  A "snapshot" job (an app volume) has no manifest, so its
 receipt proves the run and a non-empty snapshot, not the bytes inside it.  It is still only
 an offline receipt: no step calls it a backup-first guard, and a restore is not
-proven.  Migrations and deletions stay blocked in assets/steps/plan.py.
+proven.  Migrations and deletions stay blocked in assets/checks/classify.py.
 
 It calls Zerobyte's API on openclaw_default (http://zerobyte:4096) with the API
 key in /run/secrets/factory_zerobyte_api_key. Only a signed-in user can make
