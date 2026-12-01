@@ -26,11 +26,11 @@ import shlex
 import sys
 import tomllib
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import CITY, workflows  # noqa: E402
+from workflows import CITY, budget, deadline, workflows  # noqa: E402
 
 FORGEJO = "https://paphos.hound-celsius.ts.net/api/v1/repos/kypris/openclaw-config"
 TOKEN = Path("/run/secrets/marble_forgejo_token")
@@ -39,6 +39,11 @@ TOKEN = Path("/run/secrets/marble_forgejo_token")
 REQUESTER = "kypris"
 # Workflows that yield to the passes and requests instead of holding them back.
 BACKGROUND = {"model-rank"}
+# The check's deadline: orders/*-pass.toml and marble-request.toml check_timeout.
+CHECK_TIMEOUT = 60
+FORGEJO_TIMEOUT = 20
+# A pass window opens and closes on one UTC day.
+HISTORY = timedelta(days=1)
 
 
 def created(bead):
@@ -68,6 +73,20 @@ def scheduled_passes():
             yield args[3], args[4], args[5]
 
 
+def recent_history(now):
+    """history() for pass_due: the workflows created in the last HISTORY, read
+    once and only when asked. A window opens today at or before now, so an older
+    root can never count, and the full list grows with every pass ever run (bead
+    home-manager-832c.11.13)."""
+    roots = []
+
+    def history():
+        if not roots:
+            roots.extend(workflows(include_closed=True, created_after=now - HISTORY))
+        return roots
+    return history
+
+
 def foreground(listed):
     """The open workflows a pass or request waits for: not the background ones."""
     return [b["id"] for b, name in listed if name not in BACKGROUND]
@@ -80,12 +99,7 @@ def background_waits(now=None, listed=None, history=None):
     if busy:
         return f"{', '.join(busy)} is open"
     if history is None:
-        roots = []
-
-        def history():
-            if not roots:
-                roots.extend(workflows(include_closed=True))
-            return roots
+        history = recent_history(now)
     due = [f for f, s, u in scheduled_passes() if pass_due(now, history, f, s, u)]
     return f"{due[0]} is due" if due else None
 
@@ -95,19 +109,13 @@ def open_requests():
         f"{FORGEJO}/issues?state=open&type=issues&labels=marble&created_by={REQUESTER}&limit=50",
         headers={"Authorization": f"token {TOKEN.read_text().strip()}", "Accept": "application/json",
                  "User-Agent": "marble"})
-    with urllib.request.urlopen(req, timeout=20) as res:
+    with urllib.request.urlopen(req, timeout=budget(FORGEJO_TIMEOUT)) as res:
         return json.load(res)
 
 
 def main(argv):
     now = datetime.now(timezone.utc)
-    roots = []
-
-    def history():
-        if not roots:
-            roots.extend(workflows(include_closed=True))
-        return roots
-
+    history = recent_history(now)
     busy = foreground(workflows())
     if busy:
         print(f"waits: {', '.join(busy)} is open")
@@ -132,4 +140,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    deadline(CHECK_TIMEOUT)  # in the order only, never in a test that calls main()
     sys.exit(main(sys.argv[1:]))

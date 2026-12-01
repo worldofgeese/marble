@@ -71,8 +71,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import CITY, run, skip_model_steps  # noqa: E402
+from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
+ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
 MINUTES = 6  # the longest quiet time of a working model step was about 4 minutes
 QUIET = timedelta(minutes=MINUTES)
 NUDGES = 2
@@ -483,4 +484,5 @@ def main():
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
     sys.exit(main())

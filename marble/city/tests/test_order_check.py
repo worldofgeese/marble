@@ -31,7 +31,7 @@ def at(hhmm):
 class Background(unittest.TestCase):
 
     def run_main(self, argv, open_now, history=(), now="22:01"):
-        def workflows(include_closed=False):
+        def workflows(include_closed=False, created_after=None):
             return list(history if include_closed else open_now)
         moment = at(now)
 

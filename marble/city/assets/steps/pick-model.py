@@ -83,7 +83,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PASS, PASS_DIR, clip, done, sentences  # noqa: E402
+from _common import PASS, PASS_DIR, budget, clip, done, sentences  # noqa: E402
 
 PREFERRED = "opencode/deepseek-v4.1-flash-free"
 # Each provider: its OpenCode id, its name for Tao, whether one limit covers
@@ -536,7 +536,7 @@ def served_upstream(base, model):
         headers={"content-type": "application/json", "x-api-key": key,
                  "authorization": "Bearer " + key})
     try:
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=budget(PROBE_TIMEOUT)) as response:
             payload = json.loads(response.read())
     except (OSError, ValueError):
         return None

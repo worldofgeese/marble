@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import CITY, run  # noqa: E402
+from workflows import CITY, deadline, run  # noqa: E402
 
 # The city's own agents: the two a pass needs. A pack agent is its own pack's
 # to keep, and a pool agent is suspended by its pool.
@@ -39,6 +39,7 @@ SUSPENDED = re.compile(r"^[ \t]*suspended[ \t]*=[ \t]*true", re.MULTILINE)
 
 # Every timeout here is well inside the order's 120 s: one list (15 s) plus,
 # per agent, its hold query (15 s) and its mail (25 s), is at most 95 s.
+ORDER_TIMEOUT = 120  # orders/suspension-watch.toml timeout
 LIST_TIMEOUT = 15
 MAIL_TIMEOUT = 25
 
@@ -201,4 +202,5 @@ def main(now=None):
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
     sys.exit(main())

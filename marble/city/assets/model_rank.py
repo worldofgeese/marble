@@ -60,6 +60,8 @@ TTL_DAYS = 90
 # 1.5.1 reads no cooldown on a condition order, so --status holds a due ranking
 # back until this long after the last run's catalog step started.
 MIN_INTERVAL = timedelta(hours=1)
+# orders/model-rank.toml check_timeout: --status runs under it (workflows.deadline).
+CHECK_TIMEOUT = 60
 SCHEMA = 1
 
 
@@ -571,4 +573,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if "--status" in sys.argv[1:]:  # the condition order's check, never a test or a step
+        from workflows import deadline
+        deadline(CHECK_TIMEOUT)
     sys.exit(main())
