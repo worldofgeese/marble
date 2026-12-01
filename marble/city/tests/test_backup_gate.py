@@ -8,6 +8,7 @@ scratch worktree: a fresh receipt allows the deploy, a stale or missing receipt
 refuses it with the job, its volume, its time and the time to beat, and a
 Zerobyte that cannot be read is infrastructure, not a missing backup.
 """
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -63,6 +64,60 @@ def systemctl(starts):
                       for unit in units)
         return subprocess.CompletedProcess(["ssh"], 0, out.encode(), b"")
     return host
+
+
+class FakeGit:
+    """main's history as git prints it (bead home-manager-832c.8.12).
+
+    commits: newest first, each (commit time, bundle before or None for an
+    added file, bundle after). paths: newest commit time of the other paths a
+    unit is dated by (its systemd file, the stack files it reads). `log -1` over
+    paths answers as git does: the newest commit touching any of them, the
+    bundle included, which is what the whole-file gate read."""
+
+    def __init__(self, commits, paths=None, show=None):
+        self.commits, self.paths, self.show = commits, paths or {}, show
+        self.blobs = {}
+        self.calls = []
+
+    def blob(self, text):
+        if text is None:
+            return "0" * 40
+        sha = hashlib.sha1(text.encode()).hexdigest()
+        self.blobs[sha] = text
+        return sha
+
+    def __call__(self, *args, check=True):
+        self.calls.append(args)
+        if args[0] == "show":
+            return self.show
+        if args[0] == "cat-file":
+            return self.blobs[args[2]]
+        if args[0] == "log" and "--raw" in args:
+            out = []
+            for n, (at, before, after) in enumerate(self.commits):
+                out += [f"commit {n:040x} {at}", "",
+                        f":100644 100644 {self.blob(before)} {self.blob(after)} M\topenclaw.quadlets", ""]
+            return "\n".join(out)
+        if args[0] == "log":
+            asked = args[args.index("--") + 1:]
+            times = [t for path, t in self.paths.items() if path in asked]
+            if "openclaw.quadlets" in asked and self.commits:
+                times.append(self.commits[0][0])
+            return str(max(times)) if times else ""
+        raise AssertionError(f"unexpected git {args}")
+
+
+def added(when, bundle=None, **kwargs):
+    """A history whose one commit adds the bundle at `when`: every section's time."""
+    return FakeGit([(when, None, bundle if bundle is not None else
+                     (REPO / "openclaw.quadlets").read_text())], **kwargs)
+
+
+def bundle_with(**sections_text):
+    """A small bundle: one [Container] section per unit, in this order."""
+    return "\n---\n".join(f"# FileName={name}\n[Container]\n{body}\n"
+                           for name, body in sections_text.items())
 
 
 def unit_text():
@@ -322,6 +377,7 @@ class DeployWiringTest(unittest.TestCase):
         (self.worktree / "openclaw.quadlets").write_text(self.after)
         (self.worktree / "AGENTS.md").write_text((REPO / "AGENTS.md").read_text())
         self.starts = {}
+        self.history = added(SINCE, self.before)
         self.patches = [mock.patch.object(deploy, "WORKTREE", str(self.worktree)),
                         mock.patch.object(deploy, "git", side_effect=self.git),
                         mock.patch.object(deploy, "host", side_effect=self.host)]
@@ -340,9 +396,7 @@ class DeployWiringTest(unittest.TestCase):
         if args[0] == "show":
             self.assertEqual(args[1], "origin/main:openclaw.quadlets")
             return self.before
-        if args[0] == "log":
-            return str(SINCE)
-        raise AssertionError(f"unexpected git {args}")
+        return self.history(*args, check=check)
 
     def test_no_migrating_unit_on_the_restart_list_reads_nothing(self):
         with mock.patch.object(backup_gate, "jobs") as jobs:
@@ -424,8 +478,10 @@ class DeployWiringTest(unittest.TestCase):
 
 
 class BaselineTest(unittest.TestCase):
-    def git(self, *args):
-        return str(SINCE)
+    def setUp(self):
+        # a, b and c are systemd units, never in the bundle: their files date them.
+        self.git = FakeGit([(SINCE - 900, None, "")],
+                           {f"systemd/user/{u}": SINCE for u in ("a.service", "b.service", "c.service")})
 
     def test_the_later_of_commit_and_start_wins(self):
         since = backup_gate.baseline(["a.service", "b.service", "c.service"], self.git,
@@ -505,7 +561,7 @@ class CheckCommandTest(unittest.TestCase):
             for spec in unit_row["backups"]:
                 live[spec["job"]] = job(SINCE + 60, name=spec["job"], volume=spec["volume"])
         report = backup_gate.check(rows, jobs_fn=lambda: backup_gate.index(list(live.values())),
-                                   git_fn=lambda *a: str(SINCE), host_fn=systemctl({}))
+                                   git_fn=added(SINCE), host_fn=systemctl({}))
         self.assertEqual(report["state"], "allowed", report.get("message"))
         self.assertEqual(report["checked"], sorted(rows))
 
@@ -515,7 +571,7 @@ class CheckCommandTest(unittest.TestCase):
                 for unit_row in rows.values() for spec in unit_row["backups"]]
         live = list({item["name"]: item for item in live}.values())
         report = backup_gate.check(rows, jobs_fn=lambda: backup_gate.index(live),
-                                   git_fn=lambda *a: str(SINCE),
+                                   git_fn=added(SINCE),
                                    host_fn=systemctl({"vaultwarden.service": SINCE + 120}))
         self.assertEqual(report["state"], "refused")
         refused = [u["unit"] for u in report["units"] if not u["ok"]]
@@ -528,6 +584,121 @@ class CheckCommandTest(unittest.TestCase):
                 self.assertEqual(backup_gate.main(["check"]), code)
         with mock.patch("sys.stderr"):
             self.assertEqual(backup_gate.main([]), 2)
+
+
+class SectionScopedDefinitionTest(unittest.TestCase):
+    """Bead home-manager-832c.8.12: a unit's definition time is its own section,
+    its systemd files and the stack files it reads, never another app's section;
+    and a git that cannot answer fails the gate closed."""
+
+    OLD = bundle_with(**{"miniflux": "Environment=RUN_MIGRATIONS=1", "radicale": "Image=r:1"})
+    OTHER = bundle_with(**{"miniflux": "Environment=RUN_MIGRATIONS=1", "radicale": "Image=r:2"})
+
+    def history(self, **paths):
+        # miniflux's section last changed at SINCE; an 08:38-style commit to
+        # radicale alone came ten minutes later.
+        first = bundle_with(**{"miniflux": "Environment=RUN_MIGRATIONS=0", "radicale": "Image=r:1"})
+        return FakeGit([(SINCE + 600, self.OLD, self.OTHER), (SINCE, first, self.OLD),
+                        (SINCE - 900, None, first)], paths)
+
+    def test_another_units_section_commit_does_not_move_the_baseline(self):
+        since = backup_gate.baseline(["miniflux.service"], self.history(), systemctl({}))
+        self.assertEqual(since["miniflux.service"]["at"], SINCE)
+        self.assertEqual(backup_gate.baseline(["radicale.service"], self.history(),
+                                              systemctl({}))["radicale.service"]["at"], SINCE + 600)
+
+    def test_a_receipt_from_before_another_apps_commit_still_allows_the_deploy(self):
+        # H1: the receipt (SINCE + 60) predates the bundle's last commit, which
+        # touched radicale only, so miniflux's backup is still fresh.
+        since = backup_gate.baseline(["miniflux.service"], self.history(), systemctl({}))
+        report = backup_gate.evaluate(
+            affected=["miniflux.service"], determination=row(),
+            changed={"miniflux.service": "its section in openclaw.quadlets changes"}, since=since,
+            text={"miniflux.service": unit_text()}, previous={"miniflux.service": ""},
+            jobs=backup_gate.index([job(SINCE + 60)]), worktree=REPO)
+        self.assertEqual(report["state"], "allowed", report["message"])
+
+    def test_a_file_the_unit_reads_moves_the_baseline(self):
+        git = self.history(**{"miniflux/extra.env": SINCE + 900})
+        since = backup_gate.baseline(["miniflux.service"], git, systemctl({}),
+                                     reads={"miniflux.service": ["miniflux/extra.env"]})
+        self.assertEqual(since["miniflux.service"]["at"], SINCE + 900)
+        self.assertIn("miniflux/extra.env", git.calls[-1])
+
+    def test_its_systemd_drop_in_moves_the_baseline(self):
+        git = self.history(**{"systemd/user/miniflux.service.d": SINCE + 300})
+        since = backup_gate.baseline(["miniflux.service"], git, systemctl({}))
+        self.assertEqual(since["miniflux.service"]["at"], SINCE + 300)
+
+    def test_a_failed_git_fails_closed(self):
+        def broken(*args, check=True):
+            raise RuntimeError("fatal: bad revision 'origin/main'")
+        with self.assertRaises(backup_gate.GitFailed):
+            backup_gate.baseline(["miniflux.service"], broken, systemctl({}))
+
+    def test_git_that_prints_no_history_fails_closed(self):
+        with self.assertRaises(backup_gate.GitFailed):
+            backup_gate.definition_time("miniflux.service", lambda *a, **k: "")
+
+    def test_the_default_git_raises_on_a_nonzero_exit(self):
+        # M2: _git returned "" on failure, which read as "never changed".
+        failed = subprocess.CompletedProcess(["git"], 128, "", "fatal: not a git repository")
+        with mock.patch.object(backup_gate.subprocess, "run", return_value=failed):
+            with self.assertRaises(backup_gate.GitFailed):
+                backup_gate.definition_time("miniflux.service")
+
+    def test_check_reports_a_failed_git_and_exits_78(self):
+        def broken(*args, check=True):
+            raise RuntimeError("fatal: unable to read origin/main")
+        report = backup_gate.check(row(), jobs_fn=lambda: backup_gate.index([job(SINCE + 60)]),
+                                   git_fn=broken, host_fn=systemctl({}), reads={})
+        self.assertEqual(report["state"], "unavailable")
+        self.assertEqual(report["reason"], "backup_gate_git_failed")
+        with mock.patch.object(backup_gate, "check", return_value=report), mock.patch("sys.stdout"):
+            self.assertEqual(backup_gate.main(["check"]), 78)
+
+    def test_check_asks_only_about_the_named_migrating_units(self):
+        live = backup_gate.index([job(SINCE + 60)])
+        self.assertIsNone(backup_gate.check(row(), jobs_fn=lambda: live, git_fn=self.history(),
+                                            host_fn=systemctl({}), units=["radicale.service"],
+                                            reads={}))
+        report = backup_gate.check(row(), jobs_fn=lambda: live, git_fn=self.history(),
+                                   host_fn=systemctl({}), units=["miniflux.service", "radicale.service"],
+                                   reads={})
+        self.assertEqual(report["checked"], ["miniflux.service"])
+
+
+class DeployInPassTest(DeployWiringTest):
+    """H2: inside one pass, change c1 pushes a bundle commit for another app;
+    change c2's migrating unit keeps its own baseline."""
+
+    def setUp(self):
+        super().setUp()
+        other = self.before.replace("# FileName=radicale", "# FileName=radicale\n# c1 was here", 1)
+        self.assertNotEqual(other, self.before)
+        self.after = other.replace("RUN_MIGRATIONS=1", "RUN_MIGRATIONS=0")
+        (self.worktree / "openclaw.quadlets").write_text(self.after)
+        self.history = FakeGit([(SINCE + 600, self.before, other), (SINCE, None, self.before)])
+        self.before = other
+
+    def test_c1s_push_does_not_refuse_c2(self):
+        with mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 60)])):
+            report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+        self.assertEqual(report["state"], "allowed", report["message"])
+        self.assertEqual(report["units"][0]["since"]["at"], SINCE)
+
+    def test_a_failed_git_in_the_deploy_fails_closed(self):
+        def git(*args, check=True):
+            if args[0] == "show":
+                return self.before
+            if check:
+                raise RuntimeError("git log failed: fatal: bad object origin/main")
+            return ""
+        with mock.patch.object(deploy, "git", side_effect=git), \
+             mock.patch.object(backup_gate, "jobs", return_value=backup_gate.index([job(SINCE + 60)])):
+            report = deploy.gate_backups(["openclaw.quadlets"], ["miniflux.service"])
+        self.assertEqual(report["state"], "unavailable")
+        self.assertEqual(report["reason"], "backup_gate_git_failed")
 
 
 if __name__ == "__main__":

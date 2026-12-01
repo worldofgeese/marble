@@ -75,7 +75,13 @@ form, docs/adr/0003 "free inference only"):
   fields is accepted only when the checkout already carries it;
 - the unit a hold names is a key in units.json;
 - no secret is written in plaintext into the plan, title or check: name the
-  secret's file or Podman secret, never its value.
+  secret's file or Podman secret, never its value;
+- a change that has the deploy create a unit in assets/migrating-units.json
+  again (it names the unit and touches the bundle or its systemd file) is
+  refused while `backup_gate.py check` refuses that unit, so the model drops it
+  from the pass with the gate's reason instead of the deploy failing it (bead
+  home-manager-832c.8.12). A gate that cannot answer within GATE_TIMEOUT
+  refuses nothing here: the deploy's gate is the authority and fails closed.
 
 "Every pending floating update needs a decision" belongs to the freshness and
 decision work (ticket home-manager-832c.7.2) and is dormant until that writes
@@ -108,6 +114,13 @@ DATABASES = ("postgres", "redis", "timescale", "pgvector", "mysql", "mariadb")
 FLOATING = {"latest", "main", "master", "stable", "lts", "current", "edge", "rolling",
             "nightly", "dev"}
 FACTORY_IMAGE = "marble/Containerfile"
+BUNDLE = "openclaw.quadlets"
+ASSETS = Path(__file__).resolve().parents[1]
+MIGRATING = ASSETS / "migrating-units.json"
+BACKUP_GATE = ASSETS / "backup_gate.py"
+# The check runs under a 60 s timeout (formulas/maintenance-pass.toml), so the
+# backup gate gets less: a gate that does not answer in time refuses nothing here.
+GATE_TIMEOUT = 35
 # Shared files every change may touch even while another agent claims them.
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 PASSES = Path(os.environ.get("MARBLE_PASSES") or "/srv/marble/passes")
@@ -797,14 +810,98 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     return problems
 
 
-def plan_problems(plan, units, repo, claims=(set(), set())):
-    """Every problem in the plan, in a stable order."""
+def recreated_units(change):
+    """The units a change would have the deploy create again, as far as a plan
+    can tell before any diff exists: its named units when it touches the bundle
+    or a systemd user unit (deploy.py's restart_units), and every systemd user
+    unit it edits."""
+    files = change.get("files") if isinstance(change.get("files"), list) else []
+    named = change.get("units") if isinstance(change.get("units"), list) else []
+    paths = [p for p in (clean_path(f) for f in files) if p]
+    found = set()
+    if BUNDLE in paths or any(p.startswith("systemd/user/") for p in paths):
+        found |= {str(u).strip() for u in named}
+    for path in paths:
+        if path.startswith("systemd/user/"):
+            name = path.removeprefix("systemd/user/").split("/")[0].removesuffix(".d")
+            if "@" not in name and name.endswith((".service", ".timer", ".socket")):
+                found.add(name)
+    return found
+
+
+def migrating_units(path=MIGRATING):
+    """The units assets/migrating-units.json lists, or none when it cannot be read
+    (the deploy's gate then refuses on its own)."""
+    try:
+        return set(json.loads(Path(path).read_text())["units"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def live_gate(units):
+    """`backup_gate.py check` in a subprocess, bounded by GATE_TIMEOUT: the
+    verdict for these units, or None when it gives none in time. The deploy
+    step's gate stays the authority and fails closed, so a gate that cannot run
+    here refuses nothing; it only says so on stderr."""
+    try:
+        proc = subprocess.run([sys.executable, str(BACKUP_GATE), "check"], capture_output=True,
+                              text=True, timeout=GATE_TIMEOUT, stdin=subprocess.DEVNULL)
+        report = json.loads(proc.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(f"the backup gate was not read at plan time: {clip(e)}", file=sys.stderr)
+        return None
+    if not isinstance(report, dict):
+        return None
+    keep = set(units)
+    report["units"] = [u for u in report.get("units") or [] if isinstance(u, dict)
+                       and u.get("unit") in keep]
+    return report
+
+
+def backup_problems(changes, gate, migrating=None):
+    """The backup gate's refusals, at plan time (bead home-manager-832c.8.12).
+
+    A change that has the deploy create a migrate-on-start unit again while no
+    receipt is fresh is refused by the deploy before it pushes, a hard failure
+    of the change and the pass. Asking the same gate here turns that into
+    feedback: the model drops the change from this pass, with the reason, and
+    plans it again after the job's next receipt. changes: [(n, change)].
+    """
+    migrating = migrating_units() if migrating is None else migrating
+    wanted = {n: recreated_units(change) & migrating for n, change in changes}
+    every = sorted(set().union(*wanted.values())) if wanted else []
+    if not every:
+        return []
+    report = gate(every)
+    if not isinstance(report, dict) or report.get("state") != "refused":
+        if isinstance(report, dict) and report.get("state") == "unavailable":
+            print(f"the backup gate is unavailable at plan time, so the deploy decides: "
+                  f"{clip(report.get('message') or '', 300)}", file=sys.stderr)
+        return []
+    refused = {u["unit"]: [str(p) for p in u.get("problems") or []]
+               for u in report.get("units") or [] if not u.get("ok")}
+    problems = []
+    for n, change in changes:
+        label = f"item {n} ({clip(change.get('title') or 'no title', 60)})"
+        for unit in sorted(wanted[n] & set(refused)):
+            problems.append(f"{label}: it has the deploy create `{unit}` again, and `{unit}` "
+                            f"migrates its data on start, but the backup gate refuses that now: "
+                            f"{clip('; '.join(refused[unit]), 400)}. Drop this change from this "
+                            "pass and name it in the answer as a follow-up for a pass after that "
+                            "job's next successful receipt; the deploy step would refuse it before "
+                            "pushing (backup_gate_refused).")
+    return problems
+
+
+def plan_problems(plan, units, repo, claims=(set(), set()), gate=None):
+    """Every problem in the plan, in a stable order. gate: units -> the backup
+    gate's report (live_gate in the city); None asks no gate."""
     if not isinstance(plan, dict):
         return ["the plan is not an object with a `changes` list"]
     changes = plan.get("changes")
     if not isinstance(changes, list):
         return ["the plan has no `changes` list; write {\"changes\": []} when nothing changes"]
-    problems = []
+    problems, shaped = [], []
     if len(changes) > MAX_CHANGES:
         problems.append(f"the plan has {len(changes)} changes; a pass makes at most "
                         f"{MAX_CHANGES}. Keep the {MAX_CHANGES} most useful and write the rest "
@@ -817,6 +914,9 @@ def plan_problems(plan, units, repo, claims=(set(), set())):
         problems += shape
         if not shape:
             problems += change_problems(n, change, units, repo, claims)
+            shaped.append((n, change))
+    if gate is not None:
+        problems += backup_problems(shaped, gate)
     for finding in secret_findings(plan.get("answer") or ""):
         problems.append(f"the answer {finding}. Name the secret's file or Podman secret instead.")
     return problems
@@ -833,9 +933,13 @@ def feedback_text(pass_id, problems):
               "agent claims in `context.json` is touched; a check tests behaviour and can fail,",
               "reading no host path it cannot know; an image",
               "floats or the unit has a hold; a database moves only through the migration",
-              "workflow; `marble/Containerfile` is the factory's; and a secret is never",
+              "workflow; `marble/Containerfile` is the factory's; a change that recreates a",
+              "unit that migrates on start waits for a fresh backup; and a secret is never",
               "written out.", ""]
     return "\n".join(lines)
+
+
+GATE = live_gate
 
 
 def main():
@@ -900,7 +1004,7 @@ def main():
         problems = [f"classify.json is missing or not JSON in {pass_dir}: {clip(e)}. "
                     "Write {\"changes\": [...]} there."]
     else:
-        problems = plan_problems(plan, units, repo, claims)
+        problems = plan_problems(plan, units, repo, claims, gate=GATE)
 
     checked = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:

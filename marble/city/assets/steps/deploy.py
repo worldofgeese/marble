@@ -627,8 +627,9 @@ def gate_backups(paths, restart):
     The unit's definition is its Quadlet section or its systemd file: a change to
     either makes the deploy create the container again, so the data must have
     been copied after the last time that happened: the later of main's last
-    change to the definition and the unit's last start on the host
-    (backup_gate.baseline). Reading the start times and the jobs are the only
+    change to the definition (its own section, its systemd file and the stack
+    files it reads, never another app's section: bead home-manager-832c.8.12)
+    and the unit's last start on the host (backup_gate.baseline). Reading the start times and the jobs are the only
     calls out, and only when a unit is affected.
     """
     rows = backup_gate.load()
@@ -642,16 +643,18 @@ def gate_backups(paths, restart):
     affected = sorted(set(restart) & set(rows) & set(rewritten))
     if not affected:
         return None
+    texts = _unit_texts(root, root / "systemd" / "user")
+    reads = {unit: sorted(_references(texts.get(unit, ""))) for unit in affected}
     since = {unit: {"at": 0, "why": "unknown"} for unit in affected}
     try:
-        since = backup_gate.baseline(affected, git_fn=lambda *a: git(*a, check=False),
-                                     host_fn=host)
+        # git must answer: a failed git is GitFailed (fail closed), never "no change".
+        since = backup_gate.baseline(affected, git_fn=git, host_fn=host, reads=reads)
         jobs = backup_gate.jobs()
     except backup_gate.Unavailable as e:
         return backup_gate.unavailable(affected=affected, determination=rows, changed=rewritten,
-                                       since=since, error=str(e))
+                                       since=since, error=e)
     return backup_gate.evaluate(affected=affected, determination=rows, changed=rewritten, since=since,
-                                text=_unit_texts(root, root / "systemd" / "user"),
+                                text=texts,
                                 previous=before, jobs=jobs, worktree=root)
 
 

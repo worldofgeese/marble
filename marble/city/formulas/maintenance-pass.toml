@@ -118,7 +118,10 @@ a database floats: a registry image with `AutoUpdate=registry`, an image built h
 `AutoUpdate=local` and the weekly rebuild. Plan no migration and no deletion: the backup-first
 and rehearsal guards they need aren't built yet, and the check refuses them. Plan no change to
 the factory's image (`marble/Containerfile` and its tag): the post-update pass's factory steps
-build, rehearse and ship it, and the check refuses such a change from any other class. Registry digests and floating tags need
+build, rehearse and ship it, and the check refuses such a change from any other class. A change
+that recreates a unit that migrates its data on start (`assets/migrating-units.json`) needs a
+backup newer than that unit's last change or start: the check asks the backup gate and refuses
+it while the gate does, so drop it from the pass and name it as a follow-up. Registry digests and floating tags need
 no change: the nightly `podman auto-update` applies them. Plan no change to a database image
 (PostgreSQL, Redis, TimescaleDB): it carries no `AutoUpdate=`, and a new major moves only
 through the migration workflow, which is not built yet. Before the nightly updates

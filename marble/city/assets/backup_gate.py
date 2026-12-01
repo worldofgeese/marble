@@ -29,10 +29,14 @@ pre-update and night slots, so the snapshot time is an upper bound on the dump's
 own time, not its exact time.
 
 The time to beat is the later of two moments (baseline()):
-- the last commit on main that touched the bundle or the unit's systemd file,
-  not the section's own last change: git cannot attribute a line inside one
-  file to a unit without walking every revision, so a change to another app's
-  section also moves the baseline. That is the safe direction;
+- the last commit on main that rewrote this unit's own definition
+  (definition_time(), bead home-manager-832c.8.12): the newest commit whose
+  bundle changes this unit's section, read with sections() exactly as the
+  deploy compares a change, or that touched the unit's systemd file, its
+  drop-ins or a stack file the unit reads (deploy.py's unit map, the files
+  units_reading() maps to it). A commit to another app's section no longer
+  moves it: the whole-file time refused every migrating unit after any bundle
+  commit, and inside one pass a first change's push refused every later one;
 - the moment the running container last started (systemd's
   ActiveEnterTimestamp on the host). git alone was the wrong baseline: podman
   auto-update recreates a unit on a new image with no commit at all, and a
@@ -67,14 +71,23 @@ offsite before the update. Nothing makes the update wait for those offsite
 copies: `backup_gate.py check` shows whether they landed.
 
     backup_gate.py check   the verdict for every unit in migrating-units.json,
-                           as JSON; exit 0 allowed, 1 refused, 3 unavailable.
+                           as JSON; exit 0 allowed, 1 refused, 3 unavailable,
+                           78 git could not read main's history.
                            Runs in the marble container (Zerobyte key, git
                            origin/main, `ssh host` for the start times).
 
 Exit codes are the deploy step's; this module only raises Unavailable for
 infrastructure (no key, no answer, an unreadable answer) so a broken API can
-never read as "no backup".
+never read as "no backup". A git that fails or prints no history for the bundle
+raises GitFailed: without main's history no definition can be dated, so the
+gate fails closed instead of falling back to the start time alone.
+
+The classify step's check (assets/checks/classify.py) asks check(units=...)
+for the migrating units a plan names, so a change the deploy would refuse is
+refused at plan time with the reason, and the model drops it from the pass;
+the deploy step's gate stays the authority.
 """
+import importlib.util
 import json
 import re
 import subprocess
@@ -84,6 +97,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import zerobyte
+from exitcodes import EX_CONFIG
 
 GATE_FORMAT = 1
 BUNDLE = "openclaw.quadlets"
@@ -122,6 +136,14 @@ BACKUP_KEYS = {"job", "volume"}
 
 class Unavailable(Exception):
     """Zerobyte cannot be read: infrastructure, not a missing backup."""
+
+
+class GitFailed(Unavailable):
+    """git cannot read main's history, so no definition can be dated: the gate
+    fails closed (exit 78), never passes on the start time alone."""
+
+
+NO_BLOB = "0" * 40
 
 
 def load(path=None):
@@ -381,32 +403,109 @@ def evaluate(*, affected, determination, changed, since, text, previous, jobs, w
 
 
 def unavailable(*, affected, determination, changed, since, error):
-    """The gate could not read Zerobyte: infrastructure, so it proves nothing and
-    the deploy must not treat that as a missing backup."""
+    """The gate could not read Zerobyte, the host or git: infrastructure, so it
+    proves nothing and the deploy must not treat that as a missing backup."""
+    git = isinstance(error, GitFailed)
     units = [{"unit": unit, "why": changed[unit], "what": determination[unit]["what"],
               "evidence": [], "since": since[unit], "backups": [], "problems": [str(error)],
               "ok": False} for unit in affected]
-    return {"format": GATE_FORMAT, "state": "unavailable", "reason": "backup_gate_unavailable",
+    what = "git could not read main's history" if git else "Backup gate could not read Zerobyte"
+    return {"format": GATE_FORMAT, "state": "unavailable",
+            "reason": "backup_gate_git_failed" if git else "backup_gate_unavailable",
             "checked": list(affected), "units": units,
-            "message": (f"Backup gate could not read Zerobyte ({error}), so it cannot prove a fresh "
+            "message": (f"{what} ({error}), so it cannot prove a fresh "
                         f"backup for {', '.join(affected)} before this deploy creates "
                         f"{'it' if len(affected) == 1 else 'them'} again. This is infrastructure, not a "
-                        f"missing backup: repair the Zerobyte API, its key or the network, then retry "
-                        f"the deploy.")}
+                        f"missing backup: repair "
+                        + ("the clone (its origin/main and git itself)" if git else
+                           "the Zerobyte API, its key or the network")
+                        + ", then retry the deploy.")}
 
 
-def definition_time(unit, git_fn=None):
-    """When main last rewrote this unit's definition (see the module notes)."""
+def _call(git_fn, *args):
+    """git's output, or GitFailed: a failed git never reads as "no change"."""
+    try:
+        out = git_fn(*args)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        raise GitFailed(f"git {' '.join(args[:2])} failed: {e}") from e
+    if not isinstance(out, str):
+        raise GitFailed(f"git {' '.join(args[:2])} returned no text")
+    return out
+
+
+class History:
+    """Main's history of the bundle, read once per gate run: every commit on
+    origin/main that touched it, newest first, with the bundle's blob before and
+    after. A unit's section time is the newest of those commits whose sections()
+    differ for that unit."""
+
+    def __init__(self, git_fn=None):
+        self.git = git_fn or _git
+        self._log = None
+        self._sections = {}
+
+    def log(self):
+        if self._log is None:
+            out = _call(self.git, "log", "--format=commit %H %ct", "--raw", "--no-abbrev",
+                        "origin/main", "--", BUNDLE)
+            entries = []
+            for line in out.splitlines():
+                if line.startswith("commit "):
+                    fields = line.split()
+                    if len(fields) != 3 or not fields[2].isdigit():
+                        raise GitFailed(f"git log printed an unreadable line {line[:80]!r}")
+                    entries.append({"sha": fields[1], "at": int(fields[2]), "blobs": None})
+                elif line.startswith(":") and entries:
+                    meta, _, path = line.partition("\t")
+                    fields = meta.split()
+                    if path.strip() == BUNDLE and len(fields) >= 4:
+                        entries[-1]["blobs"] = (fields[2], fields[3])
+            if not entries:
+                raise GitFailed(f"git log printed no history for {BUNDLE} on origin/main")
+            self._log = entries
+        return self._log
+
+    def sections_of(self, blob):
+        if blob == NO_BLOB:
+            return {}
+        if blob not in self._sections:
+            self._sections[blob] = sections(_call(self.git, "cat-file", "-p", blob))
+        return self._sections[blob]
+
+    def section_time(self, unit):
+        """When main last changed this unit's section (0: never in the bundle).
+        A commit without a readable diff (a merge) counts as a change: the safe
+        direction."""
+        for entry in self.log():
+            if entry["blobs"] is None:
+                return entry["at"]
+            old, new = entry["blobs"]
+            if self.sections_of(old).get(unit) != self.sections_of(new).get(unit):
+                return entry["at"]
+        return 0
+
+
+def definition_time(unit, git_fn=None, reads=(), history=None):
+    """When main last rewrote this unit's definition (see the module notes):
+    its own section of the bundle, its systemd file and drop-ins, and the stack
+    files it reads. Raises GitFailed when git cannot answer."""
     git_fn = git_fn or _git
-    out = git_fn("log", "-1", "--format=%ct", "origin/main", "--",
-                 BUNDLE, f"systemd/user/{unit}", f"systemd/user/{unit}.d")
-    return int(out) if out.strip().isdigit() else 0
+    history = history or History(git_fn)
+    section = history.section_time(unit)
+    paths = [f"systemd/user/{unit}", f"systemd/user/{unit}.d"]
+    paths += sorted({p for p in reads if p and p != BUNDLE})
+    out = _call(git_fn, "log", "-1", "--format=%ct", "origin/main", "--", *paths).strip()
+    if out and not out.isdigit():
+        raise GitFailed(f"git log printed {out[:80]!r}, not a commit time")
+    return max(section, int(out) if out else 0)
 
 
 def _git(*args):
     proc = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
                           timeout=60)
-    return proc.stdout if proc.returncode == 0 else ""
+    if proc.returncode != 0:
+        raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
+    return proc.stdout
 
 
 def _ssh_host(script, timeout=60):
@@ -451,13 +550,17 @@ def started(units, host_fn=None):
     return found
 
 
-def baseline(units, git_fn=None, host_fn=None):
+def baseline(units, git_fn=None, host_fn=None, reads=None):
     """unit -> {"at", "why"}: the later of main's last change to its definition
-    and its last start on the host. Raises Unavailable (host unreadable)."""
+    and its last start on the host. reads: unit -> the stack files it reads.
+    Raises Unavailable (host unreadable) or GitFailed (git cannot answer)."""
     starts = started(units, host_fn)
+    history = History(git_fn)
+    reads = reads or {}
     since = {}
     for unit in units:
-        defined, start = definition_time(unit, git_fn), starts[unit]
+        defined = definition_time(unit, history.git, reads.get(unit, ()), history)
+        start = starts[unit]
         if start > defined:
             since[unit] = {"at": start, "defined": defined, "started": start,
                            "why": f"{unit} last started at {utc(start)} (after the last change "
@@ -468,22 +571,39 @@ def baseline(units, git_fn=None, host_fn=None):
     return since
 
 
-def check(determination=None, jobs_fn=None, git_fn=None, host_fn=None):
-    """The verdict for every migrating unit, as if a deploy recreated them all."""
+def reads_of(repo=None):
+    """unit -> the stack files it reads in this checkout, from deploy.py's unit
+    map: the same reading as units_reading(), so a change the deploy restarts a
+    unit for also dates that unit's definition."""
+    root = Path(repo or REPO)
+    path = Path(__file__).resolve().parent / "steps" / "deploy.py"
+    spec = importlib.util.spec_from_file_location("marble_backup_gate_deploy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    units = module.unit_map(quadlet_dir=root, unit_dir=root / "systemd" / "user", stack_root=root)
+    return {unit: facts["files"] + facts["environment_files"] for unit, facts in units.items()}
+
+
+def check(determination=None, jobs_fn=None, git_fn=None, host_fn=None, units=None, reads=None):
+    """The verdict for every migrating unit (or those of `units` that migrate),
+    as if a deploy recreated them all; None when `units` names none of them."""
     rows = determination or load()
-    affected = sorted(rows)
+    affected = sorted(rows if units is None else set(units) & set(rows))
+    if not affected:
+        return None
     why = {unit: "backup_gate.py check asks about every migrating unit" for unit in affected}
     try:
-        since = baseline(affected, git_fn, host_fn)
+        reads = reads_of() if reads is None else reads
+        since = baseline(affected, git_fn, host_fn, reads)
     except Unavailable as e:
         empty = {unit: {"at": 0, "why": "unknown"} for unit in affected}
         return unavailable(affected=affected, determination=rows, changed=why, since=empty,
-                           error=str(e))
+                           error=e)
     try:
         live = (jobs_fn or jobs)()
     except Unavailable as e:
         return unavailable(affected=affected, determination=rows, changed=why, since=since,
-                           error=str(e))
+                           error=e)
     text = sections((REPO / BUNDLE).read_text(errors="replace"))
     user = REPO / "systemd" / "user"
     for unit in affected:
@@ -499,6 +619,8 @@ def main(argv):
         return 2
     report = check()
     print(json.dumps(report, indent=1, sort_keys=True))
+    if report.get("reason") == "backup_gate_git_failed":
+        return EX_CONFIG
     return {"allowed": 0, "refused": 1}.get(report["state"], 3)
 
 
