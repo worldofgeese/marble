@@ -15,3 +15,14 @@ version = "sha:823c89eb0e485ab1144dfd5c64ffa13b29a9fde9"
 [imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity"
 version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
+# The gc pack's formulas on [requires] formula_compiler instead of the
+# deprecated contract = "graph.v2" (bead home-manager-1fzz): gc doctor's
+# formula-requirements warned once per formula, 34 times, and upstream has not
+# changed them yet (gascity-packs#167). Imports load in name order and the
+# later formula layer wins, so `gcreq` (after `gc`) shadows each of them with a
+# copy that differs only in that block. Local, so never locked or versioned.
+# Remove it when upstream drops the contract: assets/gc-formula-requires.py
+# then writes no copies, and the city-local doctor check gc-formula-requires
+# warns whenever the gc pin moves away from the copies.
+[imports.gcreq]
+source = "./packs/gc-formula-requires"

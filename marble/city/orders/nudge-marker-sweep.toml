@@ -1,0 +1,12 @@
+# Marble's nudge-marker sweep (bead home-manager-k79c): every 30 minutes,
+# remove the nudge-unconfirmed.log markers that Gas City 1.5.1's tmux transport
+# leaves in .gc/sessions/<session>/ and never removes, for sessions the store no
+# longer knows (`gc session list --state all`). gc doctor's nudge-unconfirmed
+# advisory counts those files, so it grew one dead wisp session at a time (236
+# on 2026-12-01). A script with no model: one 30 s list, then file removals.
+[order]
+description = "Remove unconfirmed-nudge markers left by sessions that no longer exist"
+trigger = "cooldown"
+interval = "30m"
+exec = "assets/nudge-marker-sweep.py"
+timeout = "120s"

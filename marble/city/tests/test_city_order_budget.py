@@ -58,9 +58,11 @@ class DispatchBudget(unittest.TestCase):
 
 
     def test_the_budget_fits_the_ring_in_two_patrol_passes(self):
-        # 27 clock-driven orders, 30 s patrol, tightest interval 1 m: two
-        # passes need ceil(27 / 2) = 14 slots (bead home-manager-832c.11.9).
-        self.assertGreaterEqual(city()["orders"]["max_dispatches_per_tick"], 14)
+        # 29 clock-driven orders, 30 s patrol, tightest interval 1 m: two
+        # passes need ceil(29 / 2) = 15 slots (bead home-manager-832c.11.9;
+        # nudge-marker-sweep added the 28th, bead home-manager-k79c, and
+        # tmux-server-keepalive the 29th, bead home-manager-qrnn).
+        self.assertGreaterEqual(city()["orders"]["max_dispatches_per_tick"], 15)
 
 
 class HealthOrderCadence(unittest.TestCase):

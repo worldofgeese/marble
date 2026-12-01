@@ -1,0 +1,11 @@
+# Marble's tmux keepalive (bead home-manager-qrnn): every 5 minutes, start the
+# city's tmux server, empty and with exit-empty off, if a city stop or
+# supervisor restart tore it down. Without it gc doctor's orphan-sessions check
+# warns "tmux server unreachable" between passes. A script with no model: one
+# gc status and one tmux probe, and a start-server only when the socket is dead.
+[order]
+description = "Keep the city's tmux server up between passes"
+trigger = "cooldown"
+interval = "5m"
+exec = "assets/tmux-server-keepalive.py"
+timeout = "60s"

@@ -99,6 +99,8 @@ class OrderTable(unittest.TestCase):
                      ("stall-watch.toml", "stall-watch.py"),
                      ("telegram-relay.toml", "telegram-relay.py"),
                      ("suspension-watch.toml", "suspension-watch.py"),
+                     ("nudge-marker-sweep.toml", "nudge-marker-sweep.py"),
+                     ("tmux-server-keepalive.toml", "tmux-server-keepalive.py"),
                      ("pre-update-pass.toml", "order-check.py"),
                      ("post-update-pass.toml", "order-check.py"),
                      ("marble-request.toml", "order-check.py"),

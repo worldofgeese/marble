@@ -1,0 +1,9 @@
+# The gc pack's formulas on [requires] formula_compiler instead of the
+# deprecated contract = "graph.v2" (bead home-manager-1fzz). Imported by
+# ../../pack.toml as `gcreq`, which sorts after `gc`, so each copy here wins
+# resolution over the pack formula it shadows. Generated, never hand-edited:
+# assets/gc-formula-requires.py --write <cached gascity/formulas dir>, and
+# checked by the city-local doctor check gc-formula-requires (city.toml).
+[pack]
+name = "gc-formula-requires"
+schema = 2
