@@ -14,6 +14,13 @@ container that is not running or reports unhealthy is a finding. Unit journals
 are read with `journalctl -u` (the shim runs bare `journalctl` via `sudo -n`,
 bead home-manager-832c.12.17). If journalctl prints "No journal files were
 found", it is recorded as unreadable, not as a quiet log.
+After the journals, the last LOG_LINES lines of
+each listed container (`docker logs --tail`) and of /var/log/messages (`tail -n`,
+through `sudo -n` in the shim) are read for the survey's log patterns (bead
+home-manager-832c.12.16.1), under the pattern keys mother/<container> and
+mother/messages; a container whose name is also a unit name gets
+mother/docker-<name> so the two never share a pattern id. Those reads come last
+in the plan, so on a slow day the time budget skips them, not the health numbers.
 
 findings() turns the health numbers into stable sentences, which the survey
 handles like log patterns: one Forgejo issue each, closed when they go away.
@@ -36,6 +43,10 @@ PROOF = ("on mother, `sudo journalctl -t marble-ro --no-pager` "
 CONTAINERS_GAP = "not surveyed"
 CONTAINERS = "docker ps -a --format json"
 COMPOSE = "docker compose ls --format json"
+LOG_LINES = 200
+MESSAGES = "/var/log/messages"
+# The wrapper's name_ok: a container name it would refuse is not asked for.
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 # Thresholds for findings. A finding's text has no numbers, so it keeps its
 # pattern id (and its issue) while the condition lasts.
@@ -128,7 +139,7 @@ def collect(run=ssh, clock=time.monotonic):
     (exit 255 or no exit status): a host that refuses the key is not asked again."""
     start = clock()
     data = {"host": HOST, "reached": False, "commands": [], "units": {}, "journal": {},
-            "disks": {}, "containers": CONTAINERS_GAP}
+            "logs": {}, "disks": {}, "containers": CONTAINERS_GAP}
     journals = {}
     plan = [("version", "cat /etc/VERSION"), ("uptime", "cat /proc/uptime"),
             ("loadavg", "cat /proc/loadavg"), ("cpuinfo", "cat /proc/cpuinfo"),
@@ -137,9 +148,16 @@ def collect(run=ssh, clock=time.monotonic):
     plan += [("unit", f"systemctl is-active {u}") for u in UNITS]
     plan += [("containers", CONTAINERS), ("compose", COMPOSE)]
     plan += [("journal", f"journalctl -u {u} -n {JOURNAL_LINES} --no-pager") for u in UNITS]
-    for kind, command in plan:
+    plan += [("log", f"tail -n {LOG_LINES} {MESSAGES}", "messages")]
+    plan = [step if len(step) == 3 else (*step, None) for step in plan]
+    index = 0
+    while index < len(plan):
+        kind, command, key = plan[index]
+        index += 1
         if clock() - start > BUDGET:
             data["commands"].append({"command": command, "exit": None, "skipped": "budget"})
+            if kind == "log":
+                data["logs"][key] = "skipped"
             continue
         rc, out, err = run(command)
         record = {"command": command, "exit": rc}
@@ -173,10 +191,18 @@ def collect(run=ssh, clock=time.monotonic):
             parsed = parse_containers(out) if rc == 0 else None
             data["containers"] = parsed if parsed is not None else \
                 f"{CONTAINERS_GAP} (`{CONTAINERS}` exit {rc})"
+            plan += [("log", f"docker logs --tail {LOG_LINES} {c['name']}", log_key(c["name"]))
+                     for c in parsed or () if NAME.fullmatch(c["name"])]
         elif kind == "compose":
             parsed = parse_compose(out) if rc == 0 else None
             if parsed is not None:
                 data["compose"] = parsed
+        elif kind == "log":
+            if rc != 0:
+                data["logs"][key] = f"exit {rc}"
+            else:  # docker logs gives a container's stderr on stderr
+                data["logs"][key] = "read"
+                journals[key] = out + err if key != "messages" else out
         elif kind == "journal":
             unit = command.split()[2]
             if rc != 0:
@@ -186,8 +212,18 @@ def collect(run=ssh, clock=time.monotonic):
             else:
                 data["journal"][unit] = "read"
                 journals[unit] = out
+    for kind, command, key in plan[max(index - 1, 0):]:  # after a connection failure
+        if kind == "log":
+            data["logs"].setdefault(key, "not read")
+        elif kind == "journal":
+            data["journal"].setdefault(command.split()[2], "not read")
     data["refused"] = sum(1 for c in data["commands"] if "refused" in c)
     return data, journals
+
+
+def log_key(name):
+    """The journals/pattern key of a container's log: its name, unless a unit has it."""
+    return f"docker-{name}" if name in UNITS or name == "messages" else name
 
 
 def findings(data):
@@ -300,11 +336,20 @@ def lines(data, issue_url=None):
                        "so no log patterns.")
         else:
             read = [u for u, s in journal.items() if s == "read"]
-            line = (f"- Journal: read {len(read)} of {len(journal)} units, "
-                    f"{data.get('problem_lines', 0)} problem lines, "
-                    f"{data.get('patterns', 0)} patterns")
             rest = [f"{u} {s}" for u, s in journal.items() if s != "read"]
-            out.append(line + (f" ({'; '.join(rest)})" if rest else "") + ".")
+            out.append(f"- Journal: read {len(read)} of {len(journal)} units"
+                       + (f" ({'; '.join(rest)})" if rest else "") + ".")
+    logs = data.get("logs") or {}
+    if logs:
+        read = [k for k, s in logs.items() if s == "read"]
+        containers = sum(1 for k in logs if k != "messages")
+        rest = [f"{k} {s}" for k, s in logs.items() if s != "read"]
+        out.append(f"- Logs: read {len(read)} of {len(logs)} (last {LOG_LINES} lines of "
+                   f"{containers} container logs and {MESSAGES})"
+                   + (f"; {'; '.join(rest)}" if rest else "") + ".")
+    if any(s == "read" for s in (*journal.values(), *logs.values())):
+        out.append(f"- Log patterns: {data.get('problem_lines', 0)} problem lines, "
+                   f"{data.get('patterns', 0)} patterns.")
     found = data.get("findings") or []
     if found:
         out.append("- Findings: " + "; ".join(

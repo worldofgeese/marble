@@ -32,9 +32,19 @@ URL secrets never reach it raw.
 mother, the Synology NAS, is surveyed read-only through its forced command
 (mother.py, ADR-0005; bead home-manager-832c.12.3): its health and units go to
 survey/mother.json for the Report, its health conditions (findings) and the
-patterns of any journal it can read get issues like loving-kypris's patterns.
+patterns of any journal, container log or /var/log/messages it can read get
+issues like loving-kypris's patterns (bead home-manager-832c.12.16.1).
 Not reaching mother never fails the step; the Report says so, and an issue of a
 part of mother this pass did not read is not closed as stale.
+
+loving-kypris's containers outside Quadlet (no PODMAN_SYSTEMD_UNIT label) and
+its /boot usage go to survey/host.json for the Report (kypris.py, bead
+home-manager-832c.11.21.1); report only, nothing is removed.
+
+Paphos, the Forgejo host, is surveyed through the Forgejo API only (paphos.py,
+ADR-0005 decision 4; bead home-manager-832c.12.4.4): health, version against
+the latest release, repository sizes and the JSONL backup archive go to
+survey/paphos.json for the Report, and its findings get issues like mother's.
 """
 import collections
 import hashlib
@@ -50,7 +60,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLError,  # noqa: E402
                      done, forgejo, forgejo_all, host)
+import kypris  # noqa: E402
 import mother  # noqa: E402
+import paphos  # noqa: E402
 from _redact import redact, redact_bytes  # noqa: E402
 
 LABEL = "log-pattern"
@@ -78,6 +90,7 @@ set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 podman ps -a --format json </dev/null > "$d/containers.json"
+df -P -k /boot </dev/null > "$d/boot.df" 2>/dev/null || rm -f "$d/boot.df"
 podman ps -a --format '{{.Names}}' </dev/null | while IFS= read -r n; do
   podman logs "$n" </dev/null > "$d/$n.log" 2>&1 || echo "podman logs failed: $n" >&2
 done
@@ -205,7 +218,33 @@ def survey(logs_dir, containers):
     return sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"])), lines
 
 
-FINDING_TITLE = f"Finding on {mother.HOST}: "
+def finding_title(host):
+    return f"Finding on {host}: "
+
+
+FINDING_TITLE = finding_title(mother.HOST)
+PAPHOS_TITLE = finding_title(paphos.HOST)
+
+
+def survey_paphos(collect=paphos.collect):
+    """Paphos's survey record and its findings as patterns."""
+    try:
+        data = collect()
+    except Exception as e:  # Paphos must never cost loving-kypris its survey
+        data = {"host": paphos.HOST, "reached": False, "commands": [],
+                "error": f"{type(e).__name__}: {e}"}
+    found = [{"id": pattern_id(paphos.HOST, text), "container": paphos.HOST, "pattern": text,
+              "lines": 1, "kind": "finding"} for text in paphos.findings(data)]
+    return data, found
+
+
+def write_paphos(data, patterns):
+    data = dict(data, findings=[{"text": p["pattern"], "id": p["id"], "issue": p.get("issue")}
+                                for p in patterns if p.get("kind") == "finding"])
+    out = PASS_DIR / "survey" / "paphos.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, indent=1) + "\n")
+    return data
 
 
 def survey_mother(logs_dir, collect=mother.collect):
@@ -236,8 +275,9 @@ def unsurveyed(data):
     """Title prefixes of mother's issues this pass could not judge."""
     if not data.get("reached"):
         return (FINDING_TITLE, f"Log pattern in {mother.HOST}/")
-    return tuple(f"Log pattern in {mother.HOST}/{unit}:"
-                 for unit, state in (data.get("journal") or {}).items() if state != "read")
+    parts = {**(data.get("journal") or {}), **(data.get("logs") or {})}
+    return tuple(f"Log pattern in {mother.HOST}/{key}:"
+                 for key, state in parts.items() if state != "read")
 
 
 def write_mother(data, patterns):
@@ -246,6 +286,13 @@ def write_mother(data, patterns):
     out = PASS_DIR / "survey" / "mother.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(data, indent=1) + "\n")
+    return data
+
+
+def write_host(data):
+    out = PASS_DIR / "survey" / "host.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(kypris.dumps(data))
     return data
 
 
@@ -477,7 +524,7 @@ def issue_for(p):
             "The pass's Report has the numbers. The survey closes this issue after "
             f"{STALE_AFTER} passes without the condition and reopens it if it returns.\n\n"
             f"<!-- marble-pattern: {p['id']} -->\n")
-        return {"title": FINDING_TITLE + p["pattern"], "body": body}
+        return {"title": finding_title(p["container"]) + p["pattern"], "body": body}
     short = p["pattern"] if len(p["pattern"]) <= 80 else p["pattern"][:79] + "…"
     f = fence(p["pattern"])
     body = (
@@ -499,9 +546,12 @@ def main():
     except Exception as e:
         done("fail", f"Survey failed: {e}")
     patterns, lines = survey(logs_dir, containers)
+    host_data = write_host(kypris.survey_host(logs_dir, containers))
     mother_data, mother_patterns = survey_mother(logs_dir)
     write_mother(mother_data, mother_patterns)
-    patterns += mother_patterns
+    paphos_data, paphos_patterns = survey_paphos()
+    write_paphos(paphos_data, paphos_patterns)
+    patterns += mother_patterns + paphos_patterns
     prune(PASS_DIR.parent)
 
     try:
@@ -540,13 +590,15 @@ def main():
         opened.append(issue["number"])
     write(patterns)
     mother_data = write_mother(mother_data, mother_patterns)
+    paphos_data = write_paphos(paphos_data, paphos_patterns)
     (PASS_DIR / "survey" / "opened.json").write_text(
         json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
     closed, reopened, skipped, errors, deferred = [], [], [], [], []
     try:
         history = pass_history(PASS_DIR.parent, patterns)
-        actions, skipped = stale_actions(listed, patterns, history, unsurveyed(mother_data))
+        actions, skipped = stale_actions(listed, patterns, history, unsurveyed(mother_data)
+                                         + paphos.unsurveyed(paphos_data, PAPHOS_TITLE))
         acted, errors, deferred = apply_actions(actions, skipped)
         closed = [a for a in acted if a["action"] == "close"]
         reopened = [a for a in acted if a["action"] == "reopen"]
@@ -585,13 +637,18 @@ def main():
     summary += [f"Left issue #{s['issue']} open: {s['reason']}." for s in skipped]
     summary += [f"Could not {e['action']} #{e.get('issue', '?')}: {e['error']}" for e in errors]
     summary += [f"Warning: {w}" for w in warnings]
+    summary.append(" ".join(kypris.lines(host_data)))
     summary.append(" ".join(mother.lines(mother_data)))
+    summary.append(" ".join(paphos.lines(paphos_data)))
     metadata = {"marble.containers": len(containers), "marble.problem_lines": sum(lines.values()),
                 "marble.patterns": len(patterns), "marble.new_patterns": len(opened),
                 "marble.closed_patterns": len(closed),
                 "marble.reopened_patterns": len(reopened),
                 "marble.deferred_patterns": len(deferred),
-                "marble.reach": reach_metadata(mother_data)}
+                "marble.reach": reach_metadata(mother_data),
+                "marble.reach_paphos": reach_metadata(paphos_data),
+                "marble.unmanaged_containers": len(host_data["unmanaged"]),
+                "marble.boot_used_pct": (host_data["boot"] or {}).get("used_pct", -1)}
     if failed is not None:
         summary.append(f"Stopped opening issues after {len(opened)}: {failed}")
         done("fail", "\n".join(summary), metadata)

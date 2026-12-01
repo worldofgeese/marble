@@ -41,7 +41,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, host, sentences  # noqa: E402
 import limits  # noqa: E402
+import kypris  # noqa: E402
 import mother  # noqa: E402
+import paphos  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intake  # noqa: E402
@@ -391,6 +393,16 @@ def holds_lines(pass_dir):
     return [holdlib.render(h) for h in held] + [holdlib.summary(held)]
 
 
+def host_lines(pass_dir):
+    """The Report's loving-kypris section (bead home-manager-832c.11.21.1), from
+    the survey's survey/host.json: containers outside Quadlet and /boot usage."""
+    try:
+        data = json.loads((Path(pass_dir) / "survey" / "host.json").read_text())
+    except (OSError, ValueError):
+        data = None
+    return kypris.lines(data)
+
+
 def mother_lines(pass_dir):
     """The Report's mother section (bead home-manager-832c.12.3), from the
     survey's survey/mother.json; a pass without one says mother was not surveyed."""
@@ -414,6 +426,16 @@ def restore_line(read=None):
         return backup_gate.restore_line((read or read_restore)())
     except (backup_gate.Unavailable, OSError, ValueError, KeyError, TypeError) as e:
         return f"Restore test: the receipt {backup_gate.RESTORE_PATH} could not be read ({clip(str(e), 200)})."
+
+
+def paphos_lines(pass_dir):
+    """The Report's Paphos section (bead home-manager-832c.12.4.4), from the
+    survey's survey/paphos.json; a pass without one says Paphos was not surveyed."""
+    try:
+        data = json.loads((Path(pass_dir) / "survey" / "paphos.json").read_text())
+    except (OSError, ValueError):
+        data = None
+    return paphos.lines(data, lambda n: f"{FORGEJO_WEB}/{REPO}/issues/{n}")
 
 
 def served_line(pass_dir):
@@ -737,7 +759,9 @@ def main():
         if held:
             body += [""] + held
         body += ["", restore_line()]
+        body += [""] + host_lines(PASS_DIR)
         body += [""] + mother_lines(PASS_DIR)
+        body += [""] + paphos_lines(PASS_DIR)
         body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
         mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)

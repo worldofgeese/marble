@@ -43,8 +43,8 @@ DOCKER_COMPOSE = json.dumps([
 
 
 def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=DOCKER_PS,
-        compose=DOCKER_COMPOSE):
-    units = units or {}
+        compose=DOCKER_COMPOSE, logs=None, messages="Dec  1 06:00:01 mother syslog: ok\n"):
+    units, logs = units or {}, logs or {}
     calls = []
 
     def run(command):
@@ -69,6 +69,11 @@ def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=D
             return 0, docker, ""
         if command == mother.COMPOSE:
             return 0, compose, ""
+        if argv[:3] == ["docker", "logs", "--tail"] and len(argv) == 5:
+            log = logs.get(argv[4], "listening on :8080\n")
+            return (1, "", f"Error: No such container: {argv[4]}\n") if log is None else (0, log, "")
+        if argv[:2] == ["tail", "-n"] and argv[3] == mother.MESSAGES:
+            return (1, "", "sudo: a password is required\n") if messages is None else (0, messages, "")
         if argv[0] == "journalctl":
             if journal is None:  # DSM: the reason on stderr, the marker on stdout
                 return 0, "-- No entries --\n", "No journal files were found.\n"
@@ -85,12 +90,13 @@ class Collect(unittest.TestCase):
         self.assertEqual(data["refused"], 0)
         self.assertTrue(all(c["exit"] in (0, 3) for c in data["commands"]))
         allowed = ("cat /", "df -P -k /", "systemctl is-active ", "journalctl -u ",
-                   "docker ps -a --format json", "docker compose ls --format json")
+                   "docker ps -a --format json", "docker compose ls --format json",
+                   "docker logs --tail 200 ", "tail -n 200 /var/log/messages")
         self.assertTrue(all(c.startswith(allowed) for c in calls), calls)
         self.assertFalse(any(c.startswith("podman") for c in calls))
         self.assertIn("docker ps -a --format json", calls)
         self.assertIn("docker compose ls --format json", calls)
-        self.assertEqual(journals, {})
+        self.assertEqual(set(journals), {"gluetun", "sonarr", "tang", "messages"})
 
     def test_parses_dsm_output(self):
         data, _ = mother.collect(dsm()[0])
@@ -195,6 +201,66 @@ class Survey(unittest.TestCase):
         self.assertEqual([a["action"] for a in closes], ["close"])
         kept, _ = survey.stale_actions([issue], [], history, ("Finding on mother: ",))
         self.assertEqual(kept, [])
+
+
+class Logs(unittest.TestCase):
+    """bead home-manager-832c.12.16.1: container logs and /var/log/messages."""
+
+    def test_container_logs_and_messages_become_patterns(self):
+        run, calls = dsm(journal="ok\n", load="0.1 0.1 0.1 1/1 1\n", logs={
+            "sonarr": "[Warn] DiskSpaceService: Unable to get free space for: /data\n",
+            "gluetun": "2026-12-01T06:00:00Z ERROR [vpn] connection lost\n"},
+            messages="2026-12-01T06:46:21+01:00 mother kernel: [123.4] ata1: failed command: READ\n")
+        with tempfile.TemporaryDirectory() as d:
+            data, patterns = survey.survey_mother(Path(d), lambda: mother.collect(run))
+            self.assertTrue((Path(d) / "mother" / "sonarr.log").exists())
+            self.assertTrue((Path(d) / "mother" / "messages.log").exists())
+        self.assertIn("docker logs --tail 200 sonarr", calls)
+        self.assertIn("tail -n 200 /var/log/messages", calls)
+        keys = {p["container"] for p in patterns}
+        self.assertEqual(keys, {"mother/sonarr", "mother/gluetun", "mother/messages"})
+        self.assertEqual(data["problem_lines"], 3)
+        self.assertEqual(set(data["logs"].values()), {"read"})
+        self.assertEqual(survey.unsurveyed(data), ())
+        text = "\n".join(mother.lines(data))
+        self.assertIn("Logs: read 4 of 4 (last 200 lines of 3 container logs and "
+                      "/var/log/messages).", text)
+        self.assertIn("Log patterns: 3 problem lines, 3 patterns.", text)
+
+    def test_unread_log_keeps_its_issues_open(self):
+        run, _ = dsm(journal="ok\n", logs={"tang": None}, messages=None)
+        data, journals = mother.collect(run)
+        self.assertEqual(data["logs"]["tang"], "exit 1")
+        self.assertEqual(data["logs"]["messages"], "exit 1")
+        self.assertNotIn("tang", journals)
+        self.assertEqual(set(survey.unsurveyed(data)),
+                         {"Log pattern in mother/tang:", "Log pattern in mother/messages:"})
+
+    def test_logs_come_after_health_and_the_budget_skips_them(self):
+        ticks = iter([0] * 18 + [100] * 50)  # start + 17 health, compose and journal commands
+        data, journals = mother.collect(dsm()[0], clock=lambda: next(ticks))
+        self.assertIn("version", data)
+        self.assertEqual(set(data["journal"].values()), {"unreadable"})
+        self.assertEqual(set(data["logs"].values()), {"skipped"})
+        self.assertEqual(journals, {})
+        self.assertEqual(len(survey.unsurveyed(data)), len(mother.UNITS) + 4)
+
+    def test_container_named_like_a_unit_gets_its_own_key(self):
+        docker = json.dumps({"Names": "nginx", "State": "running", "Status": "Up"}) + "\n" + \
+            json.dumps({"Names": "bad name", "State": "running", "Status": "Up"}) + "\n"
+        run, calls = dsm(docker=docker)
+        data, journals = mother.collect(run)
+        self.assertIn("docker-nginx", journals)
+        self.assertNotIn("nginx", journals)
+        self.assertFalse(any("bad name" in c for c in calls))
+
+    def test_connection_lost_marks_the_rest_not_read(self):
+        run = dsm()[0]
+        data, _ = mother.collect(lambda c: (255, "", "broken pipe\n") if c.startswith("docker logs")
+                                 else run(c))
+        self.assertEqual(data["logs"]["gluetun"], "not read")
+        self.assertEqual(data["logs"]["tang"], "not read")
+        self.assertIn("Log pattern in mother/tang:", survey.unsurveyed(data))
 
 
 class Lines(unittest.TestCase):

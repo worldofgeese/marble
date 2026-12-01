@@ -466,6 +466,8 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
+    @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
+    @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -528,6 +530,8 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
+    @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
+    @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -808,6 +812,8 @@ class TestGuardFilesTouched(unittest.TestCase):
     @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
     @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
     @patch("json.loads", side_effect=[{"answer": "test answer"}, {"claims": {"files": [], "units": []}}, []])
+    @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
+    @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -861,6 +867,8 @@ class TestPreexisting(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
+    @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
+    @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
