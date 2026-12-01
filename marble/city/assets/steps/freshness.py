@@ -33,6 +33,7 @@ and could omit a release published since.
 import io
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -88,6 +89,15 @@ done
 wait
 tar -C "$d" -cf - .
 """
+
+
+def with_args(script, args):
+    """script with "$@" replaced by args, each shell-quoted: refs and repos come
+    from Quadlet Image= lines, which a model session can author, so a quote or
+    a $(...) in one reaches the host shell as text (home-manager-832c.6.8)."""
+    return script.replace('"$@"', " ".join(shlex.quote(a) for a in args))
+
+
 CHANNEL_TAGS = {"latest", "stable", "main", "master", "edge", "nightly", "beta", "dev"}
 VERSION_LABEL = "org.opencontainers.image.version"
 SOURCE_LABEL = "org.opencontainers.image.source"
@@ -395,7 +405,7 @@ def inspect_candidates(refs):
     so a slow registry cannot push the step past STEP_TIMEOUT (270 s)."""
     if not refs:
         return {}
-    proc = host(INSPECT.replace('"$@"', " ".join(f"'{r}'" for r in refs)),
+    proc = host(with_args(INSPECT, refs),
                 timeout=min(60 + 15 * len(refs), 90))
     if proc.returncode != 0:
         errors.append(f"the registry lookups exited {proc.returncode}: "
@@ -701,7 +711,7 @@ def main():
                    | set(holds.repos_needed(held)))
     tags = {}
     if repos:
-        listed = host(LIST_TAGS.replace('"$@"', " ".join(f"'{r}'" for r in repos)), timeout=200)
+        listed = host(with_args(LIST_TAGS, repos), timeout=200)
         lf = safe_untar(listed.stdout, "the tag lists") if listed.stdout else {}
         for key, repo in ((k, v) for k, v in lf.items() if k.endswith(".repo")):
             stem = key[:-5]

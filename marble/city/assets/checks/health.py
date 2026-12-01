@@ -43,6 +43,11 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 from exitcodes import EX_CONFIG, EX_OK, EX_TEMPFAIL  # noqa: E402
 from exitcodes import EX_REFUSED as EX_NOT_YET  # noqa: E402
+# assets/steps/_common.py: the one way a script runs on the host under
+# timeout(1), so a killed ssh leaves nothing running there (832c.5.8.2.1).
+if str(Path(__file__).resolve().parents[1] / "steps") not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "steps"))
+from _common import host_command  # noqa: E402
 # A check script may not outlive its own timeout: Gas City stops it there and
 # re-runs it without a verdict. Bound the change's own command below that, so a
 # slow check is a verdict (not yet) and not an unread timeout.
@@ -99,11 +104,15 @@ def output(proc):
     return clip((proc.stdout or "") + (proc.stderr or ""), 300, tail=True)
 
 
-def host(script, timeout=TOOL_TIMEOUT, runner=None):
-    """Run one command on the host, as the step scripts do.
+def host(script, timeout=TOOL_TIMEOUT, runner=None, own_timeout=False):
+    """Run one command on the host, as the step scripts do: under timeout(1)
+    on the host with the ssh call's budget (_common.host_command), so a killed
+    ssh leaves nothing running there (home-manager-832c.5.8.2.1).
 
     ssh exits 255 when it cannot reach the host (a reboot, a network fault: no
     verdict), and 127 when the host has no such command (a tool is missing).
+    124 is the host-side bound: no answer in time, so no verdict either, unless
+    own_timeout says the script carries its own timeout whose 124 is one.
     """
     runner = runner or run
     remaining = left()
@@ -111,13 +120,15 @@ def host(script, timeout=TOOL_TIMEOUT, runner=None):
         raise Unreachable(f"the check used its {SCRIPT_BUDGET}s before {clip(script, 120)}")
     timeout = min(timeout, remaining)
     try:
-        proc = runner(["ssh", HOST, script], timeout=timeout)
+        proc = runner(["ssh", HOST, host_command(script, timeout)], timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Unreachable(f"the host did not answer in {timeout}s: {clip(script, 120)}")
     except (OSError, subprocess.SubprocessError) as e:
         raise Missing(f"ssh could not run: {clip(e, 200)}")
     if proc.returncode == 255:
         raise Unreachable(f"ssh could not reach the host: {output(proc)}")
+    if proc.returncode == 124 and not own_timeout:
+        raise Unreachable(f"the host did not answer in {timeout:.0f}s: {clip(script, 120)}")
     if proc.returncode == 127:
         raise Missing(f"the host has no {script.split()[0]}: {output(proc)}")
     return proc
@@ -199,7 +210,7 @@ def command_verdict(command, runner=None):
     if limit < 1:
         raise Unreachable(f"the check used its {SCRIPT_BUDGET}s before `{clip(command, 120)}`")
     script = f"timeout {limit} bash -c {shlex.quote(command)} </dev/null"
-    proc = host(script, timeout=limit + SSH_MARGIN, runner=runner)
+    proc = host(script, timeout=limit + SSH_MARGIN, runner=runner, own_timeout=True)
     if proc.returncode == 0:
         return True, f"`{clip(command, 160)}` passed"
     if proc.returncode == 124:

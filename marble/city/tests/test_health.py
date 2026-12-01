@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -34,6 +35,14 @@ PROBE = "ssh host for t in systemctl podman"
 HEALTHY_PROBE = (0, "/usr/bin/systemctl\n/usr/bin/podman\n", "")
 
 
+def remote(script):
+    """The script the host runs, without health.host()'s timeout(1) bound."""
+    words = shlex.split(script)
+    if words[:2] == ["timeout", "--kill-after=5"] and words[3:5] == ["bash", "-c"]:
+        return words[5]
+    return script
+
+
 def props(load="loaded", active="active", sub="running", result="success",
           type_="simple", ran="1234"):
     """A `systemctl --user show` answer."""
@@ -46,8 +55,8 @@ def stub(answers):
     calls = []
 
     def run(cmd, timeout=None):
-        calls.append(list(cmd))
-        key = " ".join(cmd)
+        calls.append([*cmd[:2], remote(cmd[2])])
+        key = " ".join(calls[-1])
         for prefix, answer in answers.items():
             if key.startswith(prefix):
                 rc, out, err = answer if isinstance(answer, tuple) else (answer, "", "")
@@ -64,6 +73,41 @@ class HostTest(unittest.TestCase):
         run, calls = stub({"ssh host true": 0})
         health.host("true", runner=run)
         self.assertEqual(calls, [["ssh", "host", "true"]])
+
+    def test_the_host_runs_the_command_under_timeout(self):
+        """A killed ssh leaves nothing running on the host: the command runs
+        under timeout(1) with the ssh call's budget (home-manager-832c.5.8.2.1)."""
+        calls = []
+
+        def run(cmd, timeout=None):
+            calls.append((list(cmd), timeout))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        health.host("podman container exists x", runner=run)
+        (cmd, timeout), = calls
+        self.assertEqual(cmd[:2], ["ssh", "host"])
+        self.assertEqual(shlex.split(cmd[2]), ["timeout", "--kill-after=5", str(timeout),
+                                               "bash", "-c", "podman container exists x"])
+
+    def test_a_hostile_script_reaches_the_host_shell_literally(self):
+        """Run by a real bash in place of ssh: quotes and $(...) in the script
+        survive the timeout(1) wrapper as written."""
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "pwned"
+            hostile = f"it's \"$(touch {marker})\" `touch {marker}` ; touch {marker}"
+
+            def local_ssh(cmd, timeout=None):
+                return subprocess.run(["bash", "-c", cmd[2]], capture_output=True, text=True,
+                                      timeout=timeout)
+            proc = health.host(f"printf %s {shlex.quote(hostile)}", runner=local_ssh)
+            self.assertEqual(proc.stdout, hostile)
+            self.assertFalse(marker.exists())
+
+    def test_the_host_side_bound_is_no_verdict(self):
+        """124 from the host's timeout(1) is a host that did not answer in time,
+        not a failed health check."""
+        run, _ = stub({EXISTS: 0, INSPECT: (0, "{[CMD] 30s}", ""), HEALTHCHECK: 124})
+        with self.assertRaises(health.Unreachable):
+            health.container_verdict("systemd-radicale", runner=run)
 
     def test_ssh_255_is_unreachable(self):
         run, _ = stub({"ssh host": (255, "", "ssh: connect to host port 22: No route to host")})
@@ -330,7 +374,7 @@ class MainTest(unittest.TestCase):
         the remote timeout fires first, so the result is a verdict (exit 1) and
         not an ssh that did not answer (75) (home-manager-832c.5.9)."""
         def local_ssh(cmd, timeout=None):
-            if cmd[2].startswith("for t in"):
+            if remote(cmd[2]).startswith("for t in"):
                 return SimpleNamespace(returncode=0, stdout="/usr/bin/systemctl\n/usr/bin/podman\n",
                                        stderr="")
             return subprocess.run(["bash", "-c", cmd[2]], capture_output=True, text=True,
@@ -364,7 +408,7 @@ class MainTest(unittest.TestCase):
 
         def slow(cmd, timeout=None):
             now[0] += timeout - 0.01
-            key = cmd[2]
+            key = remote(cmd[2])
             if key.startswith("for t in"):
                 return SimpleNamespace(returncode=0, stdout="/usr/bin/systemctl\n/usr/bin/podman\n",
                                        stderr="")

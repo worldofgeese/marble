@@ -551,6 +551,187 @@ def list_cannot_fail(pipes, pipefail):
     return True
 
 
+# Reserved words at the start of a command, for the compound-command reading
+# below (home-manager-832c.11.33.1). Loops and case are read as opaque: their
+# status depends on what ran last, so they are never proved to exit 0.
+RESERVED = {"if", "then", "elif", "else", "fi", "{", "}", "!",
+            "for", "while", "until", "case", "select", "do", "done", "esac"}
+LOOPS = {"for", "while", "until", "case", "select"}
+LOOP_ENDS = {"done", "esac"}
+
+
+def compound_tokens(lists):
+    """shell_lists() output as one flat stream: ("kw", word) for a reserved
+    word that starts a command, ("op", op) between pipelines, ("sep", None)
+    between lists and ("cmd", words) for each simple command."""
+    tokens = []
+    for n, pipes in enumerate(lists):
+        if n:
+            tokens.append(("sep", None))
+        for op, words in pipes:
+            if op:
+                tokens.append(("op", op))
+            while words and words[0] in RESERVED:
+                tokens.append(("kw", words[0]))
+                if words[0] in LOOPS:  # `for i in a b`: the rest is the loop's
+                    words = []
+                    break
+                words = words[1:]
+            if words:
+                tokens.append(("cmd", words))
+    return tokens
+
+
+def parse_compound(tokens):
+    """The token stream as a sequence of and-or lists, each a list of
+    (operator, node). A node is ("simple", words), ("if", bodies),
+    ("group", body), ("not", node) or ("opaque", None) for a loop or case.
+    Raises ValueError for a stream it cannot read."""
+    pos = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else (None, None)
+
+    def expect(word):
+        nonlocal pos
+        if peek() != ("kw", word):
+            raise ValueError(f"expected {word}")
+        pos += 1
+
+    def sequence(stops):
+        nonlocal pos
+        seq = []
+        while True:
+            while peek()[0] == "sep":
+                pos += 1
+            kind, value = peek()
+            if kind is None or (kind == "kw" and value in stops):
+                return seq
+            seq.append(and_or())
+            if peek()[0] == "sep":
+                continue
+            kind, value = peek()
+            if not (kind is None or (kind == "kw" and value in stops)):
+                raise ValueError("a command runs on from a compound")
+
+    def and_or():
+        nonlocal pos
+        items = [(None, node())]
+        while peek()[0] == "op":
+            op = peek()[1]
+            pos += 1
+            items.append((op, node()))
+        return items
+
+    def node():
+        nonlocal pos
+        kind, value = peek()
+        if kind == "cmd":
+            pos += 1
+            return ("simple", value)
+        if kind != "kw":
+            raise ValueError("no command")
+        pos += 1
+        if value == "!":
+            return ("not", node())
+        if value == "{":
+            body = sequence({"}"})
+            expect("}")
+            return ("group", body)
+        if value == "if":
+            bodies = []
+            conditions = [sequence({"then"})]
+            expect("then")
+            bodies.append(sequence({"elif", "else", "fi"}))
+            while peek() == ("kw", "elif"):
+                pos += 1
+                conditions.append(sequence({"then"}))
+                expect("then")
+                bodies.append(sequence({"elif", "else", "fi"}))
+            if peek() == ("kw", "else"):
+                pos += 1
+                bodies.append(sequence({"fi"}))
+            expect("fi")
+            return ("if", {"conditions": conditions, "bodies": bodies})
+        if value in LOOPS:
+            depth = 1
+            while depth:
+                kind, word = peek()
+                if kind is None:
+                    raise ValueError("an unclosed loop")
+                pos += 1
+                if kind == "kw":
+                    depth += (word in LOOPS) - (word in LOOP_ENDS)
+            return ("opaque", None)
+        raise ValueError(f"an unexpected {value}")
+
+    seq = sequence(set())
+    if pos != len(tokens):
+        raise ValueError("unread tokens")
+    return seq
+
+
+def exits_early(seq):
+    """Whether a command anywhere in seq can leave the shell with a status
+    that is not 0 (`exit 1`, `exit $rc`, `return 2`)."""
+    def walk(node):
+        kind, value = node
+        if kind == "simple":
+            words = command_words(value)
+            return bool(words) and words[0] in ("exit", "return") and words[1:2] != ["0"]
+        if kind == "not":
+            return walk(value)
+        if kind == "group":
+            return exits_early(value)
+        if kind == "if":
+            return any(exits_early(s) for s in value["conditions"] + value["bodies"])
+        return kind == "opaque"
+    return any(walk(n) for items in seq for _, n in items)
+
+
+def node_cannot_fail(node, pipefail):
+    """Whether one node always exits 0. An if does when every branch does (no
+    branch taken exits 0 too); a { } group when its last command does."""
+    kind, value = node
+    if kind == "simple":
+        return command_ok(value)
+    if kind == "group":
+        return sequence_cannot_fail(value, pipefail)
+    if kind == "if":
+        return (not any(exits_early(c) for c in value["conditions"])
+                and all(sequence_cannot_fail(b, pipefail) for b in value["bodies"]))
+    return False  # `!` and loops: not proved
+
+
+def sequence_cannot_fail(seq, pipefail):
+    """Whether a compound's body always exits 0: nothing in it exits early
+    with a failure and its last and-or list cannot fail."""
+    if not seq:
+        return True  # an empty branch: bash refuses it, so no verdict is lost
+    return not exits_early(seq[:-1]) and and_or_cannot_fail(seq[-1], pipefail)
+
+
+def and_or_cannot_fail(items, pipefail):
+    """list_cannot_fail() for parsed nodes."""
+    chain = []
+    for op, n in items:
+        if op == "|" and chain:
+            chain[-1][1].append(n)
+        else:
+            chain.append((op, [n]))
+    for i in range(len(chain) - 1, -1, -1):
+        op, nodes = chain[i]
+        if pipefail:
+            ok = all(node_cannot_fail(n, pipefail) for n in nodes)
+        else:
+            ok = node_cannot_fail(nodes[-1], pipefail)
+        if not ok:
+            return False
+        if op != "&&":
+            return True
+    return True
+
+
 def set_flags(lists):
     """(errexit, pipefail) as `set` turns them on anywhere in the check."""
     errexit = pipefail = False
@@ -587,14 +768,25 @@ def vacuous(check):
                 depth += (word in OPENERS) - (word in CLOSERS)
     if errexit and any(not list_cannot_fail(p, pipefail) for p in lists):
         return None
-    if not list_cannot_fail(lists[-1], pipefail):
+    try:
+        tree = parse_compound(compound_tokens(lists))
+    except ValueError:
         return None
+    if not tree or not and_or_cannot_fail(tree[-1], pipefail):
+        return None
+    if len(tree[-1]) == 1 and tree[-1][0][1][0] in ("if", "group"):
+        kind = tree[-1][0][1][0]
+        if kind == "if":
+            return "it ends in an `if ... fi` whose every branch exits 0"
+        return "it ends in a `{ ...; }` group whose last command exits 0"
     tail = split_pipelines(lists[-1])
     op, commands = tail[-1]
     last = " ".join(commands[-1][:2]) if commands[-1][0] in ("exit", "return") \
         else commands[-1][0]
     if op == "||":
         return f"it ends in `|| {last}`, which exits 0 when the test fails"
+    if op == "&&" and any(n[0] != "simple" for _, n in tree[-1]):
+        return f"it ends in `&& {last}` after a compound command that exits 0"
     if op == "|" or len(commands) > 1:
         return f"its pipeline ends in `| {last}`, which exits 0 whatever the test found"
     if len(lists) > 1:

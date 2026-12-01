@@ -4,7 +4,9 @@ replayed from a recorded fixture; nothing here touches the network."""
 import importlib.util
 import io
 import json
+import shlex
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -50,6 +52,29 @@ def tarbytes(files):
             info.mtime = 0
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
+
+
+def loop_args(script, var):
+    """The words a host script loops over: `for <var> in <words>; do`."""
+    line = next(l for l in script.splitlines() if l.startswith(f"for {var} in "))
+    return shlex.split(line[len(f"for {var} in "):-len("; do")])
+
+
+def bash_host(tmp):
+    """A host() that runs the script in a real bash, with a skopeo that answers
+    every lookup, so a test sees what the host shell makes of the script."""
+    bin_dir = Path(tmp) / "bin"
+    bin_dir.mkdir()
+    skopeo = bin_dir / "skopeo"
+    skopeo.write_text('#!/bin/sh\n[ "$1" = list-tags ] && echo \'{"Tags": ["1.2.4"]}\' '
+                      '|| echo \'{"Digest": "sha256:5555", "Labels": {}}\'\n')
+    skopeo.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin:{__import__('os').environ.get('PATH', '')}"}
+
+    def run(script, timeout=180):
+        return subprocess.run(["bash", "-c", script], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=60, env=env)
+    return run
 
 
 def container(name, image, image_id):
@@ -113,8 +138,7 @@ class FloatingFreshness(unittest.TestCase):
             }))
         if "skopeo list-tags" in script:
             files = {}
-            repos = [r for r in freshness.re.findall(r"'([^']+)'", script)
-                     if r in self.tags]
+            repos = [r for r in loop_args(script, "repo") if r in self.tags]
             for i, repo in enumerate(repos, start=1):
                 files[f"{i}.repo"] = repo.encode()
                 files[f"{i}.json"] = json.dumps({"Tags": self.tags[repo]}).encode()
@@ -125,8 +149,7 @@ class FloatingFreshness(unittest.TestCase):
             if self.inspect_answer is not None:
                 return completed(self.inspect_answer)
             files = {}
-            refs = [r for r in freshness.re.findall(r"'([^']+)'", script)
-                    if r in self.lookups]
+            refs = [r for r in loop_args(script, "ref") if r in self.lookups]
             for i, ref in enumerate(refs, start=1):
                 files[f"{i}.ref"] = ref.encode()
                 answer = self.lookups[ref]
@@ -264,6 +287,32 @@ class FloatingFreshness(unittest.TestCase):
         f = report["floating"][0]
         self.assertEqual((f["running"], f["candidate"]), ("1.2.3", "1.2.3"))
         self.assertEqual(f["notes"], "unknown")
+
+    def test_a_hostile_ref_reaches_the_host_shell_literally(self):
+        """A ref from a model-authored Image= line with a quote and $(...) is
+        looked up as written and runs nothing on the host (832c.6.8)."""
+        marker = self.tmp / "pwned"
+        hostile = f"docker.io/example/it's'$(touch {marker})'`touch {marker}`:latest"
+        with mock.patch.object(freshness, "host", bash_host(self.tmp)):
+            out = freshness.inspect_candidates([hostile, "docker.io/example/tool:1.2.3"])
+        self.assertFalse(marker.exists(), "the host shell ran a command from the ref")
+        self.assertEqual(sorted(out), sorted([hostile, "docker.io/example/tool:1.2.3"]))
+
+    def test_a_hostile_repo_reaches_the_tag_listing_literally(self):
+        """The tag listing quotes repositories the same way."""
+        marker = self.tmp / "pwned"
+        image = f"docker.io/example/to'$(touch {marker})'ol:1.2.3"
+        self.images["sha256:abc"] = local("sha256:abc", "docker.io/example/tool", {}, "sha256:1111")
+        self.containers = [container("tool", image, "sha256:abc")]
+        real = bash_host(self.tmp)
+        fake = self.host
+
+        def host(script, timeout=180):
+            return real(script, timeout) if "skopeo list-tags" in script else fake(script, timeout)
+        self.host = host
+        report = self.run_step()
+        self.assertFalse(marker.exists(), "the host shell ran a command from the repo")
+        self.assertEqual(report["exact_tags"][0]["latest"], "1.2.4")
 
     def test_exact_tags_use_the_policy_word_and_field(self):
         """A versioned tag is reported as an exact tag, with the action to take."""
@@ -502,7 +551,7 @@ class FloatingFreshness(unittest.TestCase):
         self.run_step()
 
         script = self.scripts[0]
-        self.assertIn("for ref in 'docker.io/example/tool:1.2.3'; do", script)
+        self.assertEqual(loop_args(script, "ref"), ["docker.io/example/tool:1.2.3"])
         self.assertIn('  (timeout 10 skopeo inspect --no-tags "docker://$ref" </dev/null', script)
         self.assertEqual(self.timeouts, [75])
 

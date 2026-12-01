@@ -299,6 +299,50 @@ class VacuousCheckTest(unittest.TestCase):
                 _, feedback = refused(dict(GOOD, check=check))
                 self.assertIn("cannot fail", feedback)
 
+    def test_compound_checks_that_always_exit_0_are_refused(self):
+        """An if whose every branch exits 0, or a { } group whose last command
+        does, cannot fail either (home-manager-832c.11.33.1)."""
+        for check, reason in (
+                ("if podman healthcheck run calendar; then echo ok; else echo bad; fi",
+                 "`if ... fi` whose every branch exits 0"),
+                ("if podman healthcheck run calendar; then echo ok; fi",
+                 "`if ... fi` whose every branch exits 0"),
+                ("if podman healthcheck run calendar; then true; elif podman ps; then :; "
+                 "else echo down; fi", "`if ... fi` whose every branch exits 0"),
+                ("if podman healthcheck run calendar; then if podman ps; then true; else "
+                 "echo no; fi; fi", "`if ... fi` whose every branch exits 0"),
+                ("(if podman healthcheck run calendar; then echo a; else echo b; fi)",
+                 "`if ... fi` whose every branch exits 0"),
+                ("{ podman healthcheck run calendar || true; }",
+                 "`{ ...; }` group whose last command exits 0"),
+                ("{ podman healthcheck run calendar; echo done; }",
+                 "`{ ...; }` group whose last command exits 0"),
+                ("{ podman healthcheck run calendar || true; } && echo ok",
+                 "`&& echo` after a compound command that exits 0"),
+                ("if podman healthcheck run calendar; then exit 0; else echo bad; fi",
+                 "`if ... fi` whose every branch exits 0")):
+            with self.subTest(check=check):
+                _, feedback = refused(dict(GOOD, check=check))
+                self.assertIn("cannot fail", feedback)
+                self.assertIn(reason, feedback)
+
+    def test_compound_checks_that_can_fail_pass(self):
+        for check in ("if podman healthcheck run calendar; then echo ok; else exit 1; fi",
+                      "if ! podman healthcheck run calendar; then exit 1; fi",
+                      "{ podman healthcheck run calendar; }",
+                      "{ podman logs calendar | grep -q caldav; } || exit 1",
+                      "if podman healthcheck run calendar; then exit 0; fi; exit 1",
+                      "if podman healthcheck run calendar; then echo ok; fi | grep -q ok",
+                      "if podman ps; then podman healthcheck run calendar; else echo no; fi",
+                      "if podman ps; then exit 1; echo; fi",
+                      "{ exit 3; echo; }",
+                      "! { podman healthcheck run calendar; }",
+                      "while podman healthcheck run calendar; do sleep 1; done"):
+            with self.subTest(check=check):
+                code, verdict, feedback, _ = run_check({"changes": [dict(GOOD, check=check)]})
+                self.assertEqual(code, classify.EX_OK, verdict["problems"])
+                self.assertIsNone(feedback)
+
     def test_checks_that_can_fail_pass(self):
         for check in ("podman healthcheck run calendar",
                       "podman healthcheck run calendar && true",
