@@ -173,5 +173,66 @@ class ProcessGroupKillTest(unittest.TestCase):
         self.assertIn("timed out", result["summary"])
 
 
+class RemoteScriptBoundTest(unittest.TestCase):
+    """A killed ssh leaves no script running on the host (home-manager-832c.5.8.2).
+
+    A fake ssh runs the command the way the host's forced command does
+    (`bash -c "$cmd"`), in a session of its own as sshd would, so killing the
+    ssh client does not reach it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        ssh = bindir / "ssh"
+        ssh.write_text('#!/usr/bin/env bash\nsetsid bash -c "$2" &\nwait $!\n')
+        ssh.chmod(0o755)
+        self.path = f"{bindir}:{os.environ['PATH']}"
+        self.pidfile = self.tmp / "remote.pid"
+
+    def step(self, code, deadline_in):
+        env = dict(os.environ, MARBLE_STEP_DEADLINE=f"{time.time() + deadline_in:.3f}",
+                   PATH=self.path, PYTHONPATH=str(STEPS), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run([sys.executable, "-c", textwrap.dedent(code)], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_the_host_script_ends_with_the_step_deadline(self):
+        pidfile = str(self.pidfile)
+        proc = self.step(f"""
+            import subprocess, _common
+            try:
+                _common.host("sleep 60 & echo $! > {pidfile}; wait", timeout=200)
+            except subprocess.TimeoutExpired:
+                print("ssh timed out")
+            """, deadline_in=1.5)
+        self.assertIn("ssh timed out", proc.stdout, proc.stderr)
+        pid = int(self.pidfile.read_text())
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, 9))
+        end = time.time() + 6
+        while time.time() < end and alive(pid):
+            time.sleep(0.05)
+        self.assertFalse(alive(pid), f"host script {pid} outlived the step's ssh")
+
+    def test_exit_status_and_output_pass_through(self):
+        proc = self.step("""
+            import _common
+            p = _common.host('cd ~ && printf "%s %s" "a b" $((6*7)); exit 3', timeout=20)
+            print(p.returncode, p.stdout.decode().strip())
+            """, deadline_in=20)
+        self.assertEqual(proc.stdout.split(), ["3", "a", "b", "42"], proc.stderr)
+
+    def test_the_command_carries_the_budget(self):
+        proc = self.step("""
+            import shlex, _common
+            print(shlex.split(_common.host_command("cd ~ && echo 'a b'", _common.budget(180))))
+            print(_common.host_command("true", None))
+            """, deadline_in=30)
+        first, second = proc.stdout.splitlines()
+        self.assertEqual(eval(first), ["timeout", "--kill-after=5", "30", "bash", "-c",
+                                       "cd ~ && echo 'a b'"])
+        self.assertEqual(second, "true")
+
+
 if __name__ == "__main__":
     unittest.main()

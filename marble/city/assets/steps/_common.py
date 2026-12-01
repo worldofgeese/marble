@@ -4,8 +4,10 @@ A step script prints one JSON result for assets/run-step.py through done().
 The leading underscore keeps this module from being run as a step.
 """
 import json
+import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -113,12 +115,33 @@ def sentences(items):
     return " ".join(i if i.endswith(".") else i + "." for i in (str(i).strip() for i in items) if i)
 
 
+# After its budget, timeout(1) on the host sends TERM, then KILL this much later.
+HOST_KILL_GRACE = 5
+
+
+def host_command(script, timeout):
+    """script as the command ssh runs on the host: under timeout(1) with
+    timeout seconds, rounded up, or unchanged when timeout is None."""
+    if timeout is None:
+        return script
+    return (f"timeout --kill-after={HOST_KILL_GRACE} {max(math.ceil(timeout), 1)} "
+            f"bash -c {shlex.quote(script)}")
+
+
 def host(script, timeout=180):
     """Run a bash script on loving-kypris as worldofgeese (marble/ssh_config,
     Host host); its forced command records it in the host journal. Returns
-    the completed process with bytes output."""
-    return subprocess.run(["ssh", "host", script], stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=timeout)
+    the completed process with bytes output; exit 124 when the script ran out
+    of time on the host.
+
+    Killing ssh does not stop the script on the host (run-step kills the step's
+    process group at its deadline, home-manager-832c.5.8), so the script runs
+    under timeout(1) on the host with the same budget as the ssh call: it ends
+    no later than the step's deadline plus HOST_KILL_GRACE, its children with
+    it (home-manager-832c.5.8.2)."""
+    timeout = budget(timeout)
+    return subprocess.run(["ssh", "host", host_command(script, timeout)],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
 
 def _request(url, token_file, method="GET", body=None, accept="application/json"):
