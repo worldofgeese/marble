@@ -49,6 +49,25 @@ class Senders(unittest.TestCase):
         self.assertIn('schedule: "*/5 * * * *"', config)
 
 
+class SecondPath(unittest.TestCase):
+    """Bead home-manager-832c.12.6.1: e-mail when Telegram does not take a message."""
+
+    def test_the_worker_binds_email_and_deploy_supplies_the_address(self):
+        config = (REPO / "deadman" / "cloudflare.config.ts").read_text()
+        self.assertIn('EMAIL: bindings.sendEmail({ allowedSenderAddresses: ["deadman@geese.party"] })', config)
+        self.assertIn('FROM_EMAIL: bindings.text("deadman@geese.party")', config)
+        self.assertIn("EMAIL_TO: bindings.secret()", config)
+        deploy = (REPO / "deadman" / "deploy.sh").read_text()
+        self.assertIn("cf email-routing addresses list", deploy)
+        self.assertIn('"EMAIL_TO": os.environ["EMAIL_TO"]', deploy)
+        self.assertNotRegex(config + deploy, r"@(?!geese\.party)[\w-]+\.(com|org|net)")
+
+    def test_every_alert_goes_through_notify(self):
+        worker = (REPO / "deadman" / "src" / "index.js").read_text()
+        self.assertNotIn("telegram(env", worker)
+        self.assertIn("await telegramWorks(env)", worker)
+
+
 class Key(unittest.TestCase):
     def test_the_key_is_the_hmac_the_worker_computes(self):
         self.assertEqual(
