@@ -10,7 +10,7 @@
     "timer",
     "type"
   ],
-  "unit_count": 78,
+  "unit_count": 80,
   "units": {
     "radicale.service": {
       "auto_update": "registry",
@@ -32,6 +32,12 @@
       "image": "docker.io/timescale/timescaledb-ha:pg18",
       "section": "Container",
       "timer": false
+    },
+    "mother-recovery-checkpoint.service": {
+      "files": [],
+      "section": null,
+      "timer": true,
+      "type": "oneshot"
     },
     "fleet-tmp-clean.service": {
       "auto_update": null,
