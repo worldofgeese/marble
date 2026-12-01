@@ -45,6 +45,14 @@ form, docs/adr/0003 "free inference only"):
   shared and never count as claimed;
 - a check tests real behaviour (health, logs, an HTTP or database query), not
   only whether a unit is running;
+- a check can fail: it does not end in an unconditional success (`|| exit 0`,
+  `|| true`, `; exit 0`, a bare `exit 0`, `true` or `echo`), and it reads no
+  host path the check cannot know exists. The check runs on loving-kypris, and
+  the only host files the unit map knows are the repository's (units.json
+  `files`, under the host checkout `~/openclaw-config`), the user's unit
+  directories and the system trees (`/dev`, `/proc`, `/run`, `/etc`, ...); a
+  container's file is read with `podman exec`, a log with `podman logs` or
+  `journalctl` (bead home-manager-832c.11.33, live pass ma-e5fhd);
 - no exact non-database image tag is introduced: the unit floats (a floating
   tag for the same image in the same plan is a float), or the change is class
   hold with a `# marble-hold:` comment carrying the reason, the lift condition
@@ -74,6 +82,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -121,6 +130,29 @@ SAFE_VALUE = re.compile(r"(?i)^(?:$|\$|/run/secrets/|\{\{|<|\.\.\.|x{3,}|\*{3,}|
                         r"change[-_]?me|placeholder|redacted|todo)")
 URL_CREDENTIALS = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+
+
+# Commands that succeed whatever happened before them.
+ALWAYS_OK = {"true", ":", "echo", "printf", "set"}
+OPERATORS = ("||", "&&", ";;", "|&", ">>", ">&", "&>", "<<", "<&", "<>", "|", ";", "&",
+             "(", ")", "<", ">")
+REDIRECTS = {">", ">>", ">&", "&>", "<", "<<", "<&", "<>"}
+# Host trees a check may read: the system's, and what it builds at runtime.
+HOST_ROOTS = ("/dev", "/proc", "/sys", "/run", "/tmp", "/usr", "/bin", "/sbin", "/etc",
+              "/lib", "/lib64")
+# Under the user's home (FCOS: /home -> /var/home): the unit directories; the
+# checkout `openclaw-config` is known file by file, from the repository.
+HOME = re.compile(r"^(?:/var)?/home/[^/]+/(.*)$")
+HOME_DIRS = (".config/containers/systemd", ".config/systemd/user")
+CHECKOUT = "openclaw-config"
+# Commands whose arguments are not host paths: a container's, a URL, text.
+NOT_HOST = {"podman", "ssh", "curl", "wget", "echo", "printf", "systemctl", "journalctl"}
+# Shell keywords before a command: `if podman ...`, `do curl ...`.
+KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "{", "time"}
+OPENERS = {"for", "while", "until", "if", "case", "select", "{"}
+CLOSERS = {"done", "fi", "esac", "}"}
+# Commands whose first positional argument is a pattern or a program.
+PATTERN_FIRST = {"grep", "egrep", "fgrep", "zgrep", "rg", "sed", "awk", "jq", "yq"}
 
 
 class Missing(Exception):
@@ -322,6 +354,257 @@ def secret_findings(text):
     return found
 
 
+def substitutions(text):
+    """(text with each `$(...)` and backtick substitution as one placeholder word,
+    the substitutions' bodies). Their status never decides the check's, and
+    their paths are read like the rest."""
+    out, bodies, i, quote = [], [], 0, None
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif c == "'" and quote is None:
+            quote = "'"
+        elif c == '"':
+            quote = None if quote == '"' else '"'
+        elif text.startswith("$(", i) or c == "`":
+            depth, j = 0, i + (2 if c == "$" else 1)
+            while j < len(text):
+                if c == "`" and text[j] == "`":
+                    break
+                if c == "$" and text[j] == "(":
+                    depth += 1
+                elif c == "$" and text[j] == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                j += 1
+            bodies.append(text[i + (2 if c == "$" else 1):j])
+            out.append("__SUBST__")
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), bodies
+
+
+def shell_lists(text):
+    """The check as lists of (operator, words) pipelines, one list per `;` or
+    `&`. Operators are `||`, `&&` and `|`; the first pipeline's is None.
+    Raises ValueError when the shell cannot be read (an unclosed quote)."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    lexer.wordchars += ":@%+,^!$[]{}"  # a URL, $VAR/path or {a,b} stays one word
+    tokens = []
+    for token in lexer:
+        if token and set(token) <= set("();<>|&"):
+            while token:  # a run like `);` or `||(` is several operators
+                op = next(o for o in OPERATORS if token.startswith(o))
+                tokens.append(("op", op))
+                token = token[len(op):]
+        else:
+            tokens.append(("word", token))
+    lists, current, op, words, skip = [], [], None, [], False
+    for kind, token in tokens:
+        if kind == "word":
+            if skip:
+                skip = False
+                continue
+            words.append(token)
+            continue
+        if token in REDIRECTS:
+            if words and words[-1].isdigit():
+                words.pop()  # 2>&1: the descriptor is not an argument
+            skip = token not in ("<", "<<", "<>")  # a read target stays a word
+            continue
+        if token in ("(", ")"):
+            continue
+        if token in ("||", "&&", "|", "|&"):
+            current.append((op, words))
+            op, words = ("|" if token == "|&" else token), []
+            continue
+        current.append((op, words))  # ; ;; &
+        lists.append(current)
+        current, op, words = [], None, []
+    current.append((op, words))
+    lists.append(current)
+    # an empty pipeline is a trailing `;`, not a command
+    lists = [[(o, w) for o, w in pipes if w] for pipes in lists]
+    return [pipes for pipes in lists if pipes]
+
+
+def command_words(words):
+    """A simple command without its leading keywords and FOO=bar assignments."""
+    while words and (words[0] in KEYWORDS or re.fullmatch(r"[A-Za-z_]\w*=.*", words[0])):
+        words = words[1:]
+    return words
+
+
+def command_ok(words):
+    """Whether this simple command always exits 0."""
+    words = command_words(words)
+    if not words:
+        return False
+    if words[0] in ("exit", "return"):
+        return len(words) > 1 and words[1] == "0"
+    return words[0] in ALWAYS_OK
+
+
+def split_pipelines(pipes):
+    """An and-or list's pipelines as (operator before it, [commands])."""
+    out = []
+    for op, words in pipes:
+        if op == "|" and out:
+            out[-1][1].append(words)
+        else:
+            out.append((op, [words]))
+    return out
+
+
+def list_cannot_fail(pipes, pipefail):
+    """Whether an and-or list always exits 0: its last pipeline always does,
+    and it follows `||` (or it is the only one, or `&&` after one that also
+    cannot fail)."""
+    chain = split_pipelines(pipes)
+    for i in range(len(chain) - 1, -1, -1):
+        op, commands = chain[i]
+        last_ok = (all(command_ok(c) for c in commands) if pipefail
+                   else command_ok(commands[-1]))
+        if commands[0] and commands[0][0] == "!":
+            last_ok = False
+        if not last_ok:
+            return False
+        if op != "&&":
+            return True
+    return True
+
+
+def set_flags(lists):
+    """(errexit, pipefail) as `set` turns them on anywhere in the check."""
+    errexit = pipefail = False
+    for pipes in lists:
+        for _, words in pipes:
+            if not words or words[0] != "set":
+                continue
+            for n, word in enumerate(words[1:], start=1):
+                if re.fullmatch(r"-[a-zA-Z]*e[a-zA-Z]*", word):
+                    errexit = True
+                if word == "-o" and n + 1 < len(words):
+                    errexit |= words[n + 1] == "errexit"
+                    pipefail |= words[n + 1] == "pipefail"
+    return errexit, pipefail
+
+
+def vacuous(check):
+    """Why this check cannot fail, or None when it can. None also when the
+    shell is too unusual to read: this rule refuses only what it can prove."""
+    flat, _ = substitutions(" ".join(check.split()))  # plan.py runs it on one line
+    try:
+        lists = shell_lists(flat)
+    except ValueError:
+        return None
+    if not lists:
+        return None
+    errexit, pipefail = set_flags(lists)
+    depth = 0  # inside a loop or an if, an `exit 0` is one branch, not the end
+    for pipes in lists[:-1]:
+        if depth == 0 and len(pipes) == 1 and pipes[0][1][:2] == ["exit", "0"]:
+            return "it runs `exit 0` before the command that tests anything"
+        for _, words in pipes:
+            for word in words[:1] + [w for w in words[1:2] if words[0] in KEYWORDS]:
+                depth += (word in OPENERS) - (word in CLOSERS)
+    if errexit and any(not list_cannot_fail(p, pipefail) for p in lists):
+        return None
+    if not list_cannot_fail(lists[-1], pipefail):
+        return None
+    tail = split_pipelines(lists[-1])
+    op, commands = tail[-1]
+    last = " ".join(commands[-1][:2]) if commands[-1][0] in ("exit", "return") \
+        else commands[-1][0]
+    if op == "||":
+        return f"it ends in `|| {last}`, which exits 0 when the test fails"
+    if op == "|" or len(commands) > 1:
+        return f"its pipeline ends in `| {last}`, which exits 0 whatever the test found"
+    if len(lists) > 1:
+        return f"it ends in `; {last}`, which exits 0 whatever ran before it"
+    return f"it is only `{last}`, which tests nothing"
+
+
+def host_path_known(path, repo):
+    """Whether a host path is one the check can know exists."""
+    path = path.rstrip("/") or "/"
+    if any(path == root or path.startswith(root + "/") for root in HOST_ROOTS):
+        return True
+    home = HOME.match(path)
+    if not home:
+        return False
+    rest = home.group(1)
+    if any(rest == d or rest.startswith(d + "/") for d in HOME_DIRS):
+        return True
+    if rest == CHECKOUT:
+        return True
+    if rest.startswith(CHECKOUT + "/"):
+        inner = clean_path(rest[len(CHECKOUT) + 1:])
+        return bool(inner) and (repo is None or (Path(repo) / inner).exists())
+    return False
+
+
+def host_paths(check):
+    """The absolute host paths this check reads, in order, without repeats."""
+    flat, bodies = substitutions(" ".join(check.split()))
+    try:
+        lists = shell_lists(flat)
+    except ValueError:
+        lists = []
+    found = []
+    for pipes in lists:
+        for _, words in pipes:
+            words = command_words(words)
+            if not words or words[0].rsplit("/", 1)[-1] in NOT_HOST:
+                continue
+            name = words[0].rsplit("/", 1)[-1]
+            args, pattern = words[1:], name in PATTERN_FIRST
+            for n, word in enumerate(args):
+                if word in ("-e", "-f", "--regexp") and name in PATTERN_FIRST:
+                    pattern = False
+                if word.startswith("-"):
+                    word = word.partition("=")[2]
+                elif pattern:
+                    pattern = False  # the pattern or program, not a file
+                    continue
+                if n and args[n - 1] in ("-e", "--regexp") and name in PATTERN_FIRST:
+                    continue
+                if word.startswith("/") and not re.search(r"\s|://", word):
+                    found.append(word)
+    for body in bodies:
+        found += host_paths(body)
+    return list(dict.fromkeys(found))
+
+
+def check_problems(label, check, repo):
+    """Why this check cannot prove the change works: it cannot fail, or it
+    reads a host path nothing says exists."""
+    problems = []
+    why = vacuous(check)
+    if why:
+        problems.append(f"{label}: the check `{clip(check, 120)}` cannot fail: {why}. A check "
+                        "exits nonzero when the change does not work, so drop the "
+                        "unconditional success and let the test's own status be the check's: "
+                        "`podman healthcheck run NAME`, or "
+                        "`test \"$(podman logs --since 10m NAME 2>&1 | grep -c 'pattern')\" "
+                        "-eq 0`.")
+    unknown = [p for p in host_paths(check) if not host_path_known(p, repo)]
+    if unknown:
+        problems.append(f"{label}: the check reads {', '.join(f'`{p}`' for p in unknown)}, a "
+                        "host path that nothing in units.json or the repository says exists. "
+                        "The check runs on loving-kypris, where a container's paths do not "
+                        "exist: read a container's file with `podman exec NAME cat /path`, its "
+                        "logs with `podman logs --since 10m NAME`, a unit's journal with "
+                        "`journalctl --user -u UNIT --since -10m`, and a repository file under "
+                        "`~/openclaw-config/`.")
+    return problems
+
+
 def schema_problems(n, change):
     """The problems in one change's shape; other rules run only on a dict."""
     label = f"item {n}"
@@ -417,6 +700,7 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
                         "behaviour: `podman healthcheck run NAME`, "
                         "`podman logs --since 10m NAME | grep 'pattern'`, or an HTTP or database "
                         "query.")
+    problems += check_problems(label, check, repo)
 
     found = refs(text, units)
     floats = {(unit_of(name, units) or name) for name, tag in found if floating(tag)}
@@ -487,7 +771,8 @@ def feedback_text(pass_id, problems):
     lines += [f"- {p}" for p in problems]
     lines += ["", "The rules: a plan makes at most 3 changes; every class is known; every unit is",
               "a name in `units.json`; every file exists in the repository; nothing another",
-              "agent claims in `context.json` is touched; a check tests behaviour; an image",
+              "agent claims in `context.json` is touched; a check tests behaviour and can fail,",
+              "reading no host path it cannot know; an image",
               "floats or the unit has a hold; a database moves only through the migration",
               "workflow; `marble/Containerfile` is the factory's; and a secret is never",
               "written out.", ""]

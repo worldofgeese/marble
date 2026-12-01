@@ -60,6 +60,7 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
         working = root / "openclaw-config"
         (working / "marble").mkdir(parents=True)
         for name in files:
+            (working / name).parent.mkdir(parents=True, exist_ok=True)
             (working / name).write_text("")
         if units is not None:
             (pass_dir / "units.json").write_text(json.dumps(units))
@@ -208,6 +209,76 @@ class CheckRuleTest(unittest.TestCase):
         _, feedback = refused(dict(GOOD, check="systemctl --user is-active calendar.service"))
         self.assertIn("tests only whether a unit is running", feedback)
         self.assertIn("podman healthcheck run", feedback)
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+class VacuousCheckTest(unittest.TestCase):
+    """A check that cannot fail proves nothing (bead home-manager-832c.11.33)."""
+
+    def test_the_recorded_ma_e5fhd_plan_is_refused(self):
+        # Live pass ma-e5fhd: classify-check.json said ok with no problems, and
+        # settle would have called the change healthy without testing anything.
+        plan = (FIXTURES / "ma-e5fhd" / "classify.json").read_text()
+        units = json.loads((FIXTURES / "ma-e5fhd" / "units.json").read_text())
+        code, verdict, feedback, _ = run_check(plan, units=units,
+                                               files=("AGENTS.md", "blot/supervisor.sh"))
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertFalse(verdict["ok"])
+        self.assertIn("cannot fail", feedback)
+        self.assertIn("`|| exit 0`", feedback)
+        self.assertIn("`/var/log/blot.log`", feedback)
+        self.assertIn("podman logs", feedback)
+
+    def test_checks_that_always_exit_0_are_refused(self):
+        for check in ("grep -q ENOENT x || exit 0",
+                      "podman healthcheck run calendar || true",
+                      "podman healthcheck run calendar || :",
+                      "podman healthcheck run calendar; exit 0",
+                      "podman healthcheck run calendar ; true",
+                      "podman healthcheck run calendar || echo not healthy",
+                      "podman logs calendar | grep -c caldav | true",
+                      "(podman healthcheck run calendar || true)",
+                      "podman healthcheck run calendar && echo ok || exit 0",
+                      "exit 0", "true", ":", "echo healthy",
+                      "exit 0; podman healthcheck run calendar",
+                      "set -e; podman healthcheck run calendar || true; exit 0"):
+            with self.subTest(check=check):
+                _, feedback = refused(dict(GOOD, check=check))
+                self.assertIn("cannot fail", feedback)
+
+    def test_checks_that_can_fail_pass(self):
+        for check in ("podman healthcheck run calendar",
+                      "podman healthcheck run calendar && true",
+                      'test "$(podman logs --since 10m calendar 2>&1 | grep -c caldav || true)" -eq 0',
+                      "for i in $(seq 30); do podman healthcheck run calendar && exit 0; sleep 2; "
+                      "done; exit 1",
+                      "set -e; podman healthcheck run calendar; exit 0",
+                      "set -euo pipefail; podman logs calendar | grep -q caldav; echo ok",
+                      "podman logs calendar | grep -q caldav || exit 1",
+                      "curl -fsS http://127.0.0.1:5232/.web/ >/dev/null 2>&1",
+                      "podman exec calendar cat /var/log/radicale.log | grep -q started",
+                      "podman logs calendar | grep -c '/api/health'",
+                      "grep -q CALDAV /home/worldofgeese/openclaw-config/calendar.env",
+                      "journalctl --user -u calendar.service --since -10m | grep -q Started"):
+            with self.subTest(check=check):
+                code, verdict, feedback, _ = run_check({"changes": [dict(GOOD, check=check)]})
+                self.assertEqual(code, classify.EX_OK, verdict["problems"])
+                self.assertIsNone(feedback)
+
+    def test_a_host_path_nothing_maps_is_refused(self):
+        for check, path in (
+                ("grep -c ENOENT /var/log/calendar.log", "/var/log/calendar.log"),
+                ("test -s /srv/marble/state/calendar.ok", "/srv/marble/state/calendar.ok"),
+                ('test "$(grep -c x /var/log/cal.log)" -eq 0', "/var/log/cal.log"),
+                ("grep -q X /home/worldofgeese/openclaw-config/nope.env",
+                 "/home/worldofgeese/openclaw-config/nope.env"),
+                ("tail -n 50 /opt/calendar/out.log | grep -q ok", "/opt/calendar/out.log")):
+            with self.subTest(check=check):
+                _, feedback = refused(dict(GOOD, check=check))
+                self.assertIn(f"`{path}`", feedback)
+                self.assertIn("podman exec", feedback)
 
 
 class SecretRuleTest(unittest.TestCase):

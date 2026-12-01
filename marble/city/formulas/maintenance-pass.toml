@@ -147,6 +147,10 @@ health status, which stays `starting` until the unit's first `HealthInterval=` (
 for some). A check that tests once right after the restart fails a working change.
 The check runs on the host, not in a container: read a file inside a container with
 `podman exec foo cat /path`, because the container's paths don't exist on the host.
+A check must be able to fail: never end it in `|| exit 0`, `|| true`, `; exit 0` or `echo`,
+and read no host path outside the repository checkout `~/openclaw-config/`, the unit
+directories and the system trees (`/srv/marble` and `/var/log/<app>.log` do not exist on
+the host); the check refuses both.
 A oneshot unit, such as a quadlet `.build` unit (`foo-build.service`), is inactive after it
 succeeds, so never test it with `is-active`: test its result,
 `test "$(systemctl --user show -P Result foo-build.service)" = success`, or the image it built

@@ -1,0 +1,793 @@
+{
+  "ballet-sync-level-2.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "calendar-ballet-sync.build",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "ballet-sync.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "calendar-ballet-sync.build",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "beszel.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/henrygd/beszel:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "blot-redis.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/library/redis:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "blot.service": {
+    "auto_update": "local",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [
+      "blot/featured.json",
+      "blot/sandbox-cgroup.sh",
+      "blot/sandbox-seccomp.json",
+      "blot/supervisor.sh",
+      "blot/tinyproxy.conf"
+    ],
+    "health_cmd": true,
+    "image": "localhost/blot-unit:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "calendar-ballet-sync-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "localhost/calendar-ballet-sync:latest",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "calino.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "calendar/Caddyfile"
+    ],
+    "health_cmd": false,
+    "image": "ghcr.io/ivan-malinovski/calino:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "cataphract.service": {
+    "auto_update": "local",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "localhost/cataphract:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "clay-grants.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "ghcr.io/worldofgeese/clay-grants-europe:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "cloudflared.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/cloudflare/cloudflared:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "copyparty.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [
+      "copyparty/openclaw.conf"
+    ],
+    "health_cmd": true,
+    "image": "docker.io/copyparty/ac:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "core-elegance-sync.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "calendar-ballet-sync.build",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "dashboard.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/nousresearch/hermes-agent:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "db-logical-backup.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "marble/db-backup.py"
+    ],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "db-logical-backup.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "default-network.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Network",
+    "timer": false,
+    "type": null
+  },
+  "docktail.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "ghcr.io/marvinvr/docktail:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "fleet-tmp-clean.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "systemd/tmpfiles/fleet-tmp.conf"
+    ],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": false,
+    "type": "oneshot"
+  },
+  "forgejo-runner.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "data.forgejo.org/forgejo/runner:13.2.2",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "foundryvtt.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/felddy/foundryvtt:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "garage-image-update.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "garage/update-image.sh"
+    ],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "garage-image-update.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "garage-meta-snapshot.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "garage-meta-snapshot.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "garage.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "garage/garage.toml"
+    ],
+    "health_cmd": true,
+    "image": "localhost/garage:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "goetia-dashboard-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "goetia-dashboard",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "goetia-dashboard.service": {
+    "auto_update": "local",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "goetia-dashboard.build",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "hermes.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/nousresearch/hermes-agent:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "home-assistant.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "ghcr.io/home-assistant/home-assistant:stable",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "ignis.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/nobbe/ignis:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "joshu.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": true,
+    "image": "ghcr.io/db-aeon/joshu-oss:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "logseq-selfhost-publish.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "ghcr.io/yshalsager/logseq-selfhost-publish:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "logseq-selfhost-sync.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "ghcr.io/yshalsager/logseq-selfhost-sync:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "marble-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "localhost/marble:1.5.1-20261128.3",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "marble-dolt-backup.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "marble-dolt-backup.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "marble-watchdog.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "marble/marble-watchdog.py"
+    ],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "marble-watchdog.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "marble.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "localhost/marble:1.5.1-20261128.3",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "meridian-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "meridian",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "meridian.service": {
+    "auto_update": "local",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "meridian.build",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "miniflux-db.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/library/postgres:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "miniflux.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/miniflux/miniflux:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "nogon.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "ghcr.io/asciimoo/nogon:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "omniroute-redis.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/library/redis:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "omniroute.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/cheaperinference/omniroute:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "openclaw-docker-openclaw-gateway-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "openclaw-docker-openclaw-gateway",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "openclaw-gateway.service": {
+    "auto_update": "local",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": true,
+    "image": "localhost/openclaw-docker-openclaw-gateway:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "podman-api-network.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Network",
+    "timer": false,
+    "type": null
+  },
+  "podman-auto-update.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": false,
+    "type": null
+  },
+  "podman-cleanup.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "podman-cleanup.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "podman-in-podman.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "quay.io/podman/stable",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "prowlarr.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": false,
+    "image": "lscr.io/linuxserver/prowlarr:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "radicale.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "calendar/radicale-config",
+      "calendar/radicale-rights"
+    ],
+    "health_cmd": false,
+    "image": "ghcr.io/kozea/radicale:3.9.2",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "readeck-db.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/library/postgres:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "readeck.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "codeberg.org/readeck/readeck:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "rebuild-local-images.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [
+      "rebuild-local-images.sh"
+    ],
+    "health_cmd": false,
+    "image": null,
+    "section": null,
+    "timer": true,
+    "type": "oneshot"
+  },
+  "rebuild-local-images.timer": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": null,
+    "section": "Timer",
+    "timer": true,
+    "type": null
+  },
+  "seekarr.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/tumeden/seekarr:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "socat-proxy.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/alpine/socat:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "spacebot.service": {
+    "auto_update": "registry",
+    "environment_files": [
+      "shared.env"
+    ],
+    "files": [],
+    "health_cmd": true,
+    "image": "ghcr.io/spacedriveapp/spacebot",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "suggestarr.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/ciuse99/suggestarr:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tailscale.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/tailscale/tailscale:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tdarr-node.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "ghcr.io/haveagitgat/tdarr_node:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tincan-relay-image-build.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "localhost/tincan-relay:latest",
+    "section": "Build",
+    "timer": false,
+    "type": null
+  },
+  "tincan-relay.service": {
+    "auto_update": "local",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "localhost/tincan-relay:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tracearr-db.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/timescale/timescaledb-ha:pg18",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tracearr-redis.service": {
+    "auto_update": null,
+    "environment_files": [],
+    "files": [],
+    "health_cmd": true,
+    "image": "docker.io/library/redis:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tracearr.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "tracearr-entrypoint.sh"
+    ],
+    "health_cmd": true,
+    "image": "ghcr.io/connorgallopo/tracearr:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "tuwunel.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "config/tuwunel.toml"
+    ],
+    "health_cmd": true,
+    "image": "ghcr.io/matrix-construct/tuwunel:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "vaultwarden.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [],
+    "health_cmd": false,
+    "image": "docker.io/vaultwarden/server:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "wiki-git-sync.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "wiki-sync.sh"
+    ],
+    "health_cmd": false,
+    "image": "docker.io/alpine/git:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  },
+  "zerobyte.service": {
+    "auto_update": "registry",
+    "environment_files": [],
+    "files": [
+      "zerobyte-provisioning.json"
+    ],
+    "health_cmd": false,
+    "image": "ghcr.io/nicotsx/zerobyte:latest",
+    "section": "Container",
+    "timer": false,
+    "type": null
+  }
+}
