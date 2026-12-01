@@ -47,28 +47,75 @@ cleanup() {
 }
 copy_volumes() {
   # Refuse a copy when tar detects files changing or becoming unreadable.
+  # Returns 0 copied, 75 worth a retry, 1 or 78 not (copy_why says which):
+  # - a live bead store (a .dolt directory) changed while tar read it: 75, a
+  #   later attempt can find it quiet;
+  # - any other live file changed or vanished: 78, a path this copy should
+  #   exclude, the same on every attempt (pass ma-e5fhd failed all three on git
+  #   churn in the gc supervisor's 2 GB pack cache, .gc/cache: start() lays an
+  #   overlay over the live cache instead of copying it; a scratch rehearsal then
+  #   failed on the orders' state in city/.gc/runtime/packs, which the city
+  #   rebuilds; city/.beads/eventsData is the same telemetry as home's;
+  #   bead home-manager-832c.11.31);
+  # - tar failed otherwise: 1; podman could not create the volumes or run the
+  #   copy (podman's own 125-127): 75.
+  # Dolt changes only a store's manifest, journal index and chunk journal
+  # (noms/vvvv…); its table files never change. The big copy leaves those three
+  # out and a second tar takes them last, in that order, within about a second.
+  # The live hq store appends to its journal every few seconds, so four of
+  # seven scratch copies saw it change: the journal alone may change while tar
+  # reads it. Dolt appends checksummed records into zeroed space at its end, so
+  # the copy is the store as a crash would leave it, and the migration, the
+  # store read, gc doctor and the rollback below run on exactly that copy.
   cleanup
-  if podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null &&
-     podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
-       -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
-       -c 'set -o pipefail;
-           tar -C /from/home -cf - --exclude=./.beads/eventsData . | tar -C /to/home -xpf - || exit 1;
-           tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/runtime/core.control-dispatcher-trace.log --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup . | tar -C /to/work -xpf - || exit 1'; then
-    return 0
-  fi
-  return 1
+  copy_why="podman could not run the copy"
+  podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null || return 75
+  podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
+    -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
+    -c 'set -o pipefail; err=$(mktemp) || exit 1;
+        # The reading side decides, even when the extracting side then fails too.
+        st() {
+          cat "$err" >&2
+          [ "$1" = 0 ] && [ "$2" = 0 ] && return 0
+          [ "$1" = 1 ] || exit 1
+          changed=$(grep -vx -e "$tol" "$err" | sed -n "s/^tar: \(.*\): \(file changed as we read it\|File removed before we read it\|File shrank by .*\)$/\1/p")
+          if [ -z "$changed" ]; then grep -qx -e "$tol" "$err" && [ "$2" = 0 ] && return 0; exit 1; fi
+          printf "%s\n" "$changed" | grep -qv "/\.dolt\(/\|$\)" && exit 78
+          exit 75
+        };
+        tol=;
+        tar -C /from/home -cf - --exclude=./.beads/eventsData --exclude=./.gc/cache --exclude=./.gc/*.sock . 2>"$err" | tar -C /to/home -xpf -; st "${PIPESTATUS[@]}";
+        tar -C /from/work -cf - --exclude=./city/.beads/dolt/server.log --exclude=./city/.beads/dolt/proxy.log --exclude=./openclaw-config/.beads/dolt/server.log --exclude=./openclaw-config/.beads/dolt/proxy.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/server.log --exclude=./worktrees/ma-yvq1x/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/runtime/core.control-dispatcher-trace.log --exclude=./city/.gc/runtime/packs --exclude=./city/.beads/eventsData --exclude=./city/.gc/*.sock --exclude=./city/.dolt-backup --exclude=./openclaw-config/.dolt-backup --exclude=./worktrees/ma-yvq1x/.dolt-backup --exclude=*/.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv --exclude=*/.dolt/noms/journal.idx --exclude=*/.dolt/noms/manifest . 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}";
+        hot=$(mktemp) && (cd /from/work && for n in manifest journal.idx vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv; do find . -path "*/.dolt/noms/$n" -print0 || exit 1; done) >"$hot" || exit 1;
+        tol="tar: .*/\.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv: file changed as we read it";
+        tar -C /from/work --null --no-recursion -T "$hot" -cf - 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}"'
+  rc=$?
+  case $rc in
+    0) return 0 ;;
+    75) copy_why="the live bead store wrote while tar read it"; return 75 ;;
+    78) copy_why="a live file changed while tar read it"; return 78 ;;
+    1) copy_why="tar failed"; return 1 ;;
+  esac
+  return 75
 }
 start() {
   # opencode.json reads the gateway key file: without it, OpenCode can't start
   # (issue #211; bead home-manager-832c.10.23). --network none: it reaches nothing.
+  # The live pack cache as the lower layer of a throwaway overlay (:O): gc
+  # doctor fails builtin-pack-imports, expanded-config-load and
+  # packv2-import-state without it, and gc takes a lock file in it, so a
+  # read-only mount fails too ("opening repo cache lock file: … read-only file
+  # system"). The live cache is never written.
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
     --secret factory_omniroute_api_key,uid=1000,gid=1000,mode=0400 \
-    -v $c-home:/home/marble -v $c-work:/srv/marble "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
+    -v $c-home:/home/marble -v $c-work:/srv/marble \
+    -v "$home_data/.gc/cache:/home/marble/.gc/cache:O" "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
+home_data=$(podman volume inspect --format '{{.Mountpoint}}' openclaw_marble_home)
 in_city() { podman exec -w /srv/marble/city $c "$@"; }
 doctor() {
-  container=$1 target=$2
-  payload=$(podman exec -w /srv/marble/city "$container" timeout 120 gc doctor --json 2>/dev/null)
+  container=$1 target=$2 limit=$3
+  payload=$(podman exec -w /srv/marble/city "$container" timeout "$limit" gc doctor --json 2>/dev/null)
   status=$?
   if [ "$status" -gt 1 ] || ! printf '%s\n' "$payload" | jq -e \
       'type == "object" and (.results | type == "array") and (.results | length > 0) and
@@ -86,9 +133,16 @@ doctor() {
 doctor_pid=
 doctor_dir=$(mktemp -d) || { echo "fail cannot create doctor scratch directory"; exit 1; }
 trap 'if [ -n "${doctor_pid:-}" ]; then wait "$doctor_pid" 2>/dev/null || :; fi; cleanup; rm -f -- "$doctor_dir/live" "$doctor_dir/new"; rmdir -- "$doctor_dir"' EXIT
-doctor marble live &
+# The live factory's gc doctor takes about 100 s when idle and longer while the
+# copy reads its volumes: 120 s timed it out in a scratch rehearsal (bead
+# home-manager-832c.11.31). 200 s still ends inside the step's 250 s.
+doctor marble live 200 &
 doctor_pid=$!
-copy_volumes && echo "ok copied the factory's volumes" || { echo "fail cannot copy the factory's volumes"; exit 0; }
+copy_volumes
+case $? in
+  0) echo "ok copied the factory's volumes" ;;
+  *) echo "fail cannot copy the factory's volumes: $copy_why"; exit 0 ;;
+esac
 start "$new" && echo "ok /health answers on $new" || { echo "fail /health does not answer on $new"; exit 0; }
 in_city timeout 90 bd migrate schema >/dev/null 2>&1 && echo "ok bd migrate schema" || echo "fail bd migrate schema"
 in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 && echo "ok the bead store reads" \
@@ -97,7 +151,7 @@ help=$(podman exec $c opencode --help 2>&1)
 for f in __FLAGS__; do
   printf '%s\n' "$help" | grep -q -e "$f\b" && echo "ok opencode takes $f" || echo "fail opencode's TUI has no $f"
 done
-doctor "$c" new || exit 0
+doctor "$c" new 120 || exit 0
 wait "$doctor_pid" || exit 0
 doctor_pid=
 new_errors=$(comm -13 "$doctor_dir/live" "$doctor_dir/new" | paste -sd, -) \
@@ -133,7 +187,10 @@ def classify_rehearsal(lines, tag, previous):
     """
     transient = (
         ("the rehearsal took over 250 s", "rehearsal_timeout"),
-        ("fail cannot copy the factory's volumes", "volume_copy_failed"),
+        ("fail cannot copy the factory's volumes: podman could not run the copy",
+         "volume_copy_unavailable"),
+        ("fail cannot copy the factory's volumes: the live bead store wrote while tar read it",
+         "volume_copy_store_write"),
         (f"fail /health does not answer on {tag}", "health_not_ready"),
         ("fail gc doctor could not read ", "doctor_read_failed"),
         ("fail gc doctor could not process ", "doctor_process_failed"),
@@ -142,6 +199,11 @@ def classify_rehearsal(lines, tag, previous):
     hard = (
         ("fail gc doctor: ", "doctor_regression"),
         ("fail cannot create doctor scratch directory", "scratch_dir_failed"),
+        # A live file tar saw change is a path the copy does not exclude: every
+        # retry copies the same live city and fails the same way (pass ma-e5fhd).
+        ("fail cannot copy the factory's volumes: a live file changed while tar read it",
+         "volume_copy_live_change"),
+        ("fail cannot copy the factory's volumes: tar failed", "volume_copy_failed"),
         ("fail bd migrate schema", "schema_migration_failed"),
         ("fail the bead store does not read after the migration", "store_read_failed"),
         ("fail opencode's TUI has no ", "opencode_flag_failed"),

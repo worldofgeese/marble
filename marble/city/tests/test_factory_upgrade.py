@@ -27,6 +27,7 @@ factory_upgrade = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(factory_upgrade)
 
 REHEARSE = factory_upgrade.REHEARSE
+CACHE_GIT = ".gc/cache/repos/7e0c35fafb3deab5f92cb504aa7010b0cbba69e1f677997f275689488ec51a1b/.git"
 FORMULA = Path(__file__).resolve().parents[1] / "formulas" / "maintenance-pass.toml"
 
 
@@ -54,7 +55,7 @@ case "$1" in
       n=$((n + 1))
       printf '%s\n' "$n" > "$STUB_COPY_COUNT"
       printf 'copy run %s\n' "$n" >> "$STUB_LOG"
-      [ "$n" -le "${STUB_COPY_FAILS:-0}" ] && exit 1
+      [ "$n" -le "${STUB_COPY_FAILS:-0}" ] && exit "${STUB_COPY_STATUS:-1}"
       if [ -n "${STUB_TAR_ROOT:-}" ]; then
         cmd=
         prev=
@@ -99,10 +100,27 @@ for arg in "$@"; do
 done
 if [ -n "${STUB_CHANGING_NOMS:-}" ] && [ -e "$src/${STUB_CHANGING_NOMS#./}" ]; then
   excluded=0
+  list=
+  prev=
   for arg in "$@"; do
-    [ "$arg" = "--exclude=$STUB_CHANGING_NOMS" ] && excluded=1
+    [ "$prev" = "-T" ] && list=$arg
+    prev=$arg
+    case "$arg" in
+      --exclude=*)
+        pat=${arg#--exclude=}
+        # shellcheck disable=SC2254 # tar's wildcard, matching / as tar does
+        case "$STUB_CHANGING_NOMS" in
+          $pat|$pat/*) excluded=1 ;;
+        esac ;;
+    esac
   done
+  # A -T list names every member: a path outside it is not read.
+  if [ -n "$list" ] && ! tr '\0' '\n' < "$list" | grep -qxF -- "$STUB_CHANGING_NOMS"; then
+    excluded=1
+  fi
   if [ "$excluded" -eq 0 ]; then
+    # Like GNU tar: the archive is still written, the warning makes it exit 1.
+    __REAL_TAR__ "$@" || exit $?
     printf 'tar: %s: file changed as we read it\n' "$STUB_CHANGING_NOMS" >&2
     exit 1
   fi
@@ -132,6 +150,10 @@ exec __REAL_RM__ "$@"
 """.replace("__REAL_RM__", shutil.which("rm"))
 
 
+LIVE_CHANGE = "fail cannot copy the factory's volumes: a live file changed while tar read it\n"
+STORE_WRITE = "fail cannot copy the factory's volumes: the live bead store wrote while tar read it\n"
+
+
 class StubRehearsal(unittest.TestCase):
     """Common stub setup and log helpers."""
 
@@ -150,13 +172,16 @@ class StubRehearsal(unittest.TestCase):
             stub.write_text(body)
             stub.chmod(0o755)
 
-    def rehearsal(self, copy_fails=0, doctor_sleep="", tar_root=None, changing_noms=""):
+    def rehearsal(self, copy_fails=0, doctor_sleep="", tar_root=None, changing_noms="",
+                  copy_status=1):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env.get('PATH', '')}",
             "STUB_LOG": str(self.log),
+            "TMPDIR": str(self.log.parent),  # the copy's tar error file (the container's /tmp)
             "STUB_COPY_COUNT": str(self.copy_count),
             "STUB_COPY_FAILS": str(copy_fails),
+            "STUB_COPY_STATUS": str(copy_status),
             "STUB_DOCTOR_DONE": str(self.doctor_done),
             "PYTHONDONTWRITEBYTECODE": "1",
         })
@@ -193,6 +218,13 @@ class RehearsalSyntaxTest(unittest.TestCase):
     def test_generated_shell_is_valid_bash(self):
         result = subprocess.run(["bash", "-n"], input=REHEARSE, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_live_doctor_has_room_inside_the_step_timeout(self):
+        # The live doctor takes ~100 s idle; 120 s timed out under the copy's load.
+        limit = int(re.search(r"^doctor marble live (\d+) &$", REHEARSE, re.M).group(1))
+        self.assertGreater(limit, 120)
+        self.assertLess(limit, 250)
+        self.assertIn("timeout=250", (STEPS / "factory-upgrade.py").read_text())
 
 
 class CopyOnceTest(StubRehearsal):
@@ -231,7 +263,7 @@ class CopyOnceTest(StubRehearsal):
         proc, lines = self.rehearsal(copy_fails=1, doctor_sleep="0.4")
         self.assertEqual(len(self.copy_segments(lines)), 1)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: tar failed\n")
         self.assertNotIn("copy attempt", proc.stderr)
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
@@ -241,7 +273,7 @@ class CopyOnceTest(StubRehearsal):
 
 
 class RehearsalExclusionTest(StubRehearsal):
-    HOME_EXCLUDED = ("./.beads/eventsData",)
+    HOME_EXCLUDED = ("./.beads/eventsData", "./.gc/cache", "./.gc/*.sock")
     WORK_EXCLUDED = (
         "./city/.beads/dolt/server.log",
         "./city/.beads/dolt/proxy.log",
@@ -251,13 +283,24 @@ class RehearsalExclusionTest(StubRehearsal):
         "./worktrees/ma-yvq1x/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
         "./city/.gc/runtime/core.control-dispatcher-trace.log",
+        "./city/.gc/runtime/packs",
+        "./city/.beads/eventsData",
         "./city/.gc/*.sock",
         "./city/.dolt-backup",
         "./openclaw-config/.dolt-backup",
         "./worktrees/ma-yvq1x/.dolt-backup",
+        "*/.dolt/noms/" + "v" * 32,
+        "*/.dolt/noms/journal.idx",
+        "*/.dolt/noms/manifest",
     )
+    # Dolt's only files that change: left out of the big copy, taken by a second tar last.
+    HOT = tuple(f"{store}/.dolt/noms/{name}" for store in
+                ("city/.beads/dolt/hq", "openclaw-config/.beads/dolt/oc", "city/.beads/dolt")
+                for name in ("v" * 32, "journal.idx", "manifest"))
     NOMS = "city/.beads/dolt/noms/abc.dat"
     PROTECTED = (
+        ("home", ".gc/supervisor.toml"),
+        ("home", ".gc/cities.toml"),
         ("home", ".beads/issues.jsonl"),
         ("home", ".beads/dolt/config.yaml"),
         ("work", NOMS),
@@ -280,13 +323,17 @@ class RehearsalExclusionTest(StubRehearsal):
         for volume in ("home", "work"):
             (root / "from" / volume).mkdir(parents=True)
         (root / "to").mkdir()
-        files = [("home", ".beads/eventsData/evtq")]
+        files = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
+                 ("home", CACHE_GIT + "/HEAD")]
         for exclude in self.WORK_EXCLUDED:
+            if exclude.startswith("*"):
+                continue
             rel = exclude[2:]
             if rel == "city/.dolt-backup":
                 rel += "/payload"
             files.append(("work", rel))
         files.extend(self.PROTECTED)
+        files.extend(("work", rel) for rel in self.HOT)
         for volume, rel in files:
             path = root / "from" / volume / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -317,16 +364,20 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ok copied the factory's volumes", proc.stdout)
         self.assertNotIn("fail ", proc.stdout)
-        excluded = [("home", ".beads/eventsData/evtq")]
+        excluded = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
+                    ("home", CACHE_GIT + "/HEAD")]
         for exclude in self.WORK_EXCLUDED:
+            if exclude.startswith("*"):
+                continue
             rel = exclude[2:]
             if rel == "city/.dolt-backup":
                 rel += "/payload"
             excluded.append(("work", rel))
         for volume, rel in excluded:
             self.assertFalse((root / "to" / volume / rel).exists(), rel)
-        for volume, rel in self.PROTECTED:
+        for volume, rel in self.PROTECTED + tuple(("work", rel) for rel in self.HOT):
             self.assertTrue((root / "to" / volume / rel).is_file(), rel)
+            self.assertEqual((root / "to" / volume / rel).read_text(), rel)
 
     def test_rig_log_change_is_excluded_while_real_noms_change_fails(self):
         root = self.tree()
@@ -340,7 +391,7 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertFalse((root / "to" / "work" / rel).exists())
 
         proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
-        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
+        self.assertEqual(proc.stdout, LIVE_CHANGE)
         self.assertIn(f"tar: ./{self.NOMS}: file changed as we read it", proc.stderr)
 
     def test_real_noms_change_still_fails_the_copy(self):
@@ -348,13 +399,79 @@ class RehearsalExclusionTest(StubRehearsal):
         proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
         self.assertTrue((root / "from" / "work" / self.NOMS).is_file())
         self.assertEqual(len(self.copy_segments(lines)), 1)
-        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes\n")
+        self.assertEqual(proc.stdout, LIVE_CHANGE)
         self.assertNotIn("ok copied the factory's volumes", proc.stdout)
         self.assertNotIn("copy attempt", proc.stderr)
         self.assertIn("file changed as we read it", proc.stderr)
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
         self.assertIn("doctor_done=1", traps[0])
+
+
+    def test_ma_e5fhd_gc_cache_churn_no_longer_fails_the_copy(self):
+        # Pass ma-e5fhd: "tar: ./.gc/cache/repos/7e0c35fa…/.git: file changed
+        # as we read it" in the home volume failed every attempt.
+        root = self.tree()
+        proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + CACHE_GIT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines()[0], "ok copied the factory's volumes")
+        self.assertNotIn("file changed as we read it", proc.stderr)
+        self.assertFalse((root / "to" / "home" / ".gc" / "cache").exists())
+
+    def test_rehearsal_city_reads_the_live_pack_cache_through_an_overlay(self):
+        # gc doctor on the copy fails builtin-pack-imports, expanded-config-load
+        # and packv2-import-state without the cache, and gc locks a file in it,
+        # so read-only fails too (scratch rehearsals, 11.31).
+        start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('-v "$home_data/.gc/cache:/home/marble/.gc/cache:O"', start)
+        self.assertIn("home_data=$(podman volume inspect --format '{{.Mountpoint}}' openclaw_marble_home)",
+                      REHEARSE)
+        proc, lines = self.rehearsal()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(any(line.startswith("podman volume inspect --format") for line in lines), lines)
+
+    def test_store_files_are_taken_last_manifest_index_journal(self):
+        root = self.tree()
+        proc, lines = self.rehearsal(tar_root=root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        tars = [line for line in lines if line.startswith("tar -C ") and "-cf -" in line]
+        self.assertEqual(len(tars), 3, tars)
+        self.assertIn("-T ", tars[2])
+        for rel in self.HOT:
+            self.assertNotIn(rel, tars[1])
+        # The index and manifest predate the journal they describe, never the reverse.
+        self.assertIn('for n in manifest journal.idx ' + "v" * 32 + '; do', REHEARSE)
+
+    def test_live_journal_append_is_a_crash_consistent_copy(self):
+        # Scratch rehearsals for bead home-manager-832c.11.31: three of five hit
+        # "tar: ./city/.beads/dolt/hq/.dolt/noms/vvvv…: file changed as we read it".
+        root = self.tree()
+        rel = "city/.beads/dolt/hq/.dolt/noms/" + "v" * 32
+        proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines()[0], "ok copied the factory's volumes")
+        self.assertEqual((root / "to" / "work" / rel).read_text(), rel)
+
+    def test_other_live_store_change_is_reported_as_retryable(self):
+        root = self.tree()
+        table = root / "from" / "work" / "city/.beads/dolt/hq/.dolt/noms/82hp6qfcfknpqg00ufq9jcskainstvt6"
+        table.write_text("table")
+        for rel in ("city/.beads/dolt/hq/.dolt/noms/manifest",
+                    "city/.beads/dolt/hq/.dolt/noms/journal.idx",
+                    "city/.beads/dolt/hq/.dolt/noms/82hp6qfcfknpqg00ufq9jcskainstvt6"):
+            with self.subTest(rel=rel):
+                proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout, STORE_WRITE)
+
+    def test_podman_failure_is_reported_as_unavailable(self):
+        for status in (125, 126, 127):
+            with self.subTest(status=status):
+                self.copy_count.unlink(missing_ok=True)
+                proc, _ = self.rehearsal(copy_fails=1, copy_status=status)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout,
+                                 "fail cannot copy the factory's volumes: podman could not run the copy\n")
 
 
 class FailAttemptTest(unittest.TestCase):
@@ -408,7 +525,9 @@ class ClassifierTest(unittest.TestCase):
     def test_transient_allowlist(self):
         cases = (
             ("the rehearsal took over 250 s", "rehearsal_timeout"),
-            ("fail cannot copy the factory's volumes", "volume_copy_failed"),
+            ("fail cannot copy the factory's volumes: podman could not run the copy",
+             "volume_copy_unavailable"),
+            (STORE_WRITE.strip(), "volume_copy_store_write"),
             ("fail /health does not answer on new-image", "health_not_ready"),
             ("fail gc doctor could not read new checks", "doctor_read_failed"),
             ("fail gc doctor could not process new checks", "doctor_process_failed"),
@@ -422,6 +541,9 @@ class ClassifierTest(unittest.TestCase):
         cases = (
             ("fail gc doctor: check-a,check-b", "doctor_regression"),
             ("fail cannot create doctor scratch directory", "scratch_dir_failed"),
+            (LIVE_CHANGE.strip(), "volume_copy_live_change"),
+            ("fail cannot copy the factory's volumes: tar failed", "volume_copy_failed"),
+            ("fail cannot copy the factory's volumes", "rehearsal_failed"),
             ("fail bd migrate schema", "schema_migration_failed"),
             ("fail the bead store does not read after the migration", "store_read_failed"),
             ("fail opencode's TUI has no --model", "opencode_flag_failed"),
@@ -439,7 +561,7 @@ class ClassifierTest(unittest.TestCase):
 
     def test_real_doctor_regression_wins_over_a_transient_line(self):
         self.assertEqual(self.classify("fail gc doctor: check-a",
-                                       "fail cannot copy the factory's volumes"),
+                                       "fail cannot copy the factory's volumes: podman could not run the copy"),
                          ("doctor_regression", False))
 
 
@@ -477,12 +599,21 @@ class MainRehearsalClassificationTest(unittest.TestCase):
         self.assertEqual(len(calls), 1, calls)
         return calls[0], git, host
 
+    def test_ma_e5fhd_live_change_reaches_done_as_hard(self):
+        # The recorded ma-e5fhd failure, with the new copy line: one attempt, not three.
+        (outcome, summary, metadata), _, _ = self.run_rehearsal(
+            LIVE_CHANGE + "tar: ./.gc/cache/repos/7e0c35fa/.git: file changed as we read it\n")
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "hard")
+        self.assertEqual(metadata["gc.failure_reason"], "volume_copy_live_change")
+        self.assertIn("a live file changed while tar read it", summary)
+
     def test_transient_rehearsal_line_reaches_done_as_transient(self):
         (outcome, summary, metadata), git, host = self.run_rehearsal(
-            "fail cannot copy the factory's volumes\n")
+            "fail cannot copy the factory's volumes: podman could not run the copy\n")
         self.assertEqual(outcome, "fail")
         self.assertEqual(metadata["gc.failure_class"], "transient")
-        self.assertEqual(metadata["gc.failure_reason"], "volume_copy_failed")
+        self.assertEqual(metadata["gc.failure_reason"], "volume_copy_unavailable")
         self.assertEqual(metadata["marble.result"], "failed")
         self.assertEqual(metadata["marble.image"], self.state["tag"])
         self.assertIn("cannot copy the factory's volumes", summary)
@@ -492,7 +623,7 @@ class MainRehearsalClassificationTest(unittest.TestCase):
 
     def test_nonzero_exit_forces_hard_even_with_a_transient_line(self):
         (outcome, _, metadata), _, _ = self.run_rehearsal(
-            "fail cannot copy the factory's volumes\n", returncode=1)
+            "fail cannot copy the factory's volumes: podman could not run the copy\n", returncode=1)
         self.assertEqual(outcome, "fail")
         self.assertEqual(metadata["gc.failure_class"], "hard")
         self.assertEqual(metadata["gc.failure_reason"], "rehearsal_failed")
