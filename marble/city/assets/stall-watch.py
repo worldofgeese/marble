@@ -43,6 +43,23 @@ finishes it, as it did for pass ma-7j7cp. The bead and
 what replaced it, so a restarted container reads the same conclusion from the
 bead. When every provider is exhausted the pass ends no-free-model and no paid
 model is ever chosen (ADR-0003 decision 3).
+
+First, every run, the watch finishes a session close that Gas City left half
+done (bead home-manager-832c.11.25). Gas City 1.5.1 closes a session whose
+runtime died (dead-runtime, stale-session, stranded-repair) in two writes on
+Marble's store: the close's metadata, then the close. When the second write
+fails ("waiting for tx update projection: context deadline exceeded") the
+session bead stays open in that state, which the reconciler does not know, so it
+skips the bead for ever and the bead keeps its pool slot. The runner has one
+slot, so runner ma-wisp-pcinij held model-rank ma-u1v4o for 2 h 42 min on
+2026-12-01 until a hand-run `gc session close`. Gas City main finishes such a
+close itself (cmd/gc/session_reconciler_interrupted_close.go, #2085); 1.5.1
+only emits session.unknown_state, "operator or pack recovery required". The
+watch is that recovery: a session bead open in one of those states for
+INTERRUPTED_GRACE gets `gc session close`, the command Gas City documents for
+it, which stops any runtime, closes the bead and releases its work to a new
+session, so the step runs again. The step's bead, the event
+marble.session.interrupted_close and the order's output record it.
 """
 import importlib.util
 import json
@@ -87,6 +104,16 @@ QUOTA_META_KEY = "marble.model_quota"
 RECOVERY_META_KEY = "marble.model_recovery"
 RECOVERED_AT_KEY = "marble.quota_recovered_at"
 RECOVERY_FILE = "quota-recovery.json"
+# Close codes Gas City 1.5.1 writes for a session whose runtime is gone and that
+# are not states its reconciler knows: Gas City main finishes exactly these as
+# releasing closes (interruptedCloseGates, gate closeReleasing). The other codes
+# there (duplicate, reconfigured, gc_swept, sleep reasons) can be rolled back,
+# so they stay with the operator.
+INTERRUPTED_CLOSES = ("dead-runtime", "stale-session", "stranded-repair")
+# Let the reconciler finish its own close first: it stamps
+# unknown_state_first_seen when it gives up on the row.
+INTERRUPTED_GRACE = timedelta(minutes=2)
+INTERRUPTED_EVENT = "marble.session.interrupted_close"
 
 
 def parse(ts):
@@ -339,8 +366,68 @@ def recover_quota(step, root, name, now, session_id, line):
     return note
 
 
+def interrupted_closes(now):
+    """Open session beads that Gas City left in a close code for INTERRUPTED_GRACE."""
+    out = run("bd", "list", "--type", "session", "--include-ephemeral", "--status",
+              "open,in_progress", "--json", "--limit", "0").strip()
+    found = []
+    for bead in json.loads(out) if out else []:
+        meta = bead.get("metadata") or {}
+        if bead.get("status") == "closed" or meta.get("state") not in INTERRUPTED_CLOSES:
+            continue
+        # The reconciler's own clock; a row it has not stamped yet counts from
+        # its last write.
+        since = meta.get("unknown_state_first_seen") or bead.get("updated_at")
+        try:
+            if not since or now - parse(since) < INTERRUPTED_GRACE:
+                continue
+        except ValueError:
+            continue
+        found.append((bead, since))
+    return found
+
+
+def finish_interrupted_closes(now):
+    """Close every session bead Gas City left half closed; one line for each."""
+    try:
+        found = interrupted_closes(now)
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        return [f"half-closed sessions not read: {str(e)[-200:]}"]
+    acted = []
+    for bead, since in found:
+        meta = bead.get("metadata") or {}
+        sid, state = bead["id"], meta["state"]
+        name = meta.get("session_name") or sid
+        try:
+            run("gc", "session", "close", sid)
+        except (subprocess.SubprocessError, OSError) as e:  # the next run tries again
+            err = (getattr(e, "stderr", None) or str(e)).strip()[-200:]
+            acted.append(f"{sid}: {state} close not finished: {err}")
+            continue
+        note = (f"{now:%H:%M} UTC: session {name} ({sid}) was left open in state {state} "
+                f"since {since}, so Gas City's reconciler skipped it and it held its slot. "
+                "stall-watch closed it with gc session close, which released its work "
+                "to a new session.")
+        trigger = meta.get("gc.trigger_bead_id")
+        evidence = {"session": sid, "session_name": name, "state": state, "since": since,
+                    "closed_at": now.isoformat(timespec="seconds"), "trigger": trigger}
+        try:
+            run("gc", "event", "emit", INTERRUPTED_EVENT, "--subject", sid, "--message", note,
+                "--payload", json.dumps(evidence, sort_keys=True, separators=(",", ":")))
+        except (subprocess.SubprocessError, OSError):
+            pass  # the order's output and the step's notes keep it
+        if trigger:
+            try:
+                run("bd", "update", trigger, "--append-notes", note)
+            except (subprocess.SubprocessError, OSError):
+                pass
+        acted.append(f"{sid}: {note}")
+    return acted
+
+
 def main():
     now = datetime.now(timezone.utc)
+    acted = finish_interrupted_closes(now)
     steps = []
     # A step in progress, and a ready one: a model that stops answering at the
     # session's first call never claims its step.
@@ -348,7 +435,6 @@ def main():
         out = run("bd", *listing, "--json", "--limit", "0",
                   "--metadata-field", "gc.run_target=maintainer").strip()
         steps += json.loads(out) if out else []
-    acted = []
     for step in {s["id"]: s for s in steps}.values():
         step["metadata"] = meta = step.get("metadata") or {}
         root = meta.get("gc.root_bead_id")

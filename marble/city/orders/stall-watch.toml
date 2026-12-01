@@ -2,9 +2,11 @@
 # every 2 minutes, move a model step whose model is stuck on a long quota retry
 # to the next free model, nudge a model step whose model has written nothing for
 # 6 minutes, and after 2 nudges end the pass's model work with nothing changed
-# (bead home-manager-832c.10.6). A script with no model.
+# (bead home-manager-832c.10.6). First it finishes a session close Gas City 1.5.1
+# left half done (state dead-runtime, skipped by the reconciler), so the session
+# frees its slot (bead home-manager-832c.11.25). A script with no model.
 [order]
-description = "Move a quota-stalled model step, else nudge or end a silent one"
+description = "Finish half-done session closes; move a quota-stalled model step, else nudge or end a silent one"
 trigger = "cooldown"
 interval = "2m"
 exec = "assets/stall-watch.py"
