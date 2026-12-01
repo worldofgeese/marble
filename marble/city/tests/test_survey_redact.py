@@ -109,6 +109,15 @@ class RedactTest(unittest.TestCase):
         self.assertNotIn(SECRETS["json_key"], text)
         json.loads(text)
 
+    def test_linear_on_hyphenated_runs(self):
+        # blot's 27 MB log took 14 s when the field regex scanned a lazy key
+        # prefix from every `-`; a capture must stay well inside the step.
+        import time
+        text = ("ab-" * 1000 + " ") * 30
+        start = time.monotonic()
+        _redact.redact(text)
+        self.assertLess(time.monotonic() - start, 2.0)
+
     def test_undecodable_bytes_survive(self):
         data = b"\xff\xfe ok " + f"key={SECRETS['openai']}".encode()
         clean, count = _redact.redact_bytes(data)
