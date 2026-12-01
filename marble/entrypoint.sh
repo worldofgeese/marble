@@ -36,4 +36,8 @@ ln -sfn ../../../forgejo-cli/keys.json "$HOME/.local/share/Cyborus/forgejo-cli/d
 install -d -m 0700 "$HOME/.gc"
 install -m 0600 /etc/marble/supervisor.toml "$HOME/.gc/supervisor.toml"
 
-exec "$@"
+# The supervisor writes its whole log (API requests, cache reconciles, pool
+# checks) to stderr, which Podman's journald driver files at priority err: ~21,000
+# lines a day drowned journalctl -p err. Its log goes to stdout, priority info;
+# `gc supervisor logs` and `podman logs` are unchanged (bead home-manager-832c.11.19).
+exec "$@" 2>&1
