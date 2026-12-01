@@ -73,8 +73,8 @@ skip = [
 # --check order-firing-current` went from warning to error ("scheduled orders
 # are stale": dolt-health/beads-health/gate-sweep sat 4 m behind their 30 s/1 m
 # intervals). 8 slots let the sweep run beside the health orders. Remove this
-# once gc batches deletes; the real fix is upstream 7f092064, tracked in bead
-# home-manager-yepc.
+# once gc batches deletes; the real fix is upstream a1eb65702f (#9097, not in
+# v1.5.1), tracked in bead home-manager-832c.9.1 (was home-manager-yepc).
 # Raised again from 8 to 14 (bead home-manager-832c.11.9): the clock-driven ring
 # is 27 orders (21 cooldown + 6 event) and the 30 s patrol runs ceil(27/8) = 4
 # passes, a 2 m dispatch floor, so 1 m and 5 m orders were deferred by whole

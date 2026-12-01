@@ -6,7 +6,8 @@ the 30 m retention sweep holds a dispatch slot for minutes and burns its 5 m
 order timeout. At the default budget of 4 it starved the 30 s/1 m health orders
 and `gc doctor --check order-firing-current` errored on 2026-11-30. The raise in
 `marble/city/city.toml` is an interim mitigation (bead home-manager-potl) to be
-removed once gc batches deletes (upstream 7f092064, bead home-manager-yepc).
+removed once gc batches deletes (upstream a1eb65702f #9097,
+bead home-manager-832c.9.1).
 """
 import tomllib
 import unittest
