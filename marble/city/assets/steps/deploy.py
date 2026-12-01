@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Deploy one change (spec: Forgejo issue #27, "Change classes and guards" and
-"Deploying a change"; built in issue #33). The step after a change's apply step
-in marble-change; its settle step checks what it deployed.
+"""Push and deploy one change (spec: Forgejo issue #27, "Change classes and
+guards" and "Deploying a change"; built in issue #33). Two steps of
+marble-change run this module after a change's apply step, each in its own
+step budget (bead home-manager-832c.5.8.1): the push step (assets/steps/push.py,
+push_main) does 1 and the push of 2; the deploy step (main) does the rest of 2
+and 3. Its settle step checks what it deployed.
 
 The apply step commits the change in the factory's clone without pushing, so
-the change is the clone's commits that origin/main lacks. This step:
+the change is the clone's commits that origin/main lacks. The two steps:
 
 1. drops the change when it made no commit, touches another agent's claim
    (re-read from the live checkout now) or breaks a guard: a removed health
@@ -38,8 +41,11 @@ step's summary; a refusal fails the step with gc.failure_reason
 backup_gate_refused, and a Zerobyte that cannot be read fails it with
 backup_gate_unavailable, which is infrastructure and not a missing backup.
 
-The result is in the step's metadata (marble.result: applied, skipped or
-failed), which the report step reads. A fast-forward that fails is a loud
+The push step hands the deploy step its commit, paths and restart set through
+<pass>/push-<change>.json; a push step that skipped or failed makes the deploy
+step close skipped with the same marble.result, and never install. The result
+is in the deploy step's metadata (marble.result: applied, skipped or failed),
+which the report step reads. A fast-forward that fails is a loud
 Notice. Undoing a change that fails its check is the undo step's job (ticket
 home-manager-832c.5.5), not this step's.
 """
@@ -412,17 +418,26 @@ def units_reading(paths, *, quadlet_dir=None, unit_dir=None, stack_root=None):
                                stack_root=root))
 
 
+# Timers the host's systemd ships (/usr/lib/systemd/user) that the repo only
+# adds drop-ins to, so their .timer has no text here. A drop-in change to
+# podman-auto-update.service must not restart it: that runs podman auto-update
+# on the spot, outside its window and before the backups (bead
+# home-manager-832c.8.8.1).
+VENDOR_TIMERS = frozenset({"podman-auto-update.timer"})
+
+
 def unit_kinds(units, *, quadlet_dir, unit_dir):
     """How each unit may be acted on, read from the unit text and files.
 
-    "timer": a .timer, or a unit with a matching .timer. It is never restarted
+    "timer": a .timer, or a unit with a matching .timer, in the repo or among
+    the host's VENDOR_TIMERS. It is never restarted
     or started: the reload keeps its schedule, and starting it would run backup
     or rebuild work on the spot. "oneshot": Type=oneshot, or a quadlet .build
     unit (-build.service). It is started once, never restarted, because a
     restart of a finished oneshot re-runs the work. "service": restarted.
     """
     texts = _unit_texts(quadlet_dir, unit_dir)
-    timers = {unit for unit in texts if unit.endswith(".timer")}
+    timers = {unit for unit in texts if unit.endswith(".timer")} | VENDOR_TIMERS
     kinds = {}
     for unit in units:
         base = unit.removesuffix(".timer").removesuffix(".service")
@@ -592,8 +607,9 @@ def city_apply(source, sha):
     return None
 
 
-# Under the step budget (run-step.py, home-manager-832c.5.8), and cut further
-# by _common.budget to what is left of it once the push is done.
+# Under the step budget (run-step.py, home-manager-832c.5.8). The push runs in
+# its own step since home-manager-832c.5.8.1, so the install gets this in full;
+# _common.budget still cuts it, and city_apply after it, to what is left.
 INSTALL_TIMEOUT = 240
 
 
@@ -658,7 +674,10 @@ def gate_backups(paths, restart):
                                 previous=before, jobs=jobs, worktree=root)
 
 
-def result(outcome, res, change, summary, gc=None, **extra):
+def result(outcome, res, change, summary, gc=None, cleanup=True, **extra):
+    """Close the step with marble.result res. cleanup=False keeps the change's
+    worktree: a push that went out leaves it for the deploy step, which installs
+    and applies from it (bead home-manager-832c.5.8.1)."""
     meta = {"marble.result": res, "marble.change": change["change_id"], "marble.class": change["class"],
             "marble.title": change["title"], "marble.issue": change.get("issue", "")}
     meta.update({f"marble.{k}": v for k, v in extra.items()})
@@ -670,9 +689,9 @@ def result(outcome, res, change, summary, gc=None, **extra):
         receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
         if receipt["attempt_id"] != saved["attempt_id"]:
             raise wt.ReceiptError("the worktree receipt changed during deploy")
-        if receipt["cleanup"] != "done":
+        if cleanup and receipt["cleanup"] != "done":
             receipt = wt.cleanup(bead)
-        meta["marble.worktree_cleanup"] = receipt["cleanup"]
+        meta["marble.worktree_cleanup"] = receipt["cleanup"] if cleanup else "kept"
     except (wt.ReceiptError, OSError, ValueError) as e:
         meta["marble.worktree_cleanup"] = "pending"
         meta["gc.failure_reason"] = wt.FAIL_CLOSED
@@ -680,24 +699,77 @@ def result(outcome, res, change, summary, gc=None, **extra):
     done(outcome, summary, meta)
 
 
-def main():
-    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+# The push step hands the deploy step what it pushed through this file in the
+# pass directory: a step's metadata reaches only its own process. It is written
+# before `git push` with state "pushing", so a push step killed after the push
+# still lets the deploy step find the commit on main and install it.
+def push_record_path(cid):
+    return PASS_DIR / f"push-{re.sub(r'[^A-Za-z0-9._-]+', '_', cid)}.json"
+
+
+def write_push_record(cid, **fields):
+    path = push_record_path(cid)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"pass": PASS, "change": cid, **fields}, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def read_push_record(cid):
+    """The push step's record for this change in this pass, or None."""
     try:
-        change = next(c for c in json.loads((PASS_DIR / "plan.json").read_text())["changes"]
-                      if c["change_id"] == cid)
+        record = json.loads(push_record_path(cid).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("pass") != PASS or record.get("change") != cid:
+        return None
+    return record
+
+
+def push_closed(outcome, res, change, summary, gc=None, **extra):
+    """Close the push step without a push: record why for the deploy step,
+    and clean the worktree up, since nothing will be installed from it."""
+    try:
+        write_push_record(change["change_id"], result=res, summary=summary)
+    except OSError:
+        pass  # the deploy step treats a missing record as nothing pushed
+    result(outcome, res, change, summary, gc=gc, **extra)
+
+
+def load_change(cid):
+    try:
+        return next(c for c in json.loads((PASS_DIR / "plan.json").read_text())["changes"]
+                    if c["change_id"] == cid)
     except (OSError, ValueError, StopIteration, KeyError) as e:
         done("fail", f"Change {cid!r} is not in plan.json: {e}")
+
+
+def verify_worktree():
+    """Fail closed unless the worktree still matches prepare's exact receipt."""
+    bead, saved = RECEIPT
+    receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+    wt.verify_identity(receipt, bead_id=bead, repo=CLONE, expected_path=WORKTREE,
+                       expected_branch=saved["branch"])
+    wt.verify(bead_id=bead, receipt=receipt, repo=CLONE)
+
+
+# Under one step's budget (run-step.py, home-manager-832c.5.8): the push step
+# runs fetch, the live claims (90 s), the guards, the backup gate and this push.
+PUSH_TIMEOUT = 120
+
+
+def push_main():
+    """The push step (marble.step=push, assets/steps/push.py): guard the
+    change and push it to main. Installing it is the deploy step's job, in its
+    own step budget (bead home-manager-832c.5.8.1)."""
+    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+    change = load_change(cid)
     files = [f for f in change["files"].split(",") if f]
     units = [u for u in change["units"].split(",") if u]
     git("fetch", "-q", "origin")
     if RECEIPT:
         # Fail closed before a push if the worktree no longer matches the
         # exact receipt published by prepare.
-        bead, saved = RECEIPT
-        receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
-        wt.verify_identity(receipt, bead_id=bead, repo=CLONE, expected_path=WORKTREE,
-                           expected_branch=saved["branch"])
-        wt.verify(bead_id=bead, receipt=receipt, repo=CLONE)
+        verify_worktree()
     commits = git("rev-list", "--reverse", "origin/main..HEAD").split()
     # The guard below must be complete before anything is pushed. If the
     # worktree receipt is gone, deploy cannot ship a commit as this change.
@@ -705,19 +777,20 @@ def main():
         done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     if not commits:
-        result("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
+        push_closed("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
     diff_range = "origin/main..HEAD"
     paths = git("diff", "--name-only", diff_range).split()
     try:
         claimed_files, claimed_units = live_claims()
     except RuntimeError as e:
-        result("fail", "failed", change, f"{change['title']}: {e}")
+        push_closed("fail", "failed", change, f"{change['title']}: {e}")
     hit = sorted(set(paths) & claimed_files)
     busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
     problems = guard_violations(diff_range, files)
     if hit or busy or problems:
         why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
-        result("skipped", "skipped", change, f"{change['title']}: not deployed: {why}", claims=", ".join(hit + busy))
+        push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: {why}",
+                    claims=", ".join(hit + busy))
     # Only this change's own commits go out: authored as Marble and tagged by
     # its apply step. A model session that outlived an earlier pass can commit
     # into the clone too; its commits carry another tag, or none.
@@ -726,8 +799,8 @@ def main():
                if git("log", "-1", "--format=%an", sha) != "Marble"
                or tag not in [l.strip() for l in git("log", "-1", "--format=%B", sha).splitlines()]]
     if foreign:
-        result("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
-               f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
+        push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
+                    f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
 
     restart = restart_units(paths, units)
     report = gate_backups(paths, restart)
@@ -736,15 +809,57 @@ def main():
         gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
         print(f"backup-gate: {report['message']}")
         if report["state"] != "allowed":
-            result("fail", "failed", change, f"{change['title']}: {report['message']}",
-                   backup_gate=gate_path.name,
-                   gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
+            push_closed("fail", "failed", change, f"{change['title']}: {report['message']}",
+                        backup_gate=gate_path.name,
+                        gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
 
-    push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
-                          text=True, timeout=120)
-    if push.returncode != 0:
-        result("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
+    base = git("rev-parse", "origin/main")
     head = git("rev-parse", "HEAD")
+    write_push_record(cid, result="pushing", base=base, head=head, paths=paths, units=units,
+                      restart=restart, gate=report["message"] if report else "")
+    push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
+                          text=True, timeout=PUSH_TIMEOUT)
+    if push.returncode != 0:
+        push_closed("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
+    write_push_record(cid, result="pushed", base=base, head=head, paths=paths, units=units,
+                      restart=restart, gate=report["message"] if report else "")
+    gate = {"backup_gate": "backup-gate.json"} if report else {}
+    result("pass", "pushed", change, f"{change['title']}: pushed {head[:9]} to main; the deploy step installs it.",
+           cleanup=False, commit=head, **gate)
+
+
+def main():
+    """The deploy step: install what the push step pushed, then record the
+    units it acted on for the settle step. It pushes nothing."""
+    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+    change = load_change(cid)
+    record = read_push_record(cid)
+    if record is None:
+        result("skipped", "failed", change,
+               f"{change['title']}: not deployed: the push step left no record, so nothing was pushed.")
+    state = record.get("result")
+    if state == "skipped":
+        result("skipped", "skipped", change, record.get("summary") or f"{change['title']}: not pushed.")
+    if state not in ("pushed", "pushing"):
+        result("skipped", "failed", change,
+               f"{change['title']}: not deployed: the push step {state or 'did not finish'}: "
+               f"{clip(record.get('summary') or '', 200)}")
+    if not RECEIPT:
+        done("fail", f"Deploy {cid} has no worktree receipt; nothing was installed.",
+             {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
+    head = record["head"]
+    if git("rev-parse", "HEAD") != head:
+        result("fail", "failed", change, f"{change['title']}: the worktree is no longer at the pushed "
+               f"commit {head[:9]}; nothing was installed.", commit=head)
+    verify_worktree()
+    if state == "pushing":
+        # The push step died during or after its push: install only a commit main holds.
+        git("fetch", "-q", "origin")
+        if subprocess.run(["git", "-C", WORKTREE, "merge-base", "--is-ancestor", head, "origin/main"],
+                          capture_output=True, timeout=60).returncode != 0:
+            result("skipped", "failed", change,
+                   f"{change['title']}: not deployed: the push step stopped and {head[:9]} is not on main.")
+    paths, units, restart = record["paths"], record["units"], record["restart"]
     link = f"{FORGEJO_WEB}/{REPO}/commit/{head}"
     err = deploy(paths, units, sha=head)
     if err:
@@ -755,8 +870,8 @@ def main():
                        unit_dir=Path(WORKTREE) / "systemd" / "user")
     settled = (f"Settle checks {len(restart)} units." if restart else
                "Settle checks no units.")
-    proved = f" {report['message']}" if report else ""
-    gate = {"backup_gate": "backup-gate.json"} if report else {}
+    proved = f" {record['gate']}" if record.get("gate") else ""
+    gate = {"backup_gate": "backup-gate.json"} if record.get("gate") else {}
     result("pass", "applied", change,
            f"{change['class']}: {change['title']}. Commit {link}. {settled}{proved}",
            commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True), **gate)

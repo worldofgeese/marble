@@ -545,6 +545,37 @@ class ReadingRuleTest(unittest.TestCase):
         self.assertNotIn("systemctl --user restart", script)
 
 
+class VendorTimerTest(unittest.TestCase):
+    """A drop-in for a unit whose timer the host ships (bead home-manager-832c.8.8.1):
+    podman-auto-update.service and its .timer live in /usr/lib/systemd/user, the
+    repo holds only podman-auto-update.service.d/*.conf. Restarting the service
+    runs podman auto-update on the spot, so it is left to its timer."""
+
+    def setUp(self):
+        self.repo = Path(deploy.WORKTREE)
+        self.dropin = "systemd/user/podman-auto-update.service.d/20-backup-first.conf"
+        self.assertTrue((self.repo / self.dropin).is_file())
+        self.assertFalse((self.repo / "systemd/user/podman-auto-update.timer").exists(),
+                         "the timer is the host's, not the repo's")
+
+    def test_the_vendor_unit_is_a_timer_kind(self):
+        kinds = deploy.unit_kinds(["podman-auto-update.service"], quadlet_dir=self.repo,
+                                  unit_dir=self.repo / "systemd" / "user")
+        self.assertEqual(kinds, {"podman-auto-update.service": "timer"})
+
+    def test_a_changed_drop_in_never_restarts_or_starts_it(self):
+        self.assertEqual(deploy.restart_units([self.dropin], []), ["podman-auto-update.service"])
+        script = deploy.host_script([self.dropin], [])
+        self.assertIn("echo 'skip podman-auto-update.service: " + self.dropin
+                      + " (oneshot on a timer, left to it)'", script)
+        self.assertIn("systemctl --user daemon-reload", script)
+        self.assertNotIn("systemctl --user restart", script)
+        self.assertNotIn("systemctl --user start", script)
+
+    def test_the_unit_map_says_a_timer_runs_it(self):
+        self.assertTrue(deploy.unit_map()["podman-auto-update.service"]["timer"])
+
+
 class StackNameTest(unittest.TestCase):
     """The map keys off the live checkout's name, not the copy's (ticket
     home-manager-832c.11.14): a pass worktree is named after its bead, and the

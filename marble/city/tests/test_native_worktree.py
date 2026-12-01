@@ -305,7 +305,7 @@ class PrepareTest(unittest.TestCase):
 
     def test_prepare_hands_exact_receipt_identity_to_apply_and_deploy(self):
         formula = (CITY / "formulas" / "marble-change.toml").read_text()
-        for step in ("prepare", "apply", "deploy"):
+        for step in ("prepare", "apply", "push", "deploy"):
             block = formula.split('id = "{target}.' + step + '"', 1)[1].split("[[template]]", 1)[0]
             self.assertIn('"marble.worktree_bead" = "{pass}/{target}.apply"', block)
             self.assertIn('"marble.worktree_receipt" = "{pass}/{target}.apply"', block)
@@ -476,7 +476,7 @@ class DeployReceiptGuardTest(unittest.TestCase):
                  mock.patch.object(deploy, "restart_units", return_value=["a.service"]), \
                  mock.patch.object(deploy, "unit_kinds", return_value={"a.service": "service"}):
                 with self.assertRaises(Done):
-                    deploy.main()
+                    deploy.push_main()
         finally:
             sys.modules["native_worktree"].verify_identity = identity
             sys.modules["native_worktree"].verify = native_verify
@@ -492,7 +492,7 @@ class DeployReceiptGuardTest(unittest.TestCase):
              mock.patch.object(deploy, "done", side_effect=lambda outcome, summary, metadata=None, root_metadata=None: (_ for _ in ()).throw(Done(outcome, metadata or {}))), \
              mock.patch.object(deploy.subprocess, "run", side_effect=AssertionError("unexpected push")):
             with self.assertRaises(Done) as caught:
-                deploy.main()
+                deploy.push_main()
         self.assertEqual(caught.exception.outcome, "fail")
 
 

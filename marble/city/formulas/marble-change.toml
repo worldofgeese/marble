@@ -1,9 +1,9 @@
 # One change of a maintenance pass (spec: Forgejo issue #27, "Change classes and
 # guards" and "Deploying a change"; built in issue #33). The plan step of
 # maintenance-pass fans out into this expansion for each change, one at a time.
-# The clone starts clean, the maintainer commits the change, and the deploy step
-# pushes and deploys it. The settle step then checks, over several attempts, that
-# the units the deploy restarted came up.
+# The clone starts clean, the maintainer commits the change, the push step pushes
+# it and the deploy step installs it. The settle step then checks, over several
+# attempts, that the units the deploy restarted came up.
 #
 # An expansion takes single-brace placeholders: {target} is the fan-out item's
 # step id and {change_id} etc. are the vars. Double braces would leave a stray
@@ -15,7 +15,7 @@
 # ma-e5fhd, ticket home-manager-832c.11.30). Each pass gets its own worktree.
 formula = "marble-change"
 type = "expansion"
-description = "One change: apply, deploy, settle its units, and undo it when the check fails"
+description = "One change: apply, push, deploy, settle its units, and undo it when the check fails"
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -78,11 +78,23 @@ If the change can't be made safely, make no commit and close this bead with
 `gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.
 """
 
+# Push and install are two steps (bead home-manager-832c.5.8.1): each gets its
+# own run-step budget (270 s), so a slow push no longer leaves the install only
+# the remainder. The push step hands the deploy step its commit and restart set
+# through <pass>/push-<change>.json; a push that skipped or failed makes the
+# deploy close skipped, and nothing is installed.
+[[template]]
+id = "{target}.push"
+title = "Push {change_id}: {title}"
+description = "assets/steps/push.py: guard the change and push it to main; the deploy step installs it."
+needs = ["{target}.apply"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "push", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+
 [[template]]
 id = "{target}.deploy"
 title = "Deploy {change_id}: {title}"
-description = "assets/steps/deploy.py: push and deploy; the settle step checks it."
-needs = ["{target}.apply"]
+description = "assets/steps/deploy.py: install what the push step pushed; the settle step checks it."
+needs = ["{target}.push"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 # The settle step is the only check of a change. Deploy records the units it
