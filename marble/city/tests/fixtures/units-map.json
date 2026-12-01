@@ -10,7 +10,7 @@
     "timer",
     "type"
   ],
-  "unit_count": 73,
+  "unit_count": 74,
   "units": {
     "radicale.service": {
       "auto_update": "registry",
@@ -32,6 +32,18 @@
       "image": "docker.io/timescale/timescaledb-ha:pg18",
       "section": "Container",
       "timer": false
+    },
+    "fleet-tmp-clean.service": {
+      "auto_update": null,
+      "environment_files": [],
+      "files": [
+        "systemd/tmpfiles/fleet-tmp.conf"
+      ],
+      "health_cmd": false,
+      "image": null,
+      "section": null,
+      "timer": false,
+      "type": "oneshot"
     },
     "db-logical-backup.service": {
       "auto_update": null,
