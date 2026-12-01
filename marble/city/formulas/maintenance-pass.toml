@@ -39,24 +39,28 @@ description = "assets/steps/survey.py: one Forgejo issue per new log pattern."
 needs = ["pick-model"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "survey" }
 
-[[steps]]
-id = "freshness"
-title = "Freshness: newer digests, newer tags and builds behind their source"
-description = "assets/steps/freshness.py: reads and reports, changes nothing."
-needs = ["pick-model"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "freshness" }
-
+# context writes units.json and freshness checks each hold's unit against it
+# (assets/checks/holds.py), so freshness needs context; context reads none of
+# freshness's output (ticket home-manager-832c.6.6: pass ma-c3510 ran freshness
+# first and no hold was ever checked against the map).
 [[steps]]
 id = "context"
 title = "Context: claims, failed units, open log-pattern issues"
 description = "assets/steps/context.py: another agent's uncommitted files and drifted units are claims."
-needs = ["survey", "freshness"]
+needs = ["survey"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "context" }
+
+[[steps]]
+id = "freshness"
+title = "Freshness: newer digests, newer tags and builds behind their source"
+description = "assets/steps/freshness.py: reads and reports, changes nothing."
+needs = ["context"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "freshness" }
 
 [[steps]]
 id = "classify"
 title = "Classify: pick this {{kind}} pass's changes"
-needs = ["context"]
+needs = ["context", "freshness"]
 metadata = { "gc.run_target" = "maintainer" }
 description = """
 Decide the changes of this {{kind}} pass. The pass is `gc.root_bead_id` on this bead, and

@@ -488,5 +488,37 @@ class TestReportLines(unittest.TestCase):
         self.assertEqual(report.holds_lines(root), [])
 
 
+class TestPassOrder(unittest.TestCase):
+    """freshness reads units.json for the holds, and context writes it (ticket
+    home-manager-832c.6.6: freshness ran first, so no hold was ever checked
+    against the map). Pin the order in the maintenance-pass formula."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tomllib
+        formula = tomllib.loads((CITY / "formulas" / "maintenance-pass.toml").read_text())
+        cls.needs = {step["id"]: step.get("needs", []) for step in formula["steps"]}
+
+    def ancestors(self, step):
+        seen, todo = set(), list(self.needs[step])
+        while todo:
+            need = todo.pop()
+            if need not in seen:
+                seen.add(need)
+                todo.extend(self.needs[need])
+        return seen
+
+    def test_freshness_runs_after_context(self):
+        self.assertEqual(self.needs["freshness"], ["context"])
+        self.assertIn("context", self.ancestors("freshness"))
+
+    def test_context_does_not_wait_for_freshness(self):
+        self.assertNotIn("freshness", self.ancestors("context"))
+        self.assertIn("survey", self.ancestors("context"))
+
+    def test_classify_reads_both(self):
+        self.assertEqual(set(self.needs["classify"]), {"context", "freshness"})
+
+
 if __name__ == "__main__":
     unittest.main()
