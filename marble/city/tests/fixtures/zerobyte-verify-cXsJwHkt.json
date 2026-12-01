@@ -1,0 +1,561 @@
+{
+ "history_page": {
+  "items": [
+   {
+    "createdAt": 1796097413122,
+    "finishedAt": 1796097415899,
+    "id": "01a22fbf-9002-7086-884f-2c22972d63a4",
+    "kind": "backup",
+    "message": null,
+    "outcome": "success",
+    "startedAt": 1796097413155,
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "Database Logical Backups - Daily",
+     "scheduleShortId": "cXsJwHkt",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796096520094,
+    "id": "01a22fb1-ef9e-73f0-ae9a-de8c3bc59041",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "yBQoUJDv",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796096160047,
+    "id": "01a22fac-712f-75df-88eb-1d8990de9a65",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "Cd9xt5wC",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796095800048,
+    "id": "01a22fa6-f2f0-717a-bb26-7af293d5d271",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "BM9IriKz",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796095080015,
+    "id": "01a22f9b-f64f-75f7-8ef1-a9b4d563c22c",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "WLwvmiAr",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796094720009,
+    "id": "01a22f96-7809-72ce-9386-a9848b71816f",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "aGMoA216",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796094360012,
+    "id": "01a22f90-f9cc-70ec-9118-c7d98eae0470",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "vzw84xyG",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796094000014,
+    "id": "01a22f8b-7b8e-70bb-bb11-046b19cfabbe",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "HD1Eaixh",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796093640008,
+    "id": "01a22f85-fd48-7025-8420-c25d23098360",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "Qz2gKa2J",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796093280010,
+    "id": "01a22f80-7f0a-7713-af4b-7e113d1c1213",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "SzuMKhDB",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796092920015,
+    "id": "01a22f7b-00cf-7164-a860-9083dabc748c",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "a230lvnV",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796092560008,
+    "id": "01a22f75-8288-75a0-9157-86486907127a",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "tiEDKigT",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796092200015,
+    "id": "01a22f70-044f-7711-9171-e4dc1b70c9e1",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "BrxzVG9r",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796091840013,
+    "id": "01a22f6a-860d-7436-b1af-38578868a709",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "Yl7fTPUt",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796091480042,
+    "finishedAt": 1796091482540,
+    "id": "01a22f65-07ea-740c-a19c-66493b1cffa0",
+    "kind": "backup",
+    "message": null,
+    "outcome": "success",
+    "startedAt": 1796091480087,
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "Database Logical Backups - Daily",
+     "scheduleShortId": "cXsJwHkt",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796091120069,
+    "id": "01a22f5f-89c5-7231-8e25-98f9dd86306e",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "8XG_ArN1",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796090760146,
+    "id": "01a22f5a-0bd2-7057-af54-c107a1556cf7",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "_yviZKKt",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796090400183,
+    "id": "01a22f54-8db7-7418-9c57-12a60f7f044e",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "NZQ7K2vj",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796020482884,
+    "finishedAt": 1796020486254,
+    "id": "01a22b29-b344-70f6-af82-8c195145dfec",
+    "kind": "backup",
+    "message": null,
+    "outcome": "success",
+    "startedAt": 1796020482927,
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "Database Logical Backups - Daily",
+     "scheduleShortId": "cXsJwHkt",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004960037,
+    "id": "01a22a3c-d725-76cb-94a4-42a55ec60da6",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "tiEDKigT",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004960024,
+    "id": "01a22a3c-d718-7778-ba5d-555cb49bdc0f",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "NZQ7K2vj",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004000472,
+    "id": "01a22a2e-32d8-7681-89f4-33b127fe5fa2",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "yBQoUJDv",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004000460,
+    "id": "01a22a2e-32cc-72c7-baf3-0dadf20397e3",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "Cd9xt5wC",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004000449,
+    "id": "01a22a2e-32c1-76db-b104-0ad9ca9bd4f8",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "BM9IriKz",
+     "secondary": null
+    }
+   },
+   {
+    "createdAt": 1796004000439,
+    "id": "01a22a2e-32b7-7586-a7bb-a578a0a5360a",
+    "kind": "backup",
+    "outcome": "success",
+    "status": "succeeded",
+    "target": {
+     "kind": "backupSchedule",
+     "label": "other",
+     "scheduleShortId": "WLwvmiAr",
+     "secondary": null
+    }
+   }
+  ],
+  "page": 1,
+  "pageSize": 25,
+  "totalItems": 668,
+  "totalPages": 27
+ },
+ "job": {
+  "cronExpression": "18 3 * * *",
+  "enabled": true,
+  "id": 4,
+  "lastBackupAt": 1796097415909,
+  "lastBackupStatus": "success",
+  "name": "Database Logical Backups - Daily",
+  "repository": {
+   "shortId": "idYip1FF"
+  },
+  "shortId": "cXsJwHkt"
+ },
+ "job_keys": [
+  "backupWebhooks",
+  "compressionMode",
+  "createdAt",
+  "cronExpression",
+  "customResticParams",
+  "enabled",
+  "excludeIfPresent",
+  "excludePatterns",
+  "id",
+  "includePaths",
+  "includePatterns",
+  "lastBackupAt",
+  "lastBackupError",
+  "lastBackupStatus",
+  "maxRetries",
+  "name",
+  "nextBackupAt",
+  "oneFileSystem",
+  "repository",
+  "repositoryId",
+  "retentionPolicy",
+  "retryDelay",
+  "shortId",
+  "updatedAt",
+  "volume",
+  "volumeId"
+ ],
+ "manifest_artifacts": [
+  "blot-redis.info.json",
+  "blot-redis.rdb",
+  "catalog.sql",
+  "joshu.bundle",
+  "joshu.catalog.json",
+  "joshu.dump",
+  "joshu.globals.restore.sql",
+  "joshu.globals.sql",
+  "miniflux.bundle",
+  "miniflux.catalog.json",
+  "miniflux.dump",
+  "miniflux.globals.restore.sql",
+  "miniflux.globals.sql",
+  "readeck.bundle",
+  "readeck.catalog.json",
+  "readeck.dump",
+  "readeck.globals.restore.sql",
+  "readeck.globals.sql",
+  "tracearr-redis.info.json",
+  "tracearr-redis.rdb",
+  "tracearr.bundle",
+  "tracearr.catalog.json",
+  "tracearr.dump",
+  "tracearr.globals.restore.sql",
+  "tracearr.globals.sql"
+ ],
+ "manifest_top_keys": [
+  "artifacts",
+  "created",
+  "databases",
+  "format",
+  "host"
+ ],
+ "recorded": "2026-12-01 GET against zerobyte:4096 (ghcr.io/nicotsx/zerobyte:latest); sanitised: organizationId, targetAgentId, progress, hostname, paths, sizes and artifact bytes dropped; foreign history items reduced to id/target",
+ "snapshots": [
+  {
+   "short_id": "a49e9e52",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1785459603025
+  },
+  {
+   "short_id": "1f2dd43f",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1788138004162
+  },
+  {
+   "short_id": "de99f99f",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1790730003692
+  },
+  {
+   "short_id": "18a38b63",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1793326560362
+  },
+  {
+   "short_id": "2d004d64",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1794708003216
+  },
+  {
+   "short_id": "80c41091",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795312803091
+  },
+  {
+   "short_id": "07ac72d6",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795572002958
+  },
+  {
+   "short_id": "9dee6cb8",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795658403513
+  },
+  {
+   "short_id": "9b91817e",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795744804056
+  },
+  {
+   "short_id": "d9f3b44f",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795832165101
+  },
+  {
+   "short_id": "3d20d3fc",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1795917603416
+  },
+  {
+   "short_id": "70fb9c59",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1796020483398
+  },
+  {
+   "short_id": "c2b89c25",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1796091480272
+  },
+  {
+   "short_id": "1119e1c4",
+   "tags": [
+    "cXsJwHkt"
+   ],
+   "time": 1796097413321
+  }
+ ],
+ "task": {
+  "cancellationRequested": false,
+  "createdAt": 1796097413122,
+  "error": null,
+  "finishedAt": 1796097415899,
+  "id": "01a22fbf-9002-7086-884f-2c22972d63a4",
+  "input": {
+   "kind": "backup",
+   "manual": true,
+   "scheduleId": 4,
+   "scheduleShortId": "cXsJwHkt"
+  },
+  "kind": "backup",
+  "operationKey": null,
+  "resourceId": "cXsJwHkt",
+  "resourceType": "backup_schedule",
+  "result": {
+   "exitCode": 0,
+   "kind": "backup",
+   "result": {
+    "data_added": 16612330,
+    "data_added_packed": 6366171,
+    "data_blobs": 27,
+    "dirs_changed": 4,
+    "dirs_new": 0,
+    "dirs_unmodified": 0,
+    "files_changed": 26,
+    "files_new": 0,
+    "files_unmodified": 0,
+    "message_type": "summary",
+    "snapshot_id": "1119e1c4d4f7060e4e5a4937429a35cd39a19b9218d141b8ee1ad06a20bf63a7",
+    "total_bytes_processed": 35307258,
+    "total_duration": 2.542246143,
+    "total_files_processed": 26,
+    "tree_blobs": 5
+   },
+   "warningDetails": null
+  },
+  "startedAt": 1796097413155,
+  "status": "succeeded",
+  "updatedAt": 1796097415899
+ }
+}

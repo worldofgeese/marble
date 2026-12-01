@@ -6,6 +6,7 @@ No API, no key, no PostgreSQL, no native CLI. All state is built in memory.
 import hashlib
 import importlib.util
 import io
+import json
 import sys
 import tarfile
 import unittest
@@ -23,6 +24,7 @@ spec.loader.exec_module(zerobyte)
 JOB = "ukQrVv-m"
 TASK = "task-1"
 SNAPSHOT = "abcdef12"
+RECORDED = Path(__file__).resolve().parent / "fixtures" / "zerobyte-verify-cXsJwHkt.json"
 
 
 def sha(data):
@@ -34,9 +36,8 @@ def state():
              for name in sorted(zerobyte.REQUIRED_ARTIFACTS)}
     manifest = {name: sha(data) for name, data in files.items()}
     job = {"shortId": JOB, "id": 20, "repository": {"shortId": "repo-one"},
-           "lastBackupStatus": "success", "lastBackupAt": 2000,
-           "tasks": [{"id": TASK}]}
-    task = {"id": TASK, "kind": "backup", "status": "succeeded",
+           "lastBackupStatus": "success", "lastBackupAt": 2000}
+    task = {"id": TASK, "kind": "backup", "status": "succeeded", "createdAt": 990,
             "input": {"kind": "backup", "scheduleId": 20, "scheduleShortId": JOB},
             "startedAt": 1000, "finishedAt": 2000,
             "result": {"kind": "backup", "exitCode": 0, "warningDetails": None,
@@ -208,6 +209,10 @@ class AsyncContractTest(unittest.TestCase):
     def test_verify_reads_exact_task_endpoint_and_fetches_manifest(self):
         job, task, snapshots, files, _ = state()
         calls = []
+        history = {"items": [{"id": TASK, "status": "succeeded", "outcome": "success",
+                              "createdAt": 990, "target": {
+                                  "kind": "backupSchedule", "scheduleShortId": JOB}}],
+                   "page": 1, "totalPages": 1}
 
         def fake_call(method, path, key, stream=False, timeout=zerobyte.READ_TIMEOUT):
             calls.append((method, path, stream))
@@ -215,6 +220,8 @@ class AsyncContractTest(unittest.TestCase):
                 return job
             if path == f"/tasks/{TASK}":
                 return task
+            if path == "/tasks/history?kind=backup&page=1":
+                return history
             if path == f"/repositories/repo-one/snapshots?backupId={JOB}":
                 return snapshots
             if path.startswith(f"/repositories/repo-one/snapshots/{SNAPSHOT}/dump"):
@@ -228,6 +235,108 @@ class AsyncContractTest(unittest.TestCase):
         self.assertIn(("GET", f"/tasks/{TASK}", False), calls)
         self.assertIn(("GET", f"/backups/{JOB}", False), calls)
         self.assertNotIn(("POST", f"/backups/{JOB}/run", False), calls)
+
+
+def recorded_api(recorded, files):
+    """A fake `call` serving the recorded live payloads (11.28.2.1)."""
+    repo = recorded["job"]["repository"]["shortId"]
+    task = recorded["task"]
+    snapshot = task["result"]["result"]["snapshot_id"]
+
+    def fake_call(method, path, key, stream=False, timeout=zerobyte.READ_TIMEOUT):
+        if method != "GET":
+            raise AssertionError(f"verify must not {method} {path}")
+        if path == f"/backups/{recorded['job']['shortId']}":
+            return json.loads(json.dumps(recorded["job"]))
+        if path == f"/tasks/{task['id']}":
+            return json.loads(json.dumps(task))
+        if path == "/tasks/history?kind=backup&page=1":
+            return json.loads(json.dumps(recorded["history_page"]))
+        if path.startswith("/tasks/history?kind=backup&page="):
+            return {"items": [], "page": int(path.rsplit("=", 1)[1]),
+                    "totalPages": recorded["history_page"]["totalPages"]}
+        if path == f"/repositories/{repo}/snapshots?backupId={recorded['job']['shortId']}":
+            return json.loads(json.dumps(recorded["snapshots"]))
+        if path.startswith(f"/repositories/{repo}/snapshots/{snapshot}/dump"):
+            return io.BytesIO(archive(files))
+        raise AssertionError(f"unexpected API path {path}")
+    return fake_call
+
+
+class RecordedPayloadTest(unittest.TestCase):
+    """Live shapes recorded from Zerobyte on 2026-12-01, artifact bytes synthetic.
+
+    The job object has no `tasks` key; history lives at /tasks/history, the
+    manifest is the snapshot's own manifest.json, and lastBackupAt lands a few
+    ms after the task finishes.
+    """
+
+    def setUp(self):
+        self.recorded = json.loads(RECORDED.read_text())
+        artifacts = {name: (name + "-bytes").encode("ascii")
+                     for name in self.recorded["manifest_artifacts"]}
+        manifest = {"format": 1, "artifacts": {n: sha(d) for n, d in artifacts.items()}}
+        self.files = dict(artifacts, **{"manifest.json": json.dumps(manifest).encode()})
+        self.job = self.recorded["job"]["shortId"]
+        self.task = self.recorded["task"]["id"]
+
+    def run_verify(self):
+        with patch.object(zerobyte, "call",
+                          side_effect=recorded_api(self.recorded, self.files)):
+            return zerobyte.verify_command(self.job, "key", self.task)
+
+    def test_job_object_has_no_task_history(self):
+        self.assertNotIn("tasks", self.recorded["job_keys"])
+
+    def test_recorded_payload_yields_a_receipt(self):
+        receipt = self.run_verify()
+        self.assertEqual(receipt["taskId"], self.task)
+        self.assertEqual(receipt["job"], "cXsJwHkt")
+        self.assertEqual(receipt["job_id"], 4)
+        self.assertTrue(receipt["snapshot"].startswith("1119e1c4"))
+        self.assertEqual(set(receipt["artifacts"]), set(self.files))
+
+    def test_warning_outcome_in_history_is_rejected(self):
+        for item in self.recorded["history_page"]["items"]:
+            if item["id"] == self.task:
+                item["outcome"] = "warning"
+        with self.assertRaises(zerobyte.ReceiptError):
+            self.run_verify()
+
+    def test_duplicate_history_entry_is_rejected(self):
+        items = self.recorded["history_page"]["items"]
+        items.append(next(i for i in items if i["id"] == self.task))
+        with self.assertRaises(zerobyte.ReceiptError):
+            self.run_verify()
+
+    def test_tampered_artifact_is_rejected(self):
+        self.files["joshu.dump"] = b"tampered"
+        with self.assertRaises(zerobyte.ReceiptError):
+            self.run_verify()
+
+    def test_artifact_missing_from_manifest_is_rejected(self):
+        manifest = json.loads(self.files["manifest.json"])
+        del manifest["artifacts"]["joshu.dump"]
+        self.files["manifest.json"] = json.dumps(manifest).encode()
+        with self.assertRaises(zerobyte.ReceiptError):
+            self.run_verify()
+
+    def test_history_pages_until_the_task_is_passed(self):
+        newer = [{"id": f"n{i}", "createdAt": 1796097413122 + 10 + i,
+                  "target": {"kind": "backupSchedule", "scheduleShortId": "other"}}
+                 for i in range(25)]
+        pages = {1: {"items": newer, "totalPages": 5},
+                 2: self.recorded["history_page"] | {"totalPages": 5}}
+        seen = []
+
+        def fake(method, path, key):
+            page = int(path.rsplit("=", 1)[1])
+            seen.append(page)
+            return pages[page]
+        entries = zerobyte.fetch_history(self.job, "key", self.recorded["task"], fake)
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual([e["id"] for e in entries].count(self.task), 1)
+        self.assertTrue(all(e["target"]["scheduleShortId"] == self.job for e in entries))
 
 
 if __name__ == "__main__":

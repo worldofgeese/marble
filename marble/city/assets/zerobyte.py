@@ -118,8 +118,22 @@ def _job_identity(job):
             job.get("lastBackupStatus"), _int(job.get("lastBackupAt"), "lastBackupAt"))
 
 
-def _manifest(task, inner):
+def _manifest(task, inner, files=None):
+    """Return (manifest, published_by_snapshot).
+
+    A task may carry the manifest itself. Zerobyte's backup task does not: the
+    db-logical-backup job writes manifest.json (`artifacts`: name -> SHA-256)
+    into the backed-up directory, so the snapshot publishes its own manifest.
+    """
     raw = _field(inner, task, "manifest")
+    in_snapshot = False
+    if raw is None and isinstance(files, dict) and isinstance(files.get("manifest.json"), bytes):
+        try:
+            published = json.loads(files["manifest.json"].decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as e:
+            raise ReceiptError("the snapshot manifest.json is not valid JSON") from e
+        raw = published.get("artifacts") if isinstance(published, dict) else None
+        in_snapshot = True
     if isinstance(raw, dict):
         entries = raw.items()
     elif isinstance(raw, list):
@@ -136,24 +150,43 @@ def _manifest(task, inner):
         if path in manifest:
             raise ReceiptError(f"artifact {path} is listed twice")
         manifest[path] = digest
-    if not REQUIRED_ARTIFACTS <= set(manifest):
-        missing = ", ".join(sorted(REQUIRED_ARTIFACTS - set(manifest)))
+    required = REQUIRED_ARTIFACTS - {"manifest.json"} if in_snapshot else REQUIRED_ARTIFACTS
+    if in_snapshot and "manifest.json" in manifest:
+        raise ReceiptError("the snapshot manifest lists itself")
+    if not required <= set(manifest):
+        missing = ", ".join(sorted(required - set(manifest)))
         raise ReceiptError(f"the manifest lacks required artifacts: {missing}")
-    return manifest
+    return manifest, in_snapshot
 
 
-def _history(history, task_id):
+def _history(history, task_id, job_id=None):
+    """The task must appear exactly once in the job's history, as a success.
+
+    Live entries come from GET /tasks/history (see fetch_history): a target
+    naming the backup schedule and an outcome. Entries for another schedule
+    are not this job's history and must not be passed in.
+    """
     if not isinstance(history, list) or not history:
         raise ReceiptError("task history is missing; taskId is not proven unique")
-    found = 0
+    found = []
     for item in history:
         if not isinstance(item, dict):
             raise ReceiptError("task history holds an invalid entry")
         other = item.get("id") if "id" in item else item.get("taskId")
         if _text(other, "history taskId") == task_id:
-            found += 1
-    if found != 1:
+            found.append(item)
+    if len(found) != 1:
         raise ReceiptError(f"taskId {task_id!r} is missing or duplicated")
+    entry = found[0]
+    target = entry.get("target")
+    if target is not None and job_id is not None and (
+            not isinstance(target, dict) or target.get("kind") != "backupSchedule"
+            or target.get("scheduleShortId") != job_id):
+        raise ReceiptError("the task history entry belongs to another job")
+    if "outcome" in entry and entry["outcome"] != "success":
+        raise ReceiptError(f"task history outcome {entry['outcome']!r} is not success")
+    if "status" in entry and entry["status"] not in SUCCESS_TASKS:
+        raise ReceiptError(f"task history status {entry['status']!r} is not success")
 
 
 def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=None,
@@ -172,11 +205,10 @@ def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=No
         task_id_field = _field(task, "taskId")
     if task_id_field != task_id or ("taskId" in task and task["taskId"] != task_id):
         raise ReceiptError("the task endpoint returned another taskId")
-    _history(history, task_id)
-
     job_id, job_number, repo_id, job_status, completed = _job_identity(job)
     if job_id != job_name:
         raise ReceiptError("the job endpoint returned another job")
+    _history(history, task_id, job_id)
     if job_status not in SUCCESS_JOBS:
         raise ReceiptError(f"job status {job_status!r} is not a clean success")
     if repository is not None and _text(repository, "repository") != repo_id:
@@ -220,7 +252,10 @@ def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=No
     if len(matches) != 1:
         raise ReceiptError("the task snapshot is missing or ambiguous")
     when = _int(matches[0].get("time"), "snapshot time")
-    if completed != when or not started <= when <= finished:
+    # Zerobyte stamps the snapshot inside the task's run and sets the job's
+    # lastBackupAt a few milliseconds after the task finishes, so equality is
+    # never true live. lastBackupAt must not predate this task's finish.
+    if not started <= when <= finished or completed < finished:
         raise ReceiptError("the task snapshot is not the job's fresh snapshot")
     if completed < not_before or any(_int(s.get("time", 0), "snapshot time") > when
                                      for s in snapshots if isinstance(s, dict)):
@@ -229,10 +264,13 @@ def verify_receipt(job_name, job, task, task_id, snapshots, files, *, history=No
     if tags is not None and (not isinstance(tags, list) or job_id not in tags):
         raise ReceiptError("the fresh snapshot is not tagged for this job")
 
-    manifest = _manifest(task, inner)
-    if not isinstance(files, dict) or set(files) != set(manifest):
+    manifest, in_snapshot = _manifest(task, inner, files)
+    expected_files = set(manifest) | ({"manifest.json"} if in_snapshot else set())
+    if not isinstance(files, dict) or set(files) != expected_files:
         raise ReceiptError("the read-back does not match the manifest file set")
     artifacts = {}
+    if in_snapshot:
+        artifacts["manifest.json"] = hashlib.sha256(files["manifest.json"]).hexdigest()
     for name, expected in sorted(manifest.items()):
         data = files[name]
         if not isinstance(data, bytes) or len(data) > MAX_ARTIFACT_BYTES:
@@ -266,6 +304,39 @@ def fetch_task(task_id, key):
     """Read the exact acknowledged task, never the job's newest snapshot."""
     task_id = _text(task_id, "taskId")
     return call("GET", "/tasks/" + urllib.parse.quote(task_id, safe=""), key)
+
+
+HISTORY_MAX_PAGES = 200  # 25 items a page; a fresh task is on page 1
+
+
+def fetch_history(job, key, task, call_fn=None):
+    """Read the job's entries from GET /tasks/history?kind=backup.
+
+    The job object carries no task list. /tasks lists only active tasks;
+    /tasks/history is the persisted list, newest first (createdAt, id desc),
+    25 a page. Pages are read until one ends before the task was created, so
+    every entry that could repeat its id has been seen.
+    """
+    call_fn = call_fn or call
+    created = _int(task.get("createdAt") if isinstance(task, dict) else None,
+                   "task createdAt")
+    entries = []
+    for page in range(1, HISTORY_MAX_PAGES + 1):
+        reply = call_fn("GET", f"/tasks/history?kind=backup&page={page}", key)
+        if not isinstance(reply, dict) or not isinstance(reply.get("items"), list):
+            raise ReceiptError("the task history response is invalid")
+        items = reply["items"]
+        for item in items:
+            if not isinstance(item, dict):
+                raise ReceiptError("task history holds an invalid entry")
+            target = item.get("target")
+            if isinstance(target, dict) and target.get("scheduleShortId") == job:
+                entries.append(item)
+        total = _int(reply.get("totalPages"), "history totalPages")
+        oldest = items[-1].get("createdAt") if items and isinstance(items[-1], dict) else None
+        if page >= total or not items or (isinstance(oldest, int) and oldest < created):
+            return entries
+    raise ReceiptError("task history is too long to prove the taskId unique")
 
 
 def read_snapshot(key, repo, snapshot_id):
@@ -570,11 +641,11 @@ def verify_command(job, key, task_id):
     snapshot_id = _field(inner, result, task, "snapshot_id")
     if snapshot_id is None:
         snapshot_id = _field(inner, result, task, "snapshotId")
+    history = fetch_history(job, key, task)
     files = read_snapshot(key, repo_id, snapshot_id)
     after = call("GET", f"/backups/{job}", key)
     return verify_receipt(job, before, task, task_id, snapshots, files,
-                          history=before.get("tasks") if isinstance(before, dict) else None,
-                          after=after, repository=repo_id)
+                          history=history, after=after, repository=repo_id)
 
 
 def main():
