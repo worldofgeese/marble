@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Send one dead-man heartbeat to kypris-deadman (bead home-manager-832c.12.6).
+
+The checker is a Cloudflare Worker off loving-kypris (`deadman/`, AGENTS.md
+"Dead-man heartbeat"). It alerts Tao on Telegram when a sender stops pinging.
+Two senders run this script:
+
+- the `deadman-heartbeat` exec order in the city (`--id marble`, the default),
+  so the ping stops when the container or Gas City's order scheduler stops;
+- `systemd/user/deadman-heartbeat.timer` on the host (`--id loving-kypris`),
+  so the ping stops when the host or its user manager stops.
+
+The request carries `Authorization: Bearer <hex HMAC-SHA256(bot token,
+"deadman-heartbeat")>`. The bot token is @mother6000bot's, which both senders
+already hold: the container reads /run/secrets/factory_telegram_bot_token, the
+host reads the Podman secret of the same name. Only the HMAC leaves the host,
+never the token. A script and not a bare curl because the key must be derived
+and must stay out of argv.
+"""
+import argparse
+import hashlib
+import hmac
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+from workflows import budget, deadline  # noqa: E402
+
+URL = "https://kypris-deadman.crimson-thunder-f4a5.workers.dev"
+SECRET = "factory_telegram_bot_token"
+TOKEN_FILE = f"/run/secrets/{SECRET}"
+MESSAGE = b"deadman-heartbeat"
+ORDER_TIMEOUT = 60  # orders/deadman-heartbeat.toml timeout (and the host unit's TimeoutStartSec)
+PODMAN_TIMEOUT = 20  # one podman secret inspect, host only
+SEND_TIMEOUT = 30  # one request to the checker
+
+
+def bot_token():
+    if os.path.exists(TOKEN_FILE):
+        with open(TOKEN_FILE) as handle:
+            return handle.read().strip()
+    out = subprocess.run(
+        ["podman", "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", SECRET],
+        check=True, capture_output=True, text=True, timeout=budget(PODMAN_TIMEOUT),
+    ).stdout
+    return out.strip()
+
+
+def ping_key(token):
+    return hmac.new(token.encode(), MESSAGE, hashlib.sha256).hexdigest()
+
+
+def request(method, path, key, query=None):
+    url = f"{URL}{path}"
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    req = urllib.request.Request(url, method=method, headers={
+        "Authorization": f"Bearer {key}",
+        # workers.dev answers Python-urllib's default User-Agent with 403.
+        "User-Agent": "kypris-deadman-ping/1",
+    })
+    with urllib.request.urlopen(req, timeout=budget(SEND_TIMEOUT)) as resp:
+        return resp.status, resp.read().decode()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--id", default="marble", help="sender id (default: marble)")
+    parser.add_argument("--max", type=int, help="minutes without a ping before an alert")
+    parser.add_argument("--note", default="", help="short status shown in the alert")
+    parser.add_argument("--status", action="store_true", help="print the checker's state instead")
+    parser.add_argument("--forget", action="store_true", help="delete this sender (retire a test id)")
+    args = parser.parse_args(argv)
+    try:
+        key = ping_key(bot_token())
+        if args.status:
+            status, body = request("GET", "/status", key)
+        elif args.forget:
+            status, body = request("DELETE", f"/sender/{args.id}", key)
+        else:
+            query = {"note": args.note} if args.note else {}
+            if args.max:
+                query["max"] = str(args.max)
+            status, body = request("POST", f"/ping/{args.id}", key, query)
+    except urllib.error.HTTPError as error:
+        print(f"deadman: HTTP {error.code}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError, subprocess.SubprocessError) as error:
+        print(f"deadman: {error}", file=sys.stderr)
+        return 1
+    print(body)
+    return 0 if status == 200 else 1
+
+
+if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
+    sys.exit(main())

@@ -10,7 +10,7 @@
     "timer",
     "type"
   ],
-  "unit_count": 74,
+  "unit_count": 76,
   "units": {
     "radicale.service": {
       "auto_update": "registry",
@@ -71,6 +71,18 @@
       ],
       "health_cmd": true,
       "section": "Container"
+    },
+    "deadman-heartbeat.service": {
+      "auto_update": null,
+      "environment_files": [],
+      "files": [
+        "marble/city/assets/deadman-ping.py"
+      ],
+      "health_cmd": false,
+      "image": null,
+      "section": null,
+      "timer": true,
+      "type": "oneshot"
     }
   },
   "ma_piu11": {

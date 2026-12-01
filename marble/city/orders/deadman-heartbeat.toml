@@ -1,0 +1,11 @@
+# Marble's dead-man heartbeat (bead home-manager-832c.12.6, AGENTS.md "Dead-man
+# heartbeat"): every 5 minutes, ping the off-host checker kypris-deadman (a
+# Cloudflare Worker). When the container, the supervisor or the order scheduler
+# stops, the pings stop and the checker tells Tao on Telegram after 30 minutes.
+# Marble's own relay cannot do that: it dies with the city. A script with no model.
+[order]
+description = "Ping the off-host dead-man checker"
+trigger = "cooldown"
+interval = "5m"
+exec = "assets/deadman-ping.py"
+timeout = "60s"

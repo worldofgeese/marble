@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""The dead-man heartbeat: two senders and the off-host checker agree.
+
+Bead home-manager-832c.12.6. loving-kypris (systemd timer) and Marble (exec
+order) each run marble/city/assets/deadman-ping.py; the Cloudflare Worker in
+deadman/ alerts when either stops. These tests pin the wiring that would
+silently break the alarm: the sender ids and cadence, the 30-minute limit, the
+key derivation both sides share, and that the bot token never goes on the wire.
+The Worker's own logic is tested with `node --test deadman/test/*.test.mjs`,
+run here when node is installed.
+"""
+import hashlib
+import hmac
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import tomllib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CITY = Path(__file__).resolve().parents[1]
+REPO = CITY.parents[1]
+SCRIPT = CITY / "assets" / "deadman-ping.py"
+spec = importlib.util.spec_from_file_location("deadman_ping", SCRIPT)
+ping = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ping)
+
+
+class Senders(unittest.TestCase):
+    def test_marble_pings_from_a_five_minute_exec_order(self):
+        order = tomllib.loads((CITY / "orders" / "deadman-heartbeat.toml").read_text())["order"]
+        self.assertEqual(order["exec"], "assets/deadman-ping.py")
+        self.assertEqual(order["trigger"], "cooldown")
+        self.assertEqual(order["interval"], "5m")
+        self.assertTrue(os.access(SCRIPT, os.X_OK))
+
+    def test_the_host_pings_from_a_five_minute_timer(self):
+        unit = (REPO / "systemd" / "user" / "deadman-heartbeat.service").read_text()
+        self.assertIn("marble/city/assets/deadman-ping.py --id loving-kypris", unit)
+        timer = (REPO / "systemd" / "user" / "deadman-heartbeat.timer").read_text()
+        self.assertIn("OnCalendar=*:0/5", timer)
+
+    def test_the_checker_expects_both_senders_at_30_minutes(self):
+        config = (REPO / "deadman" / "cloudflare.config.ts").read_text()
+        self.assertIn('EXPECTED: bindings.json({ "loving-kypris": 30, marble: 30 })', config)
+        self.assertIn('schedule: "*/5 * * * *"', config)
+
+
+class Key(unittest.TestCase):
+    def test_the_key_is_the_hmac_the_worker_computes(self):
+        self.assertEqual(
+            ping.ping_key("t0ken"),
+            hmac.new(b"t0ken", b"deadman-heartbeat", hashlib.sha256).hexdigest(),
+        )
+        worker = (REPO / "deadman" / "src" / "logic.js").read_text()
+        self.assertIn('HMAC_MESSAGE = "deadman-heartbeat"', worker)
+
+    def test_the_token_never_goes_on_the_wire(self):
+        seen = []
+
+        class Resp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"ok":true}'
+
+        def fake_open(req, timeout):
+            seen.append(req)
+            return Resp()
+
+        with mock.patch.object(ping, "bot_token", return_value="SECRET-TOKEN"), \
+                mock.patch.object(ping.urllib.request, "urlopen", fake_open), \
+                mock.patch("builtins.print"):
+            self.assertEqual(ping.main(["--id", "test-x", "--max", "10"]), 0)
+        req = seen[0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertTrue(req.full_url.startswith(f"{ping.URL}/ping/test-x?"))
+        self.assertIn("max=10", req.full_url)
+        flat = req.full_url + repr(req.header_items())
+        self.assertNotIn("SECRET-TOKEN", flat)
+        # workers.dev refuses Python-urllib's default agent with 403.
+        self.assertNotIn("Python-urllib", req.get_header("User-agent"))
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class Worker(unittest.TestCase):
+    def test_the_worker_logic_tests_pass(self):
+        tests = sorted(str(p) for p in (REPO / "deadman" / "test").glob("*.test.mjs"))
+        result = subprocess.run(["node", "--test", *tests], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
+        self.assertTrue(re.search(r"fail 0", result.stdout))
+
+
+if __name__ == "__main__":
+    unittest.main()
