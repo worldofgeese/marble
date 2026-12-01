@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pin the code that loving-kypris's host units run (bead home-manager-832c.11.18).
 #
-# The host timers (db-logical-backup, marble-watchdog, deadman-heartbeat,
-# fleet-tmp-clean) used to start scripts straight from the ~/openclaw-config
+# The host timers (db-logical-backup, db-restore-test, marble-watchdog,
+# deadman-heartbeat, fleet-tmp-clean) used to start scripts straight from the ~/openclaw-config
 # working tree, so a stray edit or a pull caught half-way changed what a
 # backup or the watchdog ran, with no commit to name. They now run from
 #

@@ -9,7 +9,8 @@ written last, so a failed run never leaves a verified-looking directory.
 
     db-backup.py backup        dump every live database
     db-backup.py restore-test  restore the current dumps into throwaway
-                               containers and compare row counts
+                               containers and compare row and table counts;
+                               writes the receipt restore-proof.json
 
 PostgreSQL databases use `pg_dump -Fc` plus globals, a recovery catalog and a
 bundle.  Redis databases use an RDB snapshot plus INFO.  SQLite databases
@@ -20,6 +21,12 @@ against the same image the live container uses, so a dump is never called
 proof until it has been restored; an SQLite copy is restored by opening it
 and repeating the integrity check and the row counts.
 
+db-restore-test.timer runs the restore test every night (bead 832c.8.8.2).  Its
+receipt, `openclaw_db_logical_backups/restore-proof.json`, is written on every
+run, also when a restore fails, so an old passing receipt never outlives a
+failed night: `ok`, `error`, start and finish times, the manifest it tested,
+and per database the expected and restored row counts and table counts.
+
 Secrets are read only inside the database containers.  A redis password is
 passed as an environment reference, never as an argv value on the host.
 Exit codes: 0 success, 1 failure, 2 usage.
@@ -29,6 +36,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -47,7 +55,18 @@ MANIFEST = "manifest.json"
 FAILED = "BACKUP_FAILED"
 LOCK = ".backup.lock"
 PROOF = "restore-proof.json"
+PROOF_FORMAT = 2
 FORMAT = 3
+
+# Tables a restore must bring back: ordinary and partitioned tables outside the
+# system schemas and TimescaleDB's own catalog schemas (CREATE EXTENSION makes
+# those in the scratch database, so they are not the dump's to prove). Hypertable
+# chunks in _timescaledb_internal hold data and are counted.
+TABLE_SCHEMA_SKIP = r"^(pg_|information_schema$|_?timescaledb(?!_internal$))"
+PG_TABLES_SQL = (
+    "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+    "WHERE c.relkind IN ('r','p') "
+    f"AND n.nspname !~ '{TABLE_SCHEMA_SKIP}'")
 
 # Proof tables: stable, core tables whose exact row counts are cheap to read.
 PROOF_SQL = {
@@ -219,6 +238,13 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def catalog_tables(catalog):
+    """The table count PG_TABLES_SQL must return for a restore of `catalog`."""
+    skip = re.compile(TABLE_SCHEMA_SKIP)
+    return sum(1 for rel in catalog["relations"]
+               if rel["kind"] in ("r", "p") and not skip.match(rel["schema"]))
+
+
 def write_atomic(path, data, mode=0o600):
     fd, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
     try:
@@ -381,6 +407,12 @@ def sqlite_proof(connection, spec):
     return integrity, counts
 
 
+def sqlite_tables(connection):
+    return connection.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%'").fetchone()[0]
+
+
 def sqlite_source(spec):
     mount = podman("volume", "inspect", spec["volume"], "--format", "{{.Mountpoint}}",
                    text=True).strip()
@@ -409,6 +441,7 @@ def dump_sqlite(name, spec, stage, source=None):
     try:
         copy.execute("PRAGMA journal_mode=DELETE")
         integrity, counts = sqlite_proof(copy, spec)
+        tables = sqlite_tables(copy)
     except sqlite3.Error as exc:
         raise Failure(f"{name}: the copy cannot be proven: {exc}") from None
     finally:
@@ -421,7 +454,7 @@ def dump_sqlite(name, spec, stage, source=None):
     write_atomic(stage / f"{name}.info.json",
                  json.dumps(info, indent=1, sort_keys=True).encode() + b"\n")
     log(f"{name}: sqlite {info['bytes']} B, {counts} in {time.monotonic() - started:.1f}s")
-    return {"kind": "sqlite", "proof": counts,
+    return {"kind": "sqlite", "proof": counts, "tables": tables,
             "artifacts": {f"{name}.sqlite3": sha256(target),
                           f"{name}.info.json": sha256(stage / f"{name}.info.json")}}
 
@@ -432,12 +465,17 @@ def restore_sqlite(name, spec, entry, current, proof):
     copy = sqlite3.connect(f"file:{current / (name + '.sqlite3')}?mode=ro", uri=True)
     try:
         integrity, counts = sqlite_proof(copy, spec)
+        tables = sqlite_tables(copy)
     finally:
         copy.close()
-    ok = integrity == ["ok"] and counts == entry["proof"]
+    # A manifest written before the table count was recorded has none to compare.
+    expected_tables = entry.get("tables", tables)
+    ok = integrity == ["ok"] and counts == entry["proof"] and tables == expected_tables
     proof[name] = {"ok": ok, "expected": entry["proof"], "actual": counts,
-                   "integrity": integrity[:5]}
-    log(f"{name}: reopened {counts} (expected {entry['proof']}, integrity {integrity[:1]})")
+                   "integrity": integrity[:5], "tables": tables,
+                   "expected_tables": expected_tables}
+    log(f"{name}: reopened {counts} (expected {entry['proof']}, integrity {integrity[:1]}, "
+        f"{tables}/{expected_tables} tables)")
 
 
 def backup(root):
@@ -510,13 +548,21 @@ def wait_ready(container, argv, tries=60, gap=2):
     raise Failure(f"{container}: server did not become ready")
 
 
-def pg_proof(container, spec, db, root=False):
+def pg_query(container, spec, db, sql, root=False):
     args = ["psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"]
     if spec["socket"]:
         args += ["-h", "/tmp"]
-    args += ["-U", "postgres" if spec["manual"] else spec["user"],
-             "-d", db, "-c", f"SELECT jsonb_build_object({PROOF_SQL[spec['name']]})"]
-    return json.loads(exec_(container, *args, root=root, text=True))
+    args += ["-U", "postgres" if spec["manual"] else spec["user"], "-d", db, "-c", sql]
+    return exec_(container, *args, root=root, text=True)
+
+
+def pg_proof(container, spec, db, root=False):
+    """(proof row counts, table count) read from a restored database."""
+    counts = json.loads(pg_query(container, spec, db,
+                                 f"SELECT jsonb_build_object({PROOF_SQL[spec['name']]})",
+                                 root=root))
+    tables = int(pg_query(container, spec, db, PG_TABLES_SQL, root=root).strip())
+    return counts, tables
 
 
 def restore_postgres(name, spec, entry, current, proof):
@@ -552,8 +598,8 @@ def restore_postgres(name, spec, entry, current, proof):
                    "--entrypoint", "/bin/bash", image, "-c", script)
             wait_ready(scratch, [f"{spec['bin']}pg_isready", "-h", "/tmp",
                                  "-U", "postgres"])
-            actual = pg_proof(scratch, {**spec, "name": name, "user": "postgres"},
-                              "hindsight")
+            actual, tables = pg_proof(scratch, {**spec, "name": name, "user": "postgres"},
+                                      "hindsight")
         else:
             podman("run", "-d", "--name", scratch, "--network", "none",
                    "--security-opt", "label=disable",
@@ -587,13 +633,21 @@ def restore_postgres(name, spec, entry, current, proof):
                       "--exit-on-error", "-d", "postgres", "/dump/database.dump",
                       root=True)
                 db = spec["db"]
-            actual = pg_proof(scratch, {**spec, "name": name}, db, root=True)
-        proof[name] = {"ok": actual == entry["proof"], "expected": entry["proof"],
-                       "actual": actual, "image": image}
-        log(f"{name}: restored {actual} (expected {entry['proof']})")
+            actual, tables = pg_proof(scratch, {**spec, "name": name}, db, root=True)
+        record_postgres(name, entry, actual, tables, image,
+                        catalog_tables(json.loads(
+                            (current / f"{name}.catalog.json").read_text())), proof)
     finally:
         cleanup_container(scratch)
         cleanup_volume(volume)
+
+
+def record_postgres(name, entry, actual, tables, image, expected_tables, proof):
+    proof[name] = {"ok": actual == entry["proof"] and tables == expected_tables,
+                   "expected": entry["proof"], "actual": actual,
+                   "tables": tables, "expected_tables": expected_tables, "image": image}
+    log(f"{name}: restored {actual} (expected {entry['proof']}), "
+        f"{tables}/{expected_tables} tables")
 
 
 def cleanup_container(container):
@@ -643,29 +697,44 @@ def restore_redis(name, spec, entry, current, proof):
         cleanup_container(scratch)
 
 
+RESTORERS = {"postgres": lambda name, entry, current, results: restore_postgres(
+                 name, {**PGSQL[name], "name": name}, entry, current, results),
+             "sqlite": lambda name, entry, current, results: restore_sqlite(
+                 name, SQLITE[name], entry, current, results),
+             "redis": lambda name, entry, current, results: restore_redis(
+                 name, REDIS[name], entry, current, results)}
+
+
 def restore_test(root):
+    """Restore every dump in current/ and write the receipt, pass or fail."""
     current = root / CURRENT
     lock = open(root / LOCK, "a+")
     fcntl.flock(lock, fcntl.LOCK_EX)
-    results = {}
+    started, clock = now(), time.monotonic()
+    results, manifest, error = {}, {}, None
     try:
-        manifest = json.loads((current / MANIFEST).read_text())
-        if manifest.get("format") != FORMAT:
-            raise Failure(f"unexpected manifest format {manifest.get('format')}")
-        for name, entry in manifest["databases"].items():
-            if entry["kind"] == "postgres":
-                restore_postgres(name, {**PGSQL[name], "name": name}, entry,
-                                 current, results)
-            elif entry["kind"] == "sqlite":
-                restore_sqlite(name, SQLITE[name], entry, current, results)
-            else:
-                restore_redis(name, REDIS[name], entry, current, results)
-        ok = all(item["ok"] for item in results.values())
+        try:
+            manifest = json.loads((current / MANIFEST).read_text())
+            if manifest.get("format") != FORMAT:
+                raise Failure(f"unexpected manifest format {manifest.get('format')}")
+            for name, entry in manifest["databases"].items():
+                RESTORERS[entry["kind"]](name, entry, current, results)
+        except (Failure, OSError, ValueError, KeyError,
+                subprocess.TimeoutExpired) as exc:
+            error = f"{type(exc).__name__}: {exc}"[:2000]
+        expected = set(manifest.get("databases", {}))
+        ok = (error is None and bool(results) and set(results) == expected
+              and all(item["ok"] for item in results.values()))
         write_atomic(root / PROOF, json.dumps(
-            {"format": 1, "created": now(), "manifest": manifest["created"],
-             "source": "marble/db-backup.py restore-test", "ok": ok,
+            {"format": PROOF_FORMAT, "started": started, "created": now(),
+             "seconds": round(time.monotonic() - clock, 1),
+             "manifest": manifest.get("created"),
+             "source": "marble/db-backup.py restore-test", "ok": ok, "error": error,
              "databases": results}, indent=1, sort_keys=True).encode() + b"\n")
-        log(f"restore-test: {'passed' if ok else 'FAILED'} for {len(results)} databases")
+        log(f"restore-test: {'passed' if ok else 'FAILED'} for {len(results)}"
+            f"/{len(expected)} databases" + (f": {error}" if error else ""))
+        if error:
+            print(f"db-backup: {error}", file=sys.stderr)
         return 0 if ok else 1
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)

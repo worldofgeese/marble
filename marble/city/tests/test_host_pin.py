@@ -26,6 +26,7 @@ PIN = REPO / "marble" / "host-pin.sh"
 PINNED = "%h/.local/share/openclaw-host/current/"
 UNITS = {
     "db-logical-backup.service": "marble/db-backup.py",
+    "db-restore-test.service": "marble/db-backup.py",
     "marble-watchdog.service": "marble/marble-watchdog.py",
     "deadman-heartbeat.service": "marble/city/assets/deadman-ping.py",
     "fleet-tmp-clean.service": "systemd/tmpfiles/fleet-tmp.conf",

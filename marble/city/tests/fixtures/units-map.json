@@ -10,7 +10,7 @@
     "timer",
     "type"
   ],
-  "unit_count": 76,
+  "unit_count": 78,
   "units": {
     "radicale.service": {
       "auto_update": "registry",
@@ -43,6 +43,18 @@
       "image": null,
       "section": null,
       "timer": false,
+      "type": "oneshot"
+    },
+    "db-restore-test.service": {
+      "auto_update": null,
+      "environment_files": [],
+      "files": [
+        "marble/db-backup.py"
+      ],
+      "health_cmd": false,
+      "image": null,
+      "section": null,
+      "timer": true,
       "type": "oneshot"
     },
     "db-logical-backup.service": {

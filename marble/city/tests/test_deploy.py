@@ -444,7 +444,8 @@ class ReadingMapTest(unittest.TestCase):
                           "seekarr.service", "spacebot.service"])
 
     def test_a_script_a_host_unit_starts_maps_to_that_unit(self):
-        self.assertEqual(deploy.units_reading(["marble/db-backup.py"]), ["db-logical-backup.service"])
+        self.assertEqual(deploy.units_reading(["marble/db-backup.py"]),
+                         ["db-logical-backup.service", "db-restore-test.service"])
         self.assertEqual(deploy.units_reading(["garage/update-image.sh"]), ["garage-image-update.service"])
         self.assertEqual(deploy.units_reading(["marble/marble-upgrade.py"]), [],
                          "an instance template has no unit to act on without an instance")
