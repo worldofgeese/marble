@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, sentences  # noqa: E402
 import limits  # noqa: E402
+import mother  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds as holdlib  # noqa: E402
@@ -252,6 +253,16 @@ def holds_lines(pass_dir):
     if not held:
         return []
     return [holdlib.render(h) for h in held] + [holdlib.summary(held)]
+
+
+def mother_lines(pass_dir):
+    """The Report's mother section (bead home-manager-832c.12.3), from the
+    survey's survey/mother.json; a pass without one says mother was not surveyed."""
+    try:
+        data = json.loads((Path(pass_dir) / "survey" / "mother.json").read_text())
+    except (OSError, ValueError):
+        data = None
+    return mother.lines(data, lambda n: f"{FORGEJO_WEB}/{REPO}/issues/{n}")
 
 
 def served_line(pass_dir):
@@ -492,6 +503,7 @@ def main():
         held = holds_lines(PASS_DIR)
         if held:
             body += [""] + held
+        body += [""] + mother_lines(PASS_DIR)
         body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR)
         mail(f"Report for request #{request}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)

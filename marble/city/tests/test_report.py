@@ -459,9 +459,10 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
+    @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
-    def test_no_works_again_when_current_has_undone(self, mock_holds, mock_served, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
+    def test_no_works_again_when_current_has_undone(self, mock_holds, mock_served, mock_mother, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has undone deploy and previous failed, no works-again notice is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root
@@ -519,9 +520,10 @@ class TestMainIntegration(unittest.TestCase):
         {"claims": {"files": [], "units": []}},
         []
     ])
+    @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
-    def test_works_again_when_current_has_applied(self, mock_holds, mock_served, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
+    def test_works_again_when_current_has_applied(self, mock_holds, mock_served, mock_mother, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
         """When current pass has applied deploy and previous failed, works-again is sent."""
         mock_bd_json.side_effect = [
             # bd_json("show", PASS) - root

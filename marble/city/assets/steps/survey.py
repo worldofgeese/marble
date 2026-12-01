@@ -25,6 +25,13 @@ to the next pass; survey/stale.json records every decision before the first
 Forgejo call and after each one, so a killed step still leaves its audit.
 Captures older than the newest ten are deleted; every pass keeps its
 pattern list (survey/patterns.json).
+
+mother, the Synology NAS, is surveyed read-only through its forced command
+(mother.py, ADR-0005; bead home-manager-832c.12.3): its health and units go to
+survey/mother.json for the Report, its health conditions (findings) and the
+patterns of any journal it can read get issues like loving-kypris's patterns.
+Not reaching mother never fails the step; the Report says so, and an issue of a
+part of mother this pass did not read is not closed as stale.
 """
 import collections
 import hashlib
@@ -40,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLError,  # noqa: E402
                      done, forgejo, forgejo_all, host)
+import mother  # noqa: E402
 
 LABEL = "log-pattern"
 KEEP_CAPTURES = 10
@@ -150,6 +158,19 @@ def capture(logs_dir):
     return containers, [w for w in warnings if w.startswith("podman logs failed")]
 
 
+def scan(name, log, patterns, lines):
+    """Count the problem lines of one log into patterns and lines."""
+    for line in log:
+        if not is_problem(line):
+            continue
+        lines[name] += 1
+        pattern = pattern_of(line)
+        pid = pattern_id(name, pattern)
+        entry = patterns.setdefault(pid, {"id": pid, "container": name,
+                                          "pattern": pattern, "lines": 0})
+        entry["lines"] += 1
+
+
 def survey(logs_dir, containers):
     patterns = {}
     lines = collections.Counter()
@@ -159,16 +180,59 @@ def survey(logs_dir, containers):
         if not path.exists():
             continue
         with path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if not is_problem(line):
-                    continue
-                lines[name] += 1
-                pattern = pattern_of(line)
-                pid = pattern_id(name, pattern)
-                entry = patterns.setdefault(pid, {"id": pid, "container": name,
-                                                  "pattern": pattern, "lines": 0})
-                entry["lines"] += 1
+            scan(name, f, patterns, lines)
     return sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"])), lines
+
+
+FINDING_TITLE = f"Finding on {mother.HOST}: "
+
+
+def survey_mother(logs_dir, collect=mother.collect):
+    """mother's survey record and its patterns: findings, then journal patterns."""
+    try:
+        data, journals = collect()
+    except Exception as e:  # mother must never cost loving-kypris its survey
+        data, journals = {"host": mother.HOST, "reached": False, "commands": [],
+                          "error": f"{type(e).__name__}: {e}"}, {}
+    patterns, lines = {}, collections.Counter()
+    for unit, text in journals.items():
+        out = logs_dir / mother.HOST / f"{unit}.log"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        scan(f"{mother.HOST}/{unit}", text.splitlines(), patterns, lines)
+    data["problem_lines"], data["patterns"] = sum(lines.values()), len(patterns)
+    found = []
+    for text in mother.findings(data):
+        pid = pattern_id(mother.HOST, text)
+        found.append({"id": pid, "container": mother.HOST, "pattern": text, "lines": 1,
+                      "kind": "finding"})
+    journal = sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"]))
+    return data, found + journal
+
+
+def unsurveyed(data):
+    """Title prefixes of mother's issues this pass could not judge."""
+    if not data.get("reached"):
+        return (FINDING_TITLE, f"Log pattern in {mother.HOST}/")
+    return tuple(f"Log pattern in {mother.HOST}/{unit}:"
+                 for unit, state in (data.get("journal") or {}).items() if state != "read")
+
+
+def write_mother(data, patterns):
+    data = dict(data, findings=[{"text": p["pattern"], "id": p["id"], "issue": p.get("issue")}
+                                for p in patterns if p.get("kind") == "finding"])
+    out = PASS_DIR / "survey" / "mother.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, indent=1) + "\n")
+    return data
+
+
+def reach_metadata(data):
+    """marble.reach (ADR-0005 decision 7): host, each command and its exit status."""
+    return json.dumps({"host": data.get("host"), "reached": bool(data.get("reached")),
+                       "refused": data.get("refused", 0),
+                       "commands": [[c["command"], c.get("exit")] for c in data.get("commands", [])]},
+                      separators=(",", ":"))
 
 
 def prune(passes_dir):
@@ -215,12 +279,14 @@ def silent_since(history, pid):
     return None
 
 
-def stale_actions(issues, patterns, history):
+def stale_actions(issues, patterns, history, unsurveyed=()):
     """Close or reopen the survey's own log-pattern issues.
 
     The caller lists the issues by the log-pattern label. An issue is the
     survey's own when its body also carries the pattern marker; without the
     marker a person may have labelled it, so it is left alone and reported.
+    An open issue whose title starts with one of unsurveyed is about a part of
+    mother this pass did not read, so its absence proves nothing: it stays open.
     """
     current = {p["id"]: p for p in patterns}
     actions, skipped = [], []
@@ -239,6 +305,8 @@ def stale_actions(issues, patterns, history):
                                 "file": history[0]["file"]})
             continue
         if issue.get("state") != "open":
+            continue
+        if unsurveyed and (issue.get("title") or "").startswith(tuple(unsurveyed)):
             continue
         seen = silent_since(history, pid)
         if seen is None:
@@ -379,6 +447,15 @@ def fence(text):
 
 
 def issue_for(p):
+    if p.get("kind") == "finding":
+        body = (
+            f"Marble's survey found this condition on `{p['container']}` during maintenance "
+            f"pass `{PASS}`: {p['pattern']}.\n\n"
+            f"`{p['container']}` is read-only for Marble (ADR-0005), so a person acts on it. "
+            "The pass's Report has the numbers. The survey closes this issue after "
+            f"{STALE_AFTER} passes without the condition and reopens it if it returns.\n\n"
+            f"<!-- marble-pattern: {p['id']} -->\n")
+        return {"title": FINDING_TITLE + p["pattern"], "body": body}
     short = p["pattern"] if len(p["pattern"]) <= 80 else p["pattern"][:79] + "…"
     f = fence(p["pattern"])
     body = (
@@ -400,6 +477,9 @@ def main():
     except Exception as e:
         done("fail", f"Survey failed: {e}")
     patterns, lines = survey(logs_dir, containers)
+    mother_data, mother_patterns = survey_mother(logs_dir)
+    write_mother(mother_data, mother_patterns)
+    patterns += mother_patterns
     prune(PASS_DIR.parent)
 
     try:
@@ -437,13 +517,14 @@ def main():
         known[p["id"]] = issue["number"]
         opened.append(issue["number"])
     write(patterns)
+    mother_data = write_mother(mother_data, mother_patterns)
     (PASS_DIR / "survey" / "opened.json").write_text(
         json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
     closed, reopened, skipped, errors, deferred = [], [], [], [], []
     try:
         history = pass_history(PASS_DIR.parent, patterns)
-        actions, skipped = stale_actions(listed, patterns, history)
+        actions, skipped = stale_actions(listed, patterns, history, unsurveyed(mother_data))
         acted, errors, deferred = apply_actions(actions, skipped)
         closed = [a for a in acted if a["action"] == "close"]
         reopened = [a for a in acted if a["action"] == "reopen"]
@@ -482,11 +563,13 @@ def main():
     summary += [f"Left issue #{s['issue']} open: {s['reason']}." for s in skipped]
     summary += [f"Could not {e['action']} #{e.get('issue', '?')}: {e['error']}" for e in errors]
     summary += [f"Warning: {w}" for w in warnings]
+    summary.append(" ".join(mother.lines(mother_data)))
     metadata = {"marble.containers": len(containers), "marble.problem_lines": sum(lines.values()),
                 "marble.patterns": len(patterns), "marble.new_patterns": len(opened),
                 "marble.closed_patterns": len(closed),
                 "marble.reopened_patterns": len(reopened),
-                "marble.deferred_patterns": len(deferred)}
+                "marble.deferred_patterns": len(deferred),
+                "marble.reach": reach_metadata(mother_data)}
     if failed is not None:
         summary.append(f"Stopped opening issues after {len(opened)}: {failed}")
         done("fail", "\n".join(summary), metadata)

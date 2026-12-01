@@ -108,6 +108,8 @@ def run_main(root, client, current_ids, dry_run=False):
                            lambda logs_dir: ([{"Names": ["c1"]}], [])), \
          mock.patch.object(survey, "survey",
                            lambda logs_dir, containers: (list(current_ids), {})), \
+         mock.patch.object(survey, "survey_mother",
+                           lambda logs_dir: ({"host": "mother", "reached": True, "commands": []}, [])), \
          mock.patch.object(survey, "forgejo", client.forgejo), \
          mock.patch.object(survey, "forgejo_all", client.forgejo_all), \
          mock.patch.object(survey, "done", stop):

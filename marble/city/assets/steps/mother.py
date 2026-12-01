@@ -1,0 +1,243 @@
+"""mother's part of the survey step (bead home-manager-832c.12.3, ADR-0005).
+
+mother is the Synology DSM NAS. Marble reaches it only as `ssh mother`
+(marble/ssh_config), whose key forces marble/city/assets/host-shell.sh: a
+logged, read-only grammar that exits 96 on anything else. Every command here is
+in that grammar, so a refusal means the grammar on mother changed, not that a
+step asked for more.
+
+collect() runs the commands and returns what it learned plus the reach record:
+each command and its exit status (ADR-0005 decision 7). The grammar has no
+container verb that works on DSM (`podman` is not installed and `docker` is not
+in the grammar), so containers are named as not surveyed rather than guessed.
+The journal of each unit is read with `journalctl -u`; DSM lets only root and
+group `log` read it, so for the read-only user it prints "No journal files were
+found", which is recorded as unreadable, not as a quiet log.
+
+findings() turns the health numbers into stable sentences, which the survey
+handles like log patterns: one Forgejo issue each, closed when they go away.
+lines() renders the Report's mother section from survey/mother.json.
+"""
+import re
+import subprocess
+import time
+
+HOST = "mother"
+UNITS = ("pkg-ContainerManager-dockerd", "sshd", "nginx", "synoscgi")
+JOURNAL_LINES = 200
+CALL_TIMEOUT = 15
+BUDGET = 45  # seconds for all of mother, inside run-step's 270 s; the rest are skipped
+REFUSED = 96
+NO_JOURNAL = "No journal files were found"
+PROOF = ("on mother, `sudo journalctl -t marble-ro --no-pager` "
+         "and ~taohansen/marble-remote.log")
+CONTAINERS_GAP = ("not surveyed: podman is not installed on DSM and docker is not "
+                  "in the read-only grammar")
+
+# Thresholds for findings. A finding's text has no numbers, so it keeps its
+# pattern id (and its issue) while the condition lasts.
+LOAD_PER_CPU = 2.0
+MEM_AVAILABLE_MIN = 0.10
+DISK_USED_MAX = 90
+MOUNTS = ("/", "/volume1")
+
+
+def ssh(command, timeout=CALL_TIMEOUT):
+    """One request through mother's forced command. (exit status, stdout, stderr)."""
+    try:
+        proc = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+                               HOST, command], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", f"timed out after {timeout}s"
+    except OSError as e:
+        return None, "", str(e)
+    return (proc.returncode, proc.stdout.decode(errors="replace"),
+            proc.stderr.decode(errors="replace"))
+
+
+def parse_version(text):
+    kv = dict(re.findall(r'^(\w+)="([^"]*)"', text, re.M))
+    if not kv.get("productversion"):
+        return None
+    version = f"{kv.get('os_name') or 'DSM'} {kv['productversion']}-{kv.get('buildnumber', '?')}"
+    fix = kv.get("smallfixnumber")
+    return f"{version} Update {fix}" if fix and fix != "0" else version
+
+
+def parse_meminfo(text):
+    kb = {k: int(v) for k, v in re.findall(r"^(\w+):\s+(\d+) kB", text, re.M)}
+    keys = ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
+    return {k: kb[k] for k in keys if k in kb} or None
+
+
+def parse_df(text):
+    rows = [line.split() for line in text.strip().splitlines()[1:]]
+    row = next((r for r in rows if len(r) >= 6), None)
+    if row is None:
+        return None
+    try:
+        return {"mount": row[5], "size_kb": int(row[1]), "used_kb": int(row[2]),
+                "avail_kb": int(row[3]), "used_pct": int(row[4].rstrip("%"))}
+    except ValueError:
+        return None
+
+
+def collect(run=ssh, clock=time.monotonic):
+    """Survey mother through the grammar. Stops at the first connection failure
+    (exit 255 or no exit status): a host that refuses the key is not asked again."""
+    start = clock()
+    data = {"host": HOST, "reached": False, "commands": [], "units": {}, "journal": {},
+            "disks": {}, "containers": CONTAINERS_GAP}
+    journals = {}
+    plan = [("version", "cat /etc/VERSION"), ("uptime", "cat /proc/uptime"),
+            ("loadavg", "cat /proc/loadavg"), ("cpuinfo", "cat /proc/cpuinfo"),
+            ("meminfo", "cat /proc/meminfo")]
+    plan += [("df", f"df -P -k {m}") for m in MOUNTS]
+    plan += [("unit", f"systemctl is-active {u}") for u in UNITS]
+    plan += [("journal", f"journalctl -u {u} -n {JOURNAL_LINES} --no-pager") for u in UNITS]
+    for kind, command in plan:
+        if clock() - start > BUDGET:
+            data["commands"].append({"command": command, "exit": None, "skipped": "budget"})
+            continue
+        rc, out, err = run(command)
+        record = {"command": command, "exit": rc}
+        if rc == REFUSED:
+            record["refused"] = err.strip()[-200:]
+        data["commands"].append(record)
+        if rc is None or rc == 255:
+            data["error"] = f"ssh {HOST} {command}: " + (
+                f"exit {rc}" if rc is not None else "no exit status") + (
+                f": {err.strip()[-200:]}" if err.strip() else "")
+            break
+        data["reached"] = True
+        arg = command.split()[-1] if kind in ("df", "unit") else None
+        if kind == "version" and rc == 0:
+            data["version"] = parse_version(out)
+        elif kind == "uptime" and rc == 0 and out.split():
+            data["uptime_s"] = float(out.split()[0])
+        elif kind == "loadavg" and rc == 0 and len(out.split()) >= 3:
+            data["load"] = [float(x) for x in out.split()[:3]]
+        elif kind == "cpuinfo" and rc == 0:
+            data["cpus"] = len(re.findall(r"^processor\s*:", out, re.M)) or None
+        elif kind == "meminfo" and rc == 0:
+            data["memory"] = parse_meminfo(out)
+        elif kind == "df" and rc == 0:
+            disk = parse_df(out)
+            if disk:
+                data["disks"][arg] = disk
+        elif kind == "unit":
+            data["units"][arg] = out.strip() or f"exit {rc}"
+        elif kind == "journal":
+            unit = command.split()[2]
+            if rc != 0:
+                data["journal"][unit] = f"exit {rc}"
+            elif NO_JOURNAL in out + err:  # journalctl says so on stderr
+                data["journal"][unit] = "unreadable"
+            else:
+                data["journal"][unit] = "read"
+                journals[unit] = out
+    data["refused"] = sum(1 for c in data["commands"] if "refused" in c)
+    return data, journals
+
+
+def findings(data):
+    """Health conditions worth an issue, as stable sentences."""
+    if not data.get("reached"):
+        return []
+    found = []
+    for unit, state in data.get("units", {}).items():
+        if state != "active":
+            found.append(f"unit {unit} is not active")
+    load, cpus = data.get("load"), data.get("cpus")
+    if load and cpus and load[2] / cpus > LOAD_PER_CPU:
+        found.append(f"15-minute load average above {LOAD_PER_CPU:g} per CPU")
+    mem = data.get("memory") or {}
+    if mem.get("MemTotal") and "MemAvailable" in mem \
+            and mem["MemAvailable"] / mem["MemTotal"] < MEM_AVAILABLE_MIN:
+        found.append(f"available memory below {MEM_AVAILABLE_MIN:.0%}")
+    for mount, disk in data.get("disks", {}).items():
+        if disk["used_pct"] >= DISK_USED_MAX:
+            found.append(f"filesystem {mount} at or above {DISK_USED_MAX}% used")
+    return found
+
+
+def size(kb):
+    for unit, scale in (("TiB", 1 << 30), ("GiB", 1 << 20), ("MiB", 1 << 10)):
+        if kb >= scale:
+            return f"{kb / scale:.1f} {unit}"
+    return f"{kb} KiB"
+
+
+def reach_line(data):
+    commands = data.get("commands", [])
+    ran = [c for c in commands if "skipped" not in c]
+    ok = sum(1 for c in ran if c.get("exit") == 0)
+    skipped = len(commands) - len(ran)
+    line = (f"- Reach: {len(ran)} commands through marble-host-shell.sh, {ok} exited 0, "
+            f"{data.get('refused', 0)} refused")
+    if skipped:
+        line += f", {skipped} skipped (time budget)"
+    return line + f"; proof {PROOF}."
+
+
+def lines(data, issue_url=None):
+    """The Report's mother section, from survey/mother.json (None: not surveyed)."""
+    if not isinstance(data, dict):
+        return ["mother: not surveyed this pass."]
+    if not data.get("reached"):
+        return [f"mother: not reached, so nothing was surveyed there ({data.get('error') or 'no command ran'}).",
+                reach_line(data)]
+    head = "mother"
+    if data.get("version"):
+        head += f" ({data['version']})"
+    out = [head + ", read only:"]
+    health = []
+    if data.get("uptime_s") is not None:
+        health.append(f"up {data['uptime_s'] / 86400:.1f} days")
+    if data.get("load"):
+        load = ", ".join(f"{x:.2f}" for x in data["load"])
+        health.append(f"load {load}" + (f" on {data['cpus']} CPUs" if data.get("cpus") else ""))
+    mem = data.get("memory") or {}
+    if mem.get("MemTotal") and "MemAvailable" in mem:
+        health.append(f"{size(mem['MemAvailable'])} of {size(mem['MemTotal'])} memory available")
+    if mem.get("SwapTotal"):
+        health.append(f"swap {size(mem['SwapTotal'] - mem.get('SwapFree', 0))} of "
+                      f"{size(mem['SwapTotal'])} used")
+    if health:
+        out.append("- " + "; ".join(health) + ".")
+    disks = data.get("disks") or {}
+    if disks:
+        out.append("- Disk: " + "; ".join(
+            f"{m} {d['used_pct']}% used ({size(d['avail_kb'])} free)" for m, d in disks.items()) + ".")
+    units = data.get("units") or {}
+    if units:
+        active = [u for u, s in units.items() if s == "active"]
+        other = [f"{u} {s}" for u, s in units.items() if s != "active"]
+        parts = ([", ".join(active) + " active"] if active else []) + other
+        out.append("- Units: " + "; ".join(parts) + ".")
+    out.append(f"- Containers: {data.get('containers') or CONTAINERS_GAP}.")
+    journal = data.get("journal") or {}
+    if journal:
+        unreadable = [u for u, s in journal.items() if s == "unreadable"]
+        if len(unreadable) == len(journal):
+            out.append("- Journal: not readable by the read-only user (DSM journald is root and "
+                       "group log only), so no log patterns.")
+        else:
+            read = [u for u, s in journal.items() if s == "read"]
+            line = (f"- Journal: read {len(read)} of {len(journal)} units, "
+                    f"{data.get('problem_lines', 0)} problem lines, "
+                    f"{data.get('patterns', 0)} patterns")
+            rest = [f"{u} {s}" for u, s in journal.items() if s != "read"]
+            out.append(line + (f" ({'; '.join(rest)})" if rest else "") + ".")
+    found = data.get("findings") or []
+    if found:
+        out.append("- Findings: " + "; ".join(
+            f["text"] + (f" ({issue_url(f['issue'])})" if issue_url and isinstance(f.get("issue"), int)
+                         else "") for f in found) + ".")
+    else:
+        out.append("- Findings: none.")
+    if data.get("error"):
+        out.append(f"- Stopped early: {data['error']}.")
+    out.append(reach_line(data))
+    return out
