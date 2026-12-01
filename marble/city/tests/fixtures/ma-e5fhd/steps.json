@@ -1,0 +1,5 @@
+[
+ {"id": "ma-k5ukt", "metadata": {"gc.root_bead_id": "ma-e5fhd", "marble.step": "deploy", "marble.change": "c1", "gc.outcome": "fail"}},
+ {"id": "ma-3g4r6", "metadata": {"gc.root_bead_id": "ma-e5fhd", "marble.step": "undo", "marble.change": "c1", "gc.outcome": "fail"}},
+ {"id": "ma-5ml3m", "metadata": {"gc.root_bead_id": "ma-e5fhd", "marble.step": "verify", "gc.outcome": "fail"}}
+]

@@ -1,0 +1,16 @@
+{
+ "claims": {
+  "files": [
+   "LOGSEQ-SYNC-REPAIR.md",
+   "check-logseq-native-snapshot.cjs",
+   "check-logseq-native-snapshot.test.cjs",
+   "check-logseq-sync.cjs",
+   "check-logseq-sync.test.cjs"
+  ],
+  "units": []
+ },
+ "failed_units": [
+  "mother-recovery-checkpoint.service"
+ ],
+ "unhealthy_containers": []
+}

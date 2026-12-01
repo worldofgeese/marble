@@ -205,7 +205,7 @@ check = "{item.check}"
 [[steps]]
 id = "verify"
 title = "Verify: nothing broke during the pass"
-description = "assets/steps/verify.py: failed units and unhealthy containers against the context step."
+description = "assets/steps/verify.py: failed units and unhealthy containers against the context step; a failure from before the pass that no change touched is listed, not failed."
 needs = ["plan"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "verify" }
 

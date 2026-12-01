@@ -371,6 +371,20 @@ def quota_recovery_line(root_meta):
             "model was left, so the pass did no more model work.")
 
 
+def preexisting_line(steps):
+    """The line naming units and containers that were already failed before the
+    pass and that no change touched, from verify's marble.preexisting
+    (home-manager-832c.11.32), or None. They did not fail the pass."""
+    names = sorted({n.strip() for step in steps
+                    if (step.get("metadata") or {}).get("marble.step") == "verify"
+                    for n in str((step.get("metadata") or {}).get("marble.preexisting") or "").split(",")
+                    if n.strip()})
+    if not names:
+        return None
+    return ("Already failed before the pass began, not caused by it and not failing it: "
+            + ", ".join(names) + ".")
+
+
 def request_failures(steps, fails):
     """Include changes that were dropped or rolled back, not just failed steps."""
     failures = list(fails)
@@ -487,6 +501,9 @@ def main():
         ranked = ranking_line(PASS_DIR)
         if ranked:
             body += ["", ranked]
+        preexisting = preexisting_line(steps)
+        if preexisting:
+            body += ["", preexisting]
         if stalled:
             body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
         if recovered:
@@ -521,6 +538,8 @@ def main():
     summary = (f"{len([l for l in lines if l.startswith('- ') and not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
+    if preexisting_line(steps):
+        summary += " " + preexisting_line(steps)
     if request:
         summary = (f"Request #{request}: " + (unanswered or "answered and closed") + ". ") + summary
     if recovered:

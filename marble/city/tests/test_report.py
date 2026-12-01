@@ -739,6 +739,58 @@ class TestSelfFiled(unittest.TestCase):
         self.assertIn(report.SELF_LABEL, prompt)
         self.assertIn("gc.root_bead_id", prompt)
 
+class TestPreexisting(unittest.TestCase):
+    """The Report names failures that verify found from before the pass
+    (home-manager-832c.11.32, pass ma-e5fhd)."""
+
+    def test_line_from_verify_metadata(self):
+        steps = [{"metadata": {"marble.step": "verify", "gc.outcome": "pass",
+                               "marble.preexisting": "mother-recovery-checkpoint.service"}},
+                 {"metadata": {"marble.step": "deploy", "marble.preexisting": "ignored.service"}}]
+        self.assertEqual(report.preexisting_line(steps),
+                         "Already failed before the pass began, not caused by it and not failing it: "
+                         "mother-recovery-checkpoint.service.")
+
+    def test_no_line_without_preexisting(self):
+        self.assertIsNone(report.preexisting_line([{"metadata": {"marble.step": "verify", "marble.preexisting": ""}}]))
+        self.assertIsNone(report.preexisting_line([]))
+
+
+    @patch.object(report, "limits_lines", return_value=["Limits widened: none."])
+    @patch.object(report, "bd_json")
+    @patch.object(report, "mail")
+    @patch.object(report, "forgejo")
+    @patch.object(report, "done")
+    @patch.object(report, "previous_failed", return_value=False)
+    @patch.object(report, "PASS", "ma-current")
+    @patch.object(report, "PASS_DIR", Path("/tmp/test-pass"))
+    @patch("pathlib.Path.read_text", return_value='{"answer": "test answer"}')
+    @patch("json.loads", side_effect=[
+        {"answer": "test answer"},
+        {"claims": {"files": [], "units": []}},
+        []
+    ])
+    @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
+    @patch.object(report, "holds_lines", return_value=[])
+    @patch.object(report, "served_line", return_value=None)
+    def test_report_lists_preexisting_failures(self, mock_holds, mock_served, mock_mother, mock_json_loads, mock_read_text, mock_prev_failed, mock_done, mock_forgejo, mock_mail, mock_bd_json, mock_limits):
+        """The Report names verify's pre-existing failures (home-manager-832c.11.32)."""
+        mock_bd_json.side_effect = [
+            [{"id": "ma-current", "metadata": {"marble.model": "test-model"}}],
+            [{"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "applied",
+                           "marble.change": "c1", "marble.title": "test change"},
+              "close_reason": "deployed", "notes": "deployed"},
+             {"metadata": {"marble.step": "verify", "gc.outcome": "pass",
+                           "marble.preexisting": "mother-recovery-checkpoint.service"}}],
+            [],
+        ]
+        report.main()
+        bodies = [c[0][1] for c in mock_mail.call_args_list if c[0][0].startswith("Report for pass")]
+        self.assertEqual(len(bodies), 1)
+        self.assertIn("Already failed before the pass began, not caused by it and not failing it: "
+                      "mother-recovery-checkpoint.service.", bodies[0])
+        self.assertIn("mother-recovery-checkpoint.service", mock_done.call_args[0][1])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
