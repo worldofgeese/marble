@@ -160,8 +160,9 @@ class StaggerTest(unittest.TestCase):
         plan = zerobyte.load_schedule_plan(SCHEDULES)
         last = plan["jobs"][-1]["cron"].split()
         self.assertLess(int(last[1]), zerobyte.NIGHT_END_HOUR)
-        # The dumps this burst reads are written 00:30-00:50 UTC (01:30-01:50
-        # local), so the first slot must still be after them.
+        # The dumps this burst reads are written 23:30-00:50 UTC (the logical
+        # dump before and with podman auto-update, Garage 00:45, Dolt 00:50),
+        # so the first slot must still be after them.
         self.assertGreaterEqual(plan["startHour"], 2)
 
     def test_the_file_declares_every_live_daily_job(self):

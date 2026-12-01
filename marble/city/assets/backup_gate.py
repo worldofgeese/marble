@@ -23,9 +23,10 @@ What it does not prove: that the backup restores, or that any artifact inside
 the snapshot is readable. `assets/zerobyte.py verify` reads the artifacts back
 byte for byte, which is far too slow for a step that run-step.py stops at 270 s;
 that proof belongs to the migration workflow (ticket home-manager-832c.8.4).
-The database dump inside "Database Logical Backups - Daily" is written at 00:30
-UTC and copied at 03:18 UTC, so the snapshot time is an upper bound on the
-dump's own time, not its exact time.
+The database dump inside "Database Logical Backups - Daily" is written at 23:30
+UTC and again just before podman auto-update (00:00-00:15 UTC), and copied in
+Zerobyte's night slots, so the snapshot time is an upper bound on the dump's own
+time, not its exact time.
 
 The time to beat is the last commit on main that touched the bundle or the
 unit's systemd file, not the section's own last change: git cannot attribute a
@@ -47,9 +48,14 @@ message says which job and which time.
 
 One gap, named here so nobody reads more into a pass than it proves: a unit
 with AutoUpdate=registry moves its image under podman auto-update at night,
-outside any Marble step. This gate sees only what Marble deploys. The
-pre-update decision (ticket home-manager-832c.7.2) and its holds (ticket
-home-manager-832c.6.3) cover that window.
+outside any Marble step. This gate sees only what Marble deploys. On the host,
+systemd/user/podman-auto-update.service.d/20-backup-first.conf (ticket
+home-manager-832c.8.8) makes every auto-update write a fresh logical dump first
+and skips the whole update when that dump fails; that covers the PostgreSQL and
+redis data only, locally, with the offsite copy still after the update. The
+pre-update decision (ticket home-manager-832c.7.2), its holds (ticket
+home-manager-832c.6.3) and the per-unit fresh backup (ticket
+home-manager-832c.8.3) cover the rest of that window.
 
 Exit codes are the deploy step's; this module only raises Unavailable for
 infrastructure (no key, no answer, an unreadable answer) so a broken API can
