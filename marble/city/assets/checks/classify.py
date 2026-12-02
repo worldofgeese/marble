@@ -113,12 +113,6 @@ RETIRED = {"version-bump":
 DATABASES = ("postgres", "redis", "timescale", "pgvector", "mysql", "mariadb")
 FLOATING = {"latest", "main", "master", "stable", "lts", "current", "edge", "rolling",
             "nightly", "dev"}
-# Per-image documented floating tags: numeric major/minor tags that are true
-# floating tags for that image (they share a digest with a specific release tag).
-# forgejo runner: tag 13 and 13.3.0 share digest sha256:99467ac759767c1e47088d766dc452d70a64cd737b077e9a374cf97927c2f015
-PER_IMAGE_FLOATING = {
-    "data.forgejo.org/forgejo/runner": {"13", "13.0", "13.1", "13.2", "13.3"},
-}
 FACTORY_IMAGE = "marble/Containerfile"
 BUNDLE = "openclaw.quadlets"
 ASSETS = Path(__file__).resolve().parents[1]
@@ -356,12 +350,8 @@ def is_database(facts):
     return any(name in image for name in DATABASES)
 
 
-def floating(tag, image_base_name=""):
-    if tag in FLOATING or "{" in tag or "$" in tag:
-        return True
-    if image_base_name in PER_IMAGE_FLOATING:
-        return tag in PER_IMAGE_FLOATING[image_base_name]
-    return False
+def floating(tag):
+    return tag in FLOATING or "{" in tag or "$" in tag
 
 
 def text_of(change):
@@ -977,7 +967,7 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     problems += check_problems(label, check, repo)
 
     found = refs(text, units)
-    floats = {(unit_of(name, units) or name) for name, tag in found if floating(tag, name.lower())}
+    floats = {(unit_of(name, units) or name) for name, tag in found if floating(tag)}
     for name, tag in found:
         unit = unit_of(name, units)
         facts = units.get(unit) or {}
@@ -989,7 +979,7 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
                             "A database image needs the marble-migration workflow (Phase 4), which "
                             "is not built yet, so plan no such change.")
             continue
-        if floating(tag, name.lower()) or cls == "hold":
+        if floating(tag) or cls == "hold":
             continue
         if (unit or name) in floats:
             continue  # the same image also appears floating: this is a move to a float
