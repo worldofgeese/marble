@@ -17,6 +17,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+from workflows import deadline  # noqa: E402
+
+ORDER_TIMEOUT = 180  # orders/model-bench.toml timeout: every call below shares it
+
 OUT_FILE = Path("/srv/marble/model-bench.json")
 CITY = Path("/srv/marble/city")
 DEFAULT_MODELS = [
@@ -140,4 +146,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
     sys.exit(main())

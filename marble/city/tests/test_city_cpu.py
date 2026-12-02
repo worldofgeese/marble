@@ -29,7 +29,9 @@ class IdleCpuKnobs(unittest.TestCase):
     def test_the_skip_keeps_the_existing_entries(self):
         skip = city()["orders"]["skip"]
         self.assertIn("mol-dog-stale-db", skip)
-        self.assertIn("binding-snapshot", skip)
+        # binding-snapshot was lifted when the factory moved to Gas City edge
+        # with commit-aligned packs (beads home-manager-832c.9.1 and .15.7).
+        self.assertNotIn("binding-snapshot", skip)
 
     def test_the_nudge_poller_runs_slower_than_the_2s_default(self):
         interval = city()["session"]["nudge_poll_interval"]

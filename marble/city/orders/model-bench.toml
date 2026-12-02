@@ -3,7 +3,7 @@
 # free models, writing /srv/marble/model-bench.json for pick-model.py.
 [order]
 description = "Benchmark free models on a real-task JSON micro-probe"
-exec = "python3 $CITY_ROOT/assets/model-bench.py"
+exec = "assets/model-bench.py"
 trigger = "cooldown"
 interval = "24h"
 timeout = "180s"
