@@ -61,6 +61,7 @@ it, which stops any runtime, closes the bead and releases its work to a new
 session, so the step runs again. The step's bead, the event
 marble.session.interrupted_close and the order's output record it.
 """
+import hashlib
 import importlib.util
 import json
 import re
@@ -76,6 +77,11 @@ from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
 MINUTES = 6  # the longest quiet time of a working model step was about 4 minutes
 QUIET = timedelta(minutes=MINUTES)
+# Hard wall-clock cap for a single model step (home-manager-832c.11.39): a free
+# model that keeps trickling tool calls never hits QUIET and can otherwise jam
+# a pass for 8+ hours and block the next scheduled window.
+MAX_STEP_MINUTES = 60
+MAX_STEP = timedelta(minutes=MAX_STEP_MINUTES)
 NUDGES = 2
 OPENCODE_DB = Path.home() / ".local/share/opencode/opencode.db"
 PASSES = Path("/srv/marble/passes")
@@ -161,7 +167,41 @@ def nudge(step, count, now):
     return sent
 
 
-def end_model_work(step, root, name, now, stalled=None):
+def classify_check_passed(root):
+    """True when <pass>/classify-check.json passed for the current classify.json."""
+    pass_dir = PASSES / root
+    plan = pass_dir / "classify.json"
+    check = pass_dir / "classify-check.json"
+    if not (plan.exists() and check.exists()):
+        return False
+    try:
+        data = json.loads(check.read_text())
+        if not (isinstance(data, dict) and data.get("ok") is True and not data.get("problems")):
+            return False
+        expected = data.get("plan_sha256")
+        if expected:
+            actual = hashlib.sha256(plan.read_bytes()).hexdigest()
+            if actual != expected:
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def finish_checked_classify(step, root, now, reason):
+    """Close a classify step whose classify-check.json already passed."""
+    for sid in sessions():
+        run("gc", "session", "close", sid)
+    note = (f"{now:%H:%M} UTC: classify-check.json already passed for {root}, but the model "
+            f"did not close {step['id']} ({reason}). Closed the session and step bead so the "
+            "pass can advance with the verified classify.json.")
+    run("bd", "update", root, "--append-notes", note)
+    run("bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--append-notes", note)
+    run("bd", "close", step["id"], "--force", "--reason", f"Completed: {reason}")
+    return note
+
+
+def end_model_work(step, root, name, now, stalled=None, reason=None):
     """Stop the model, undo what it left, close the pass's model steps. stalled:
     the step that ended the pass's model work before, if any."""
     for sid in sessions():
@@ -202,15 +242,15 @@ def end_model_work(step, root, name, now, stalled=None):
             classify.replace(pass_dir / "classify.stalled.json")
         classify.write_text('{"changes": []}\n')
         undo = "classify.json now plans no change (the model's file is classify.stalled.json)"
-    why = f"the model stopped answering in {stalled or name}"
-    gave = "" if stalled else f" It gave no answer for {MINUTES} minutes after {NUDGES} nudges."
+    why = reason or f"the model stopped answering in {stalled or name}"
+    gave = "" if (stalled or reason) else f" It gave no answer for {MINUTES} minutes after {NUDGES} nudges."
     note = f"{now:%H:%M} UTC: {why}.{gave} {undo}. The pass does no more model work."
     args = ["bd", "update", root, "--append-notes", note]
     for kv in root_meta:
         args += ["--set-metadata", kv]
     run(*args)
     run("bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--append-notes", note)
-    run("bd", "close", step["id"], "--reason", f"Ended: {why}")
+    run("bd", "close", step["id"], "--force", "--reason", f"Ended: {why}")
     skip_model_steps(root, why)
     return note
 
@@ -463,9 +503,19 @@ def main():
         recovered = parse(meta[RECOVERED_AT_KEY]) if meta.get(RECOVERED_AT_KEY) else None
         quiet_since = max(t for t in (started, wrote, nudged, recovered) if t)
         quiet = now - quiet_since
+        elapsed = now - started
         stalled = (shown.get("metadata") or {}).get("marble.stalled")
+        is_classify = not meta.get("marble.change")
         if stalled:  # a model step that came ready after the end of the pass's model work
             acted.append(f"{step['id']}: " + end_model_work(step, root, name, now, stalled))
+        elif is_classify and classify_check_passed(root) and (quiet >= QUOTA_QUIET or elapsed >= MAX_STEP):
+            acted.append(f"{step['id']}: " + finish_checked_classify(
+                step, root, now,
+                f"elapsed {int(elapsed.total_seconds() // 60)}m, quiet {int(quiet.total_seconds() // 60)}m"))
+        elif elapsed >= MAX_STEP:
+            acted.append(f"{step['id']}: " + end_model_work(
+                step, root, name, now,
+                reason=f"exceeded the {MAX_STEP_MINUTES}-minute wall-clock budget in {name}"))
         elif quiet < QUOTA_QUIET:
             continue
         else:
