@@ -149,3 +149,16 @@ source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
 version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
 [rigs.imports.gcreq]
 source = "./packs/gc-formula-requires"
+
+[storage]
+[storage.classes]
+work = "work"
+graph = "infra"
+sessions = "infra"
+messaging = "infra"
+orders = "infra"
+nudges = "infra"
+[storage.bindings]
+[storage.bindings.infra]
+provider = "sqlite-beads"
+path = ".gc/store"
