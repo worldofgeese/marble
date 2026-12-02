@@ -442,9 +442,22 @@ class RehearsalExclusionTest(StubRehearsal):
         read = set(re.findall(r"/run/secrets/([A-Za-z0-9_]+)", entry))
         self.assertIn("marble_forgejo_token", read)
         start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
-        mounted = set(re.findall(r"--secret ([A-Za-z0-9_]+),", start))
+        mounted = {target or name for name, target in
+                   re.findall(r"--secret ([A-Za-z0-9_]+)(?:,target=([A-Za-z0-9_]+))?,", start)}
         self.assertLessEqual(read, mounted)
         self.assertNotIn("factory_forgejo_token", REHEARSE)
+
+    def test_rehearsal_mounts_the_same_forgejo_secret_as_the_quadlet(self):
+        # The quadlet mounts marble_forgejo_admin_token at marble_forgejo_token;
+        # the old marble_forgejo_token secret is revoked and removed (bead
+        # home-manager-832c.12.25.1), so naming it would fail podman run.
+        repo = Path(__file__).resolve().parents[3]
+        quadlets = (repo / "openclaw.quadlets").read_text()
+        self.assertIn("Secret=marble_forgejo_admin_token,type=mount,target=marble_forgejo_token,",
+                      quadlets)
+        start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("--secret marble_forgejo_admin_token,target=marble_forgejo_token,", start)
+        self.assertNotRegex(start, r"--secret marble_forgejo_token,")
 
     def test_image_entrypoint_is_the_checkout_entrypoint(self):
         # The Containerfile bakes marble/entrypoint.sh at the path the quadlet

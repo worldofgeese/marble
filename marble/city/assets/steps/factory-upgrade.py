@@ -116,10 +116,12 @@ start() {
   # system"). The live cache is never written.
   # The image's entrypoint (marble/entrypoint.sh) reads marble_forgejo_token at
   # every start, as the quadlet mounts it, so the rehearsal starts the image the
-  # way the factory does (bead home-manager-832c.12.20).
+  # way the factory does (bead home-manager-832c.12.20). Like the quadlet, it
+  # mounts Podman secret marble_forgejo_admin_token at that path (ADR-0007,
+  # bead home-manager-832c.12.25.1: the older marble_forgejo_token is revoked).
   podman run -d --name $c --network none --init -e OPENCODE_CONFIG=/srv/marble/city/opencode.json \
     --secret factory_omniroute_api_key,uid=1000,gid=1000,mode=0400 \
-    --secret marble_forgejo_token,uid=1000,gid=1000,mode=0400 \
+    --secret marble_forgejo_admin_token,target=marble_forgejo_token,uid=1000,gid=1000,mode=0400 \
     -v $c-home:/home/marble -v $c-work:/srv/marble \
     -v "$home_data/.gc/cache:/home/marble/.gc/cache:O" "$1" >/dev/null && podman exec $c sh -c "$health" 2>/dev/null
 }
