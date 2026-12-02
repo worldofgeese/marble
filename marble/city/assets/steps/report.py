@@ -51,7 +51,6 @@ import holds as holdlib  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import model_rank  # noqa: E402
-import self_expand  # noqa: E402
 
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 CITY = str(Path(__file__).resolve().parents[2])
@@ -671,8 +670,6 @@ def main():
         opened = json.loads((PASS_DIR / "survey" / "opened.json").read_text())
     except (OSError, ValueError):
         opened = []
-    if not DRY_RUN:
-        self_expand.file_gaps(PASS, PASS_DIR, lister=bd_json, creator=bd_json)
     self_filed = self_filed_line(PASS)
     fails = failing(root_meta, steps)
     recovered = quota_recovery_line(root_meta)
