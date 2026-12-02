@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Generate a living cross-host topology map (fleet-map.json and FLEET.md).
+
+ADR-0008 / home-manager-832c.15.5: keeps one machine-generated ground truth
+across loving-kypris, mother, paphos, Forgejo repos, and Gas City rigs.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+OUT_DIR = Path(os.environ.get("MARBLE_STATE_DIR", "/srv/marble"))
+CITY = Path(os.environ.get("MARBLE_CITY", "/srv/marble/city"))
+FORGEJO_BASE = os.environ.get("MARBLE_FORGEJO_BASE", "https://paphos.hound-celsius.ts.net/api/v1")
+FORGEJO_TOKEN_PATH = Path(os.environ.get("MARBLE_FORGEJO_TOKEN_PATH", "/run/secrets/marble_forgejo_token"))
+
+
+def run_cmd(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return 124, "", str(e)
+
+
+def probe_loving_kypris() -> dict:
+    rc, out, err = run_cmd([
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "host",
+        "podman ps --format '{{.Names}}\t{{.Status}}' </dev/null",
+    ])
+    containers = []
+    if rc == 0 and out:
+        for line in out.splitlines():
+            parts = line.split("\t", 1)
+            containers.append({"name": parts[0], "status": parts[1] if len(parts) > 1 else ""})
+    return {"reachable": rc == 0, "containers": containers, "error": err if rc != 0 else ""}
+
+
+def probe_mother() -> dict:
+    rc, out, err = run_cmd([
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother",
+        "docker ps --format '{{.Names}}\t{{.Status}}' && echo '---COMPOSE---' && docker compose ls --format json",
+    ])
+    containers, compose = [], []
+    if rc == 0 and out:
+        ps_part, _, compose_part = out.partition("---COMPOSE---")
+        for line in ps_part.strip().splitlines():
+            parts = line.split("\t", 1)
+            containers.append({"name": parts[0], "status": parts[1] if len(parts) > 1 else ""})
+        if compose_part.strip():
+            try:
+                raw = json.loads(compose_part.strip())
+                if isinstance(raw, list):
+                    compose = [
+                        {"name": c.get("Name", ""), "status": c.get("Status", ""), "config_files": c.get("ConfigFiles", "")}
+                        for c in raw if isinstance(c, dict)
+                    ]
+            except json.JSONDecodeError:
+                pass
+    return {"reachable": rc == 0, "containers": containers, "compose": compose, "error": err if rc != 0 else ""}
+
+
+def probe_paphos() -> dict:
+    rc, out, err = run_cmd([
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "paphos",
+        "hostname && systemctl list-units --type=service --state=failed --no-legend --no-pager",
+    ])
+    lines = out.splitlines() if rc == 0 and out else []
+    hostname = lines[0].strip() if lines else "paphos"
+    failed = [l.split()[0] for l in lines[1:] if l.strip()]
+    return {"reachable": rc == 0, "hostname": hostname, "failed_units": failed, "error": err if rc != 0 else ""}
+
+
+def probe_forgejo_repos() -> list[dict]:
+    if not FORGEJO_TOKEN_PATH.exists():
+        return []
+    tok = FORGEJO_TOKEN_PATH.read_text().strip()
+    req = urllib.request.Request(
+        f"{FORGEJO_BASE}/users/kypris/repos?limit=50",
+        headers={"Authorization": f"token {tok}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode())
+        return [
+            {
+                "full_name": r.get("full_name", ""),
+                "private": bool(r.get("private", False)),
+                "default_branch": r.get("default_branch", "main"),
+                "updated_at": r.get("updated_at", ""),
+            }
+            for r in data if isinstance(r, dict)
+        ]
+    except Exception:
+        return []
+
+
+def probe_rigs() -> list[str]:
+    rc, out, _ = run_cmd(["gc", "--city", str(CITY), "rig", "list"])
+    if rc != 0:
+        return []
+    rigs = []
+    for line in out.splitlines():
+        if line.startswith("  ") and not line.startswith("    ") and line.rstrip().endswith(":"):
+            rigs.append(line.strip().rstrip(":"))
+    return rigs
+
+
+def render_markdown(fleet: dict) -> str:
+    lines = [
+        "# Marble Living Fleet Topology Map",
+        "",
+        f"Generated: `{fleet['generated_at']}`",
+        "",
+        "## Gas City Rigs",
+    ]
+    for rig in fleet.get("rigs") or ["(none discovered)"]:
+        lines.append(f"- `{rig}`")
+
+    lk = fleet["hosts"]["loving-kypris"]
+    lines += ["", f"## loving-kypris (reachable: `{lk['reachable']}`, containers: {len(lk['containers'])})"]
+    for c in lk["containers"][:40]:
+        lines.append(f"- `{c['name']}` — {c['status']}")
+
+    mo = fleet["hosts"]["mother"]
+    lines += ["", f"## mother (reachable: `{mo['reachable']}`, containers: {len(mo['containers'])}, compose stacks: {len(mo['compose'])})"]
+    for s in mo["compose"]:
+        lines.append(f"- Compose `{s['name']}` ({s['status']}): `{s['config_files']}`")
+    for c in mo["containers"][:30]:
+        lines.append(f"- `{c['name']}` — {c['status']}")
+
+    pa = fleet["hosts"]["paphos"]
+    lines += ["", f"## paphos (reachable: `{pa['reachable']}`, failed units: {len(pa['failed_units'])})"]
+    if pa["failed_units"]:
+        for u in pa["failed_units"]:
+            lines.append(f"- FAILED: `{u}`")
+    else:
+        lines.append("- All systemd services healthy.")
+
+    repos = fleet.get("forgejo_repos") or []
+    lines += ["", f"## Forgejo Repositories (`kypris/*`, {len(repos)})"]
+    for r in repos:
+        vis = "private" if r["private"] else "public"
+        lines.append(f"- `{r['full_name']}` ({vis}, default `{r['default_branch']}`)")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_fleet_map() -> dict:
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "rigs": probe_rigs(),
+        "hosts": {
+            "loving-kypris": probe_loving_kypris(),
+            "mother": probe_mother(),
+            "paphos": probe_paphos(),
+        },
+        "forgejo_repos": probe_forgejo_repos(),
+    }
+
+
+def main() -> int:
+    fleet = build_fleet_map()
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "fleet-map.json").write_text(json.dumps(fleet, indent=2) + "\n")
+    (OUT_DIR / "FLEET.md").write_text(render_markdown(fleet))
+    print(f"fleet-map: wrote {OUT_DIR / 'fleet-map.json'} and {OUT_DIR / 'FLEET.md'} "
+          f"(rigs={len(fleet['rigs'])}, repos={len(fleet['forgejo_repos'])})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

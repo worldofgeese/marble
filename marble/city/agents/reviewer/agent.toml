@@ -1,0 +1,10 @@
+# Marble's adversarial reviewer (ADR-0008, home-manager-832c.15.2):
+# Lean read-only specialist role that reviews risky plans and diffs
+# (openclaw.quadlets, marble/city/, mother-stack, paphos) before deploy.
+scope = "city"
+nudge = "Check your hook for a review step."
+idle_timeout = "15m"
+min_active_sessions = 0
+max_active_sessions = 1
+install_agent_hooks = ["opencode"]
+env = { BEADS_DIR = "/srv/marble/city/.beads" }

@@ -148,8 +148,11 @@ def last_write(since):
     return datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
 
 
-def sessions():
-    listing = json.loads(run("gc", "session", "list", "--json", "--template", "maintainer") or "{}")
+MODEL_AGENTS = ("maintainer", "reviewer", "scout")
+
+
+def sessions(agent="maintainer"):
+    listing = json.loads(run("gc", "session", "list", "--json", "--template", agent) or "{}")
     return [s["id"] for s in listing.get("sessions") or [] if not s.get("closed")]
 
 
@@ -473,9 +476,10 @@ def main():
     # A step in progress, and a ready one: a model that stops answering at the
     # session's first call never claims its step.
     for listing in (["list", "--status", "in_progress"], ["ready"]):
-        out = run("bd", *listing, "--json", "--limit", "0",
-                  "--metadata-field", "gc.run_target=maintainer").strip()
-        steps += json.loads(out) if out else []
+        for agent in MODEL_AGENTS:
+            out = run("bd", *listing, "--json", "--limit", "0",
+                      "--metadata-field", f"gc.run_target={agent}").strip()
+            steps += json.loads(out) if out else []
     for step in {s["id"]: s for s in steps}.values():
         step["metadata"] = meta = step.get("metadata") or {}
         root = meta.get("gc.root_bead_id")

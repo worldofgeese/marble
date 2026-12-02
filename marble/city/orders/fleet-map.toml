@@ -1,0 +1,10 @@
+# Living cross-host topology map (ADR-0008, home-manager-832c.15.5):
+# Refreshes /srv/marble/fleet-map.json and /srv/marble/FLEET.md every 6 hours
+# across loving-kypris, mother, paphos, Forgejo repos, and Gas City rigs.
+[order]
+description = "Refresh the living cross-host topology map (fleet-map.json and FLEET.md)"
+trigger = "cooldown"
+interval = "6h"
+exec = "assets/fleet-map.py"
+timeout = "180s"
+schema = 1

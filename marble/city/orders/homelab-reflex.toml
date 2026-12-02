@@ -1,0 +1,11 @@
+# Event-driven homelab reflex (ADR-0008, home-manager-832c.15.4):
+# Any probe, watchdog, or host alert can emit:
+#   gc --city /srv/marble/city event emit homelab.fault --subject "<host/unit>" --payload '{"host":"...","kind":"..."}'
+# Gas City fires this order within seconds and routes diagnosis to the lean `scout` agent.
+[order]
+description = "Fast scout reflex when a homelab.fault event fires"
+trigger = "event"
+on = "homelab.fault"
+formula = "homelab-reflex"
+cooldown = "10m"
+schema = 1

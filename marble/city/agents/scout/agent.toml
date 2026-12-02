@@ -1,0 +1,10 @@
+# Marble's fast diagnostic scout (ADR-0008, home-manager-832c.15.2 / 15.4):
+# Lean read-only specialist role for fast event-driven homelab reflexes
+# (container crashloop, OOM, disk pressure, host unreachable).
+scope = "city"
+nudge = "Check your hook for a scout reflex."
+idle_timeout = "10m"
+min_active_sessions = 0
+max_active_sessions = 1
+install_agent_hooks = ["opencode"]
+env = { BEADS_DIR = "/srv/marble/city/.beads" }

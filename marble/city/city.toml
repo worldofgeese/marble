@@ -144,3 +144,13 @@ source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
 version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
 [rigs.imports.gcreq]
 source = "./packs/gc-formula-requires"
+
+[[rigs]]
+name = "mother-stack"
+default_branch = "main"
+[rigs.imports]
+[rigs.imports.gc]
+source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
+version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
+[rigs.imports.gcreq]
+source = "./packs/gc-formula-requires"
