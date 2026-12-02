@@ -167,7 +167,7 @@ class StepCase(unittest.TestCase):
 
 
 class RewriteTest(StepCase):
-    def test_pre_update_rewrites_exact_five_version_lines(self):
+    def test_pre_update_rewrites_exact_six_version_lines(self):
         before = {rel: text.splitlines(keepends=True) for rel, text in self.snapshot().items()}
         result = self.run_step()
         self.assertEqual(result.outcome, "pass")
@@ -189,7 +189,7 @@ class RewriteTest(StepCase):
                 name = pin_lines[lineno]
                 sha = NEW_GC if name == "gascity" else NEW_PACKS
                 self.assertEqual(new, f'version = "sha:{sha}"' + old[len(old.rstrip("\r\n")):])
-        self.assertEqual(len(changed), 5)
+        self.assertEqual(len(changed), 6)
         self.assertIn(NEW_GC, (self.clone / "marble/city/packs.lock").read_text())
         self.assertIn(NEW_PACKS, (self.clone / "marble/city/packs.lock").read_text())
 

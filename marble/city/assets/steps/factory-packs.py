@@ -46,7 +46,7 @@ PRE_UPDATE = {"pre-update", "pre_update", "preupdate"}
 # refresh; the order of the pins is the stable part of the contract.
 PINS = {
     "marble/city/pack.toml": ("gascity", "gascity", "gascity-packs"),
-    "marble/city/city.toml": ("gascity-packs", "gascity-packs"),
+    "marble/city/city.toml": ("gascity-packs", "gascity-packs", "gascity-packs"),
 }
 COMMIT_FILES = (*PINS, "marble/city/packs.lock")
 NET_TIMEOUT = 60

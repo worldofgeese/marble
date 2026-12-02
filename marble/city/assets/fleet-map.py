@@ -9,9 +9,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+from workflows import deadline  # noqa: E402
+
+ORDER_TIMEOUT = 180  # orders/fleet-map.toml timeout: every call below shares it
 
 OUT_DIR = Path(os.environ.get("MARBLE_STATE_DIR", "/srv/marble"))
 CITY = Path(os.environ.get("MARBLE_CITY", "/srv/marble/city"))
@@ -174,4 +181,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
     raise SystemExit(main())
