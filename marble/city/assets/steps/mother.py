@@ -1,20 +1,19 @@
-"""mother's part of the survey step (bead home-manager-832c.12.3, ADR-0005).
+"""mother's part of the survey step (beads home-manager-832c.12.3, .12.26; ADR-0007).
 
-mother is the Synology DSM NAS. Marble reaches it only as `ssh mother`
-(marble/ssh_config), whose key forces marble/city/assets/host-shell.sh: a
-logged, read-only grammar that exits 96 on anything else. Every command here is
-in that grammar, so a refusal means the grammar on mother changed, not that a
-step asked for more.
+mother is the Synology DSM NAS. Marble reaches it via `ssh mother`
+(marble/ssh_config) as `taohansen` (passwordless sudo, group `docker`) through
+the logging shim `marble/city/assets/host-shell.sh`, which records every
+request and runs it unchanged with no command filter (ADR-0007).
 
-collect() runs the commands and returns what it learned plus the reach record:
-each command and its exit status (ADR-0005 decision 7). Containers are listed
-with `docker ps -a --format json` (DSM has no podman; the wrapper names docker by
-its absolute path, bead home-manager-832c.12.16); one that is not running or
-reports unhealthy is a finding. The journal of each unit is read with
-`journalctl -u`; DSM lets only root and group `log` read it, so the wrapper runs
-it through `sudo -n` (bead home-manager-832c.12.17). If that ever stops working
-journalctl prints "No journal files were found", which is recorded as
-unreadable, not as a quiet log.
+collect() runs the survey commands and returns what it learned plus the reach
+record: each command and its exit status. Containers are listed with
+`docker ps -a --format json` and compose projects with
+`docker compose ls --format json` (DSM has no podman; the shim adds
+ContainerManager's bin directory to PATH, bead home-manager-832c.12.16); a
+container that is not running or reports unhealthy is a finding. Unit journals
+are read with `journalctl -u` (the shim runs bare `journalctl` via `sudo -n`,
+bead home-manager-832c.12.17). If journalctl prints "No journal files were
+found", it is recorded as unreadable, not as a quiet log.
 
 findings() turns the health numbers into stable sentences, which the survey
 handles like log patterns: one Forgejo issue each, closed when they go away.
@@ -36,6 +35,7 @@ PROOF = ("on mother, `sudo journalctl -t marble-ro --no-pager` "
          "and ~taohansen/marble-remote.log")
 CONTAINERS_GAP = "not surveyed"
 CONTAINERS = "docker ps -a --format json"
+COMPOSE = "docker compose ls --format json"
 
 # Thresholds for findings. A finding's text has no numbers, so it keeps its
 # pattern id (and its issue) while the condition lasts.
@@ -103,8 +103,28 @@ def parse_containers(text):
     return sorted(out, key=lambda c: c["name"])
 
 
+def parse_compose(text):
+    """`docker compose ls --format json`: JSON array of projects. None if unparsable."""
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("Name"):
+            return None
+        out.append({"name": row["Name"], "status": row.get("Status", ""),
+                    "config_files": row.get("ConfigFiles", "")})
+    return sorted(out, key=lambda p: p["name"])
+
+
 def collect(run=ssh, clock=time.monotonic):
-    """Survey mother through the grammar. Stops at the first connection failure
+    """Survey mother through the logging shim. Stops at the first connection failure
     (exit 255 or no exit status): a host that refuses the key is not asked again."""
     start = clock()
     data = {"host": HOST, "reached": False, "commands": [], "units": {}, "journal": {},
@@ -115,7 +135,7 @@ def collect(run=ssh, clock=time.monotonic):
             ("meminfo", "cat /proc/meminfo")]
     plan += [("df", f"df -P -k {m}") for m in MOUNTS]
     plan += [("unit", f"systemctl is-active {u}") for u in UNITS]
-    plan += [("containers", CONTAINERS)]
+    plan += [("containers", CONTAINERS), ("compose", COMPOSE)]
     plan += [("journal", f"journalctl -u {u} -n {JOURNAL_LINES} --no-pager") for u in UNITS]
     for kind, command in plan:
         if clock() - start > BUDGET:
@@ -153,6 +173,10 @@ def collect(run=ssh, clock=time.monotonic):
             parsed = parse_containers(out) if rc == 0 else None
             data["containers"] = parsed if parsed is not None else \
                 f"{CONTAINERS_GAP} (`{CONTAINERS}` exit {rc})"
+        elif kind == "compose":
+            parsed = parse_compose(out) if rc == 0 else None
+            if parsed is not None:
+                data["compose"] = parsed
         elif kind == "journal":
             unit = command.split()[2]
             if rc != 0:
@@ -237,7 +261,7 @@ def lines(data, issue_url=None):
     head = "mother"
     if data.get("version"):
         head += f" ({data['version']})"
-    out = [head + ", read only:"]
+    out = [head + ":"]
     health = []
     if data.get("uptime_s") is not None:
         health.append(f"up {data['uptime_s'] / 86400:.1f} days")
@@ -263,12 +287,17 @@ def lines(data, issue_url=None):
         parts = ([", ".join(active) + " active"] if active else []) + other
         out.append("- Units: " + "; ".join(parts) + ".")
     out.append(f"- Containers: {containers_line(data.get('containers'))}.")
+    compose = data.get("compose")
+    if isinstance(compose, list) and compose:
+        parts = [f"{p['name']} ({p['status']}, {p['config_files']})" if p.get("config_files")
+                 else f"{p['name']} ({p['status']})" for p in compose]
+        out.append("- Compose: " + "; ".join(parts) + ".")
     journal = data.get("journal") or {}
     if journal:
         unreadable = [u for u, s in journal.items() if s == "unreadable"]
         if len(unreadable) == len(journal):
-            out.append("- Journal: not readable by the read-only user (DSM journald is root and "
-                       "group log only), so no log patterns.")
+            out.append("- Journal: not readable (journalctl reported no journal files), "
+                       "so no log patterns.")
         else:
             read = [u for u, s in journal.items() if s == "read"]
             line = (f"- Journal: read {len(read)} of {len(journal)} units, "

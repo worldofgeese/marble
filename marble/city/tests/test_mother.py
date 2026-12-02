@@ -36,9 +36,14 @@ DOCKER_PS = "".join(json.dumps(row) + "\n" for row in (
     {"Names": "gluetun", "State": "running", "Status": "Up 6 hours (healthy)"},
     {"Names": "sonarr", "State": "running", "Status": "Up 30 hours"},
     {"Names": "tang", "State": "running", "Status": "Up 2 days"}))
+DOCKER_COMPOSE = json.dumps([
+    {"Name": "docker", "Status": "running(12)",
+     "ConfigFiles": "/var/services/homes/taohansen/docker/docker-compose.yml"}
+])
 
 
-def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=DOCKER_PS):
+def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=DOCKER_PS,
+        compose=DOCKER_COMPOSE):
     units = units or {}
     calls = []
 
@@ -62,6 +67,8 @@ def dsm(journal=None, units=None, load="4.69 5.17 4.27 2/1493 16112\n", docker=D
             return (0 if state == "active" else 3), state + "\n", ""
         if command == mother.CONTAINERS:
             return 0, docker, ""
+        if command == mother.COMPOSE:
+            return 0, compose, ""
         if argv[0] == "journalctl":
             if journal is None:  # DSM: the reason on stderr, the marker on stdout
                 return 0, "-- No entries --\n", "No journal files were found.\n"
@@ -78,10 +85,11 @@ class Collect(unittest.TestCase):
         self.assertEqual(data["refused"], 0)
         self.assertTrue(all(c["exit"] in (0, 3) for c in data["commands"]))
         allowed = ("cat /", "df -P -k /", "systemctl is-active ", "journalctl -u ",
-                   "docker ps -a --format json")
+                   "docker ps -a --format json", "docker compose ls --format json")
         self.assertTrue(all(c.startswith(allowed) for c in calls), calls)
         self.assertFalse(any(c.startswith("podman") for c in calls))
         self.assertIn("docker ps -a --format json", calls)
+        self.assertIn("docker compose ls --format json", calls)
         self.assertEqual(journals, {})
 
     def test_parses_dsm_output(self):
