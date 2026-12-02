@@ -67,6 +67,30 @@ def request(method, path, key, query=None):
         return resp.status, resp.read().decode()
 
 
+def ping_paphos_lan():
+    """Best-effort LAN/Tailscale off-box heartbeat to paphos (bead home-manager-832c.15.6).
+
+    Never fails the Cloudflare deadman ping; provides an internet-independent
+    heartbeat once paphos has marble's forced-command key deployed.
+    """
+    try:
+        subprocess.run(
+            [
+                "ssh",
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=8",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "fleet-heartbeat@paphos.hound-celsius.ts.net",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--id", default="marble", help="sender id (default: marble)")
@@ -75,6 +99,8 @@ def main(argv=None):
     parser.add_argument("--status", action="store_true", help="print the checker's state instead")
     parser.add_argument("--forget", action="store_true", help="delete this sender (retire a test id)")
     args = parser.parse_args(argv)
+    if not args.status and not args.forget and args.id == "marble":
+        ping_paphos_lan()
     try:
         key = ping_key(bot_token())
         if args.status:
