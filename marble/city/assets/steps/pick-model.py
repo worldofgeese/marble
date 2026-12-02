@@ -377,6 +377,53 @@ def session_unfit(path=None):
         return {}
 
 
+def bench_scores(path=None, max_age_hours=48):
+    """Read real-task benchmark results from /srv/marble/model-bench.json.
+
+    Returns {model_id: {"json_ok": bool, "latency_s": float}} when fresh,
+    otherwise {} so default ordering is preserved (bead home-manager-832c.15.3).
+    """
+    bench_path = Path(path) if path is not None else Path("/srv/marble/model-bench.json")
+    try:
+        data = json.loads(bench_path.read_text(encoding="utf-8"))
+        generated = _parse_stamp(data.get("generated", ""))
+        if generated is None:
+            return {}
+        if datetime.now(timezone.utc) - generated > timedelta(hours=max_age_hours):
+            return {}
+        out = {}
+        for row in data.get("results", []):
+            mid = row.get("model")
+            if mid:
+                out[mid] = {
+                    "json_ok": bool(row.get("json_ok", False)),
+                    "latency_s": float(row.get("latency_s", 999.0)),
+                }
+        return out
+    except Exception:  # noqa: BLE001 - missing or unreadable benchmark is non-fatal
+        return {}
+
+
+def apply_bench_order(order, scores, preferred=None):
+    """Demote models that failed real-task JSON compliance below passing/untested ones."""
+    if not scores:
+        return list(order)
+
+    def sort_key(item):
+        idx, mid = item
+        rec = scores.get(mid)
+        if rec is None:
+            # Untested models keep their declared order after proven passing models.
+            return (1, 0.0, idx)
+        if rec["json_ok"]:
+            # Keep PREFERRED at the front when it passed the benchmark.
+            is_pref = 0 if (preferred and mid == preferred) else 1
+            return (0, is_pref, rec["latency_s"], idx)
+        return (2, rec["latency_s"], idx)
+
+    return [mid for _, mid in sorted(enumerate(order), key=sort_key)]
+
+
 def candidates(gone, tried):
     """[(model, provider, metadata)] in order. Writes what it skips to tried.
 
@@ -386,6 +433,7 @@ def candidates(gone, tried):
     out = []
     served = combo_only()
     unfit = session_unfit()
+    scores = bench_scores()
     gone = {ref_of(g) for g in gone}
     lists = {}
     for provider, label, _, allowed in PROVIDERS:
@@ -420,6 +468,7 @@ def candidates(gone, tried):
             if PREFERRED in order:
                 order.remove(PREFERRED)
                 order.insert(0, PREFERRED)
+        order = apply_bench_order(order, scores, preferred=PREFERRED if provider == "opencode" else None)
         if provider == "opencode" and PREFERRED not in order and PREFERRED not in gone:
             tried.append(f"{PREFERRED}: not in the no-key list")
         out += [(mid, provider, models[mid]) for mid in order]

@@ -121,6 +121,7 @@ schema = 1
 # Inspect config, formulas, orders, skills
 gc config show
 gc config explain
+gc lint /srv/marble/city
 gc formula list
 gc formula show <name>
 gc order list
@@ -130,17 +131,21 @@ gc skill list
 
 # Work & orchestration
 gc ready
+gc graph
+gc converge list
 gc bd list --status open --label marble-self --json
 gc bd create --type task --label marble-self "<title>" --description "<body with Pass: id>"
 gc sling <target> <bead-or-formula> --formula
 gc convoy list
 gc worktree list
 
-# Communication, health, observability
+# Communication, health, observability (Gas City edge)
 gc mail inbox
 gc mail send human -s "<subject>" -m "<body>"
 gc events --limit 50
+gc analyze
 gc costs
+gc dolt-cleanup
 gc doctor
 gc reload
 ```
