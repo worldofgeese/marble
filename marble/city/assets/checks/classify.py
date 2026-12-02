@@ -351,7 +351,7 @@ def is_database(facts):
 
 
 def floating(tag):
-    return tag in FLOATING or "{" in tag or "$" in tag or re.fullmatch(r"\d+", tag) is not None or re.fullmatch(r"\d+\.\d+", tag) is not None
+    return tag in FLOATING or "{" in tag or "$" in tag
 
 
 def text_of(change):
