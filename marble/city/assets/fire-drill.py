@@ -88,8 +88,8 @@ def drill_dolt_backup(backup_root: Path = BACKUP_ROOT, run=subprocess.run) -> di
         dest = Path(tmp) / "restored"
         uri = f"file://{src}"
         try:
-            r1 = run(["dolt", "backup", "restore", uri, str(dest)],
-                     capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+            r1 = run(["dolt", "backup", "restore", uri, "restored"],
+                     cwd=tmp, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as exc:
             return {"ok": False, "backup": str(src), "error": f"restore failed: {exc}",
                     "elapsed_s": round(time.monotonic() - t0, 2)}

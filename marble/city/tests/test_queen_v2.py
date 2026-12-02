@@ -129,7 +129,7 @@ class FireDrillTest(unittest.TestCase):
 
             def fake_run(cmd, **kw):
                 if cmd[:3] == ["dolt", "backup", "restore"]:
-                    Path(cmd[4]).mkdir(parents=True, exist_ok=True)
+                    (Path(kw["cwd"]) / cmd[4]).mkdir(parents=True, exist_ok=True)
                     return subprocess.CompletedProcess(cmd, 0, "restored", "")
                 if cmd[:2] == ["dolt", "sql"]:
                     return subprocess.CompletedProcess(cmd, 0, json.dumps({"rows": [{"Table": "issues"}]}), "")
