@@ -189,7 +189,7 @@ class RewriteTest(StepCase):
                 name = pin_lines[lineno]
                 sha = NEW_GC if name == "gascity" else NEW_PACKS
                 self.assertEqual(new, f'version = "sha:{sha}"' + old[len(old.rstrip("\r\n")):])
-        self.assertEqual(len(changed), 6)
+        self.assertEqual(len(changed), sum(len(v) for v in factory_packs.PINS.values()))
         self.assertIn(NEW_GC, (self.clone / "marble/city/packs.lock").read_text())
         self.assertIn(NEW_PACKS, (self.clone / "marble/city/packs.lock").read_text())
 

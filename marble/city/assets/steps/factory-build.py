@@ -66,6 +66,49 @@ def on_host(script, timeout=90):
     return proc.stdout.decode(errors="replace").strip()
 
 
+EDGE_REPO = "gastownhall/gascity"
+EDGE_ASSET = "gascity_edge_linux_amd64.tar.gz"
+
+
+def edge_bump(text):
+    """Resolve the gascity rolling edge release and verify its GitHub API SHA-256 digest.
+
+    Returns None if the Containerfile does not track the rolling edge asset.
+    Raises RuntimeError (refusing the build) if the GitHub API digest or commit is
+    missing, malformed, or inconsistent.
+    """
+    if EDGE_ASSET not in text:
+        return None
+    cur_commit = (re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", text, re.M) or [None, ""])[1]
+    cur_sha = (re.search(r"^ARG GC_SHA256=([0-9a-f]{64})$", text, re.M) or [None, ""])[1]
+    release = github(f"/repos/{EDGE_REPO}/releases/tags/edge") or {}
+    assets = release.get("assets") or []
+    asset = next((a for a in assets if a.get("name") == EDGE_ASSET), None)
+    if not asset:
+        raise RuntimeError(f"gascity edge release has no {EDGE_ASSET} asset; refusing build")
+    digest = asset.get("digest") or ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise RuntimeError(f"gascity edge release digest for {EDGE_ASSET} is missing or invalid ({digest!r}); refusing build")
+    sha = digest.split(":", 1)[1]
+
+    ref = github(f"/repos/{EDGE_REPO}/git/ref/tags/edge") or {}
+    commit = (ref.get("object") or {}).get("sha") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError(f"gascity edge tag commit is missing or invalid ({commit!r}); refusing build")
+    body_match = re.search(r"@\s*([0-9a-f]{40})\b", release.get("body") or "")
+    if body_match and body_match.group(1) != commit:
+        raise RuntimeError(
+            f"gascity edge tag commit {commit} disagrees with release body {body_match.group(1)}; refusing build"
+        )
+    return {
+        "old_commit": cur_commit,
+        "commit": commit,
+        "old_sha": cur_sha,
+        "sha": sha,
+        "changed": commit != cur_commit or sha != cur_sha,
+    }
+
+
 def bumps(text, tools):
     """[(VAR, current, new, sha256)] for every pin with a newer allowed release; notes for the rest."""
     pins = dict(re.findall(r"^ARG (\w+)_VERSION=(\S+)$", text, re.M))
@@ -120,18 +163,26 @@ def main():
                          "container: the bundle and the running factory disagree.")
         changed = git("log", "--format=%h", f"--since={created[:19].replace(' ', 'T')}", "origin/main", "--",
                       *IMAGE_FILES).split()
+        edge = edge_bump(text)
         raised, notes = bumps(text, tools)
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as e:
         done("fail", f"Cannot read the factory's image and pins: {e}")
-    if not raised and not changed:
+    edge_changed = bool(edge and edge["changed"])
+    if not raised and not changed and not edge_changed:
         done("skipped", "The factory's image is current: no newer release of its tools"
              + (f" ({'; '.join(notes)})" if notes else "") + ", and its files did not change since the build.")
 
+    if edge_changed:
+        text = re.sub(r"^ARG GC_COMMIT=\S+$", f"ARG GC_COMMIT={edge['commit']}", text, flags=re.M)
+        text = re.sub(r"^ARG GC_SHA256=\S+$", f"ARG GC_SHA256={edge['sha']}", text, flags=re.M)
     for var, current, version, sha in raised:
         text = re.sub(rf"^ARG {var}_VERSION=\S+$", f"ARG {var}_VERSION={version}", text, flags=re.M)
         text = re.sub(rf"^ARG {var}_SHA256=\S+$", f"ARG {var}_SHA256={sha}", text, flags=re.M)
     gc_version = re.search(r"^ARG GC_VERSION=(\S+)$", text, re.M).group(1)
-    base = f"{REPO_NAME}:{gc_version}-{datetime.now(timezone.utc):%Y%m%d}"
+    gc_commit_match = re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", text, re.M)
+    gc_commit = gc_commit_match.group(1) if gc_commit_match else ""
+    tag_prefix = f"edge-{gc_commit[:7]}" if gc_version == "edge" and gc_commit else gc_version
+    base = f"{REPO_NAME}:{tag_prefix}-{datetime.now(timezone.utc):%Y%m%d}"
     try:
         tag, n = base, 1
         while host(f"podman image exists {shlex.quote(tag)} </dev/null").returncode == 0:
@@ -139,7 +190,11 @@ def main():
             tag = f"{base}.{n}"
         (root / CONTAINERFILE).write_text(text)
         (root / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
-        what = ", ".join(f"{v.lower()} {old} to {new}" for v, old, new, _ in raised) or "its files changed"
+        what_parts = []
+        if edge_changed:
+            what_parts.append(f"gc edge {(edge['old_commit'][:7] or 'none')} to {edge['commit'][:7]}")
+        what_parts.extend(f"{v.lower()} {old} to {new}" for v, old, new, _ in raised)
+        what = ", ".join(what_parts) or "its files changed"
         git("add", "--", CONTAINERFILE, BUNDLE)
         git("commit", "-q", "-m", f"build(marble): factory image {tag.split(':', 1)[1]}: {what}",
             "-m", f"Marble-Change: {PASS}/upgrade")
@@ -170,11 +225,12 @@ def main():
              {"marble.worktree_cleanup": "pending" if pending else "done"}
              | ({"gc.failure_reason": cleaned["failure_reason"]} if cleaned.get("failure_reason") else {}))
     (PASS_DIR / "factory.json").write_text(json.dumps(
-        {"tag": tag, "previous": live_image, "commit": commit, "what": what, "notes": notes,
-         "worktree_bead": WORKTREE_BEAD}, indent=1) + "\n")
+        {"tag": tag, "previous": live_image, "commit": commit, "gc_commit": gc_commit,
+         "what": what, "notes": notes, "worktree_bead": WORKTREE_BEAD}, indent=1) + "\n")
     done("pass", f"Built {tag} ({what}) from commit {commit[:9]} in {root}, not pushed. The live factory "
          f"stays on {live_image}." + (f" {'; '.join(notes)}." if notes else ""),
-         {"marble.image": tag, "marble.commit": commit})
+         {"marble.image": tag, "marble.commit": commit}
+         | ({"marble.gascity_commit": gc_commit} if gc_commit else {}))
 
 
 if __name__ == "__main__":

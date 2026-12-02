@@ -54,6 +54,15 @@ GC_TIMEOUT = 120
 GIT_TIMEOUT = 120
 
 
+def containerfile_gc_commit(clone=None):
+    """Read ARG GC_COMMIT=<40hex> from marble/Containerfile so packs pin to the exact edge binary commit."""
+    cf = (clone or CLONE) / "marble" / "Containerfile"
+    if not cf.is_file():
+        return None
+    m = re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", cf.read_text(encoding="utf-8"), re.M)
+    return m.group(1) if m else None
+
+
 def upstream_head(repo):
     proc = subprocess.run(["git", "ls-remote", repo, "refs/heads/main"], capture_output=True,
                           text=True, timeout=NET_TIMEOUT)
@@ -169,10 +178,14 @@ def main():
 
     meta = {"marble.step": "factory-packs"}
     try:
-        heads = {name: upstream_head(url) for name, url in SOURCES.items()}
+        preflight()
+        gc_commit = containerfile_gc_commit(CLONE)
+        heads = {
+            "gascity": gc_commit or upstream_head(SOURCES["gascity"]),
+            "gascity-packs": upstream_head(SOURCES["gascity-packs"]),
+        }
         meta["marble.gascity_sha"] = heads["gascity"]
         meta["marble.gascity_packs_sha"] = heads["gascity-packs"]
-        preflight()
         edits = []
         for rel, pins in PINS.items():
             path = CLONE / rel
