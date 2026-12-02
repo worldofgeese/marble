@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, available_timezones
 from pathlib import Path
 
 HOST = "router"
@@ -268,26 +269,39 @@ def collect(client_factory=None, env_file=None, secrets_dir=None, now: datetime 
                 try:
                     data = fn()
                     if key == "radios_raw":
-                        radios = data.get("radios") or data.get("list") or (data if isinstance(data, list) else [])
+                        radios = data.get("status_list") or data.get("radios") or data.get("radio_list") or data.get("list") or (data if isinstance(data, list) else [])
                         result["radios"] = radios if isinstance(radios, list) else []
                     else:
                         result[key] = data
                 except SrmError as exc:
                     result["errors"].append(f"{key}: {exc}")
 
-            # Clock skew check if router returns time/ntp info
+            # Clock skew check if router returns time/ntp info (respecting system.time_zone)
             rtime = result["system"].get("time") or result["system"].get("system_time")
+            tz_name = str(result["system"].get("time_zone") or "").strip()
+            tzinfo = timezone.utc
+            if tz_name:
+                try:
+                    tzinfo = ZoneInfo(tz_name)
+                except Exception:
+                    suffix = f"/{tz_name.replace(' ', '_')}"
+                    matches = sorted(z for z in available_timezones() if z.endswith(suffix))
+                    if matches:
+                        try:
+                            tzinfo = ZoneInfo(matches[0])
+                        except Exception:
+                            pass
             if isinstance(rtime, str) and rtime:
                 try:
                     dt = datetime.fromisoformat(rtime.replace("Z", "+00:00"))
                     if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
-                    result["clock_skew_s"] = round(abs((now - dt).total_seconds()), 1)
+                        dt = dt.replace(tzinfo=tzinfo)
+                    result["clock_skew_s"] = round(abs((now - dt.astimezone(timezone.utc)).total_seconds()), 1)
                 except ValueError:
                     pass
 
             # WAN private-IP / double-NAT check
-            wan_ip = str(result["network"].get("wan_ip") or result["network"].get("ip") or "")
+            wan_ip = str(result["network"].get("wan_ip") or result["network"].get("ip") or (result["network"].get("gateway_info") or {}).get("ip") or (result["connection"].get("ipv4") or {}).get("ip") or "")
             if wan_ip:
                 result["double_nat"] = is_private_ip(wan_ip)
 
@@ -315,8 +329,9 @@ def findings(data: dict) -> list[str]:
         out.append(f"Synology router at {data.get('url', DEFAULT_URL)} unreachable: {data.get('error', 'unknown')}")
         return out
     conn = data.get("connection") or {}
-    ipv4 = str(conn.get("ipv4_status") or conn.get("conn_status") or "").lower()
-    if ipv4 and ipv4 not in ("connected", "ok", "up", "online"):
+    ipv4_obj = conn.get("ipv4") if isinstance(conn.get("ipv4"), dict) else {}
+    ipv4 = str(conn.get("ipv4_status") or ipv4_obj.get("conn_status") or conn.get("conn_status") or "").lower()
+    if ipv4 and ipv4 not in ("connected", "normal", "ok", "up", "online"):
         out.append(f"Router WAN IPv4 status is {ipv4!r}")
     if (data.get("wifi") or {}).get("is_disabled") is True:
         out.append("Router WiFi is disabled (is_disabled=true)")
@@ -327,7 +342,7 @@ def findings(data: dict) -> list[str]:
         if not isinstance(radio, dict):
             continue
         ch = radio.get("channel")
-        band = str(radio.get("band") or radio.get("name") or "5GHz")
+        band = str(radio.get("radio_type") or radio.get("band") or radio.get("name") or "5GHz")
         if isinstance(ch, int) and ch in DFS_CHANNELS:
             out.append(f"Router radio {band} is parked on DFS channel {ch} (pin non-DFS 36-48 or 149-161)")
     ping = data.get("ping") or {}
