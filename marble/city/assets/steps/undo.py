@@ -290,6 +290,10 @@ def undo(cid, change, meta, feedback):
                      "marble.revert": done_before.get("revert", "")})
 
     order = applied_commits(cid)
+    if not order and not change_commits(cid):
+        write_request(cid, change, meta, "skipped", feedback)
+        return done("pass", f"{change['title']}: nothing to undo, no commit landed on main.",
+                    {"marble.undo": "skipped", "marble.units": ""})
     root = checkout()
     try:
         if order:

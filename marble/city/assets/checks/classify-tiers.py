@@ -33,6 +33,7 @@ a bad answer is refused before the pass spends a tier:
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -54,10 +55,42 @@ SECRET_SHAPES = (
 )
 
 
+CITY = Path(__file__).resolve().parents[2]
+PASSES = Path(os.environ.get("MARBLE_PASSES_DIR") or "/srv/marble/passes")
+
+
+class _Unreachable(Exception):
+    """bd did not answer: no verdict, exit 75."""
+
+
+class _Missing(Exception):
+    """Missing pass dir or bd binary: exit 78."""
+
+
 def pass_dir():
-    """Where this pass's model files live: MARBLE_PASS_DIR, else nothing."""
+    """Where this pass's model files live: MARBLE_PASS_DIR, else GC_BEAD_ID -> bd show."""
     found = os.environ.get("MARBLE_PASS_DIR")
-    return Path(found) if found else None
+    if found:
+        return Path(found)
+    bead = os.environ.get("GC_BEAD_ID") or os.environ.get("GC_SCRIPT_BEAD_ID")
+    if not bead:
+        raise _Missing("no MARBLE_PASS_DIR and no GC_BEAD_ID: cannot find the pass directory")
+    try:
+        proc = subprocess.run(["bd", "show", bead, "--json"], cwd=str(CITY),
+                              capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise _Missing("bd is not on the PATH the check runs with")
+    except (OSError, subprocess.SubprocessError) as e:
+        raise _Unreachable(f"bd could not run: {e}")
+    if proc.returncode != 0:
+        raise _Unreachable(f"bd show {bead} failed: {(proc.stderr or proc.stdout).strip()}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+        data = data[0] if isinstance(data, list) and data else data
+        root = (data.get("metadata") or {}).get("gc.root_bead_id") or bead
+    except (ValueError, AttributeError) as e:
+        raise _Unreachable(f"bd show {bead} is not JSON: {e}")
+    return PASSES / str(root)
 
 
 def read(path, what):
@@ -77,9 +110,13 @@ def verdict(models, model_path, problems):
 
 
 def main():
-    where = pass_dir()
-    if where is None:
-        sys.stderr.write("no MARBLE_PASS_DIR: cannot find the pass directory\n")
+    try:
+        where = pass_dir()
+    except _Unreachable as e:
+        sys.stderr.write(f"{e}\n")
+        return EX_TEMPFAIL
+    except _Missing as e:
+        sys.stderr.write(f"{e}\n")
         return EX_CONFIG
     model_dir = where / "models"
     candidates_path = model_dir / "candidates.json"

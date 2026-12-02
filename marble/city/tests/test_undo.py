@@ -383,6 +383,16 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(seen[0][3], "main9")
         self.assertNotIn("push", " ".join(" ".join(c[1:]) for c in calls))
 
+    def test_no_commit_on_main_skips_cleanly(self):
+        git, _ = stub_git([("fetch", ""), ("rev-parse origin/main", "main1")],
+                          history=history())
+        captured = self.run_undo(self.CHANGE, self.META, git,
+                                 restore=lambda *a: self.fail("should not restore"),
+                                 redeploy=lambda *a: self.fail("should not redeploy"))
+        self.assertEqual(captured[0][0], "pass")
+        self.assertEqual(captured[0][2]["marble.undo"], "skipped")
+        self.assertIn("no commit landed on main", captured[0][1])
+
     def test_the_step_is_executable(self):
         self.assertTrue(os.access(STEPS / "undo.py", os.X_OK))
 

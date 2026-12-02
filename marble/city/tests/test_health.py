@@ -364,6 +364,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, health.EX_OK)
         self.assertIn("nothing to undo", out)
 
+    def test_an_undo_check_skips_the_changes_forward_command(self):
+        code, out, _, calls = self.run_main(
+            self.applied(kind="undo", feedback="c1-undo-check-feedback.md",
+                         check="grep -q new-feature /tmp/file"),
+            {PROBE: HEALTHY_PROBE,
+             SHOW: (0, props(active="active", sub="running"), ""),
+             EXISTS: (1, "", "")})
+        self.assertEqual(code, health.EX_OK)
+        self.assertFalse(any("grep -q new-feature" in str(c) for c in calls))
+
     def test_a_request_without_a_kind_reads_as_a_settle_request(self):
         code, out, _, _ = self.run_main(self.applied(deploy="skipped"), {PROBE: HEALTHY_PROBE})
         self.assertEqual(code, health.EX_OK)

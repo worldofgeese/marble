@@ -693,6 +693,29 @@ class TierCheck(unittest.TestCase):
         self.assertEqual(self.run_check(), 0)
         self.assertFalse((self.pass_dir / "models" / "classify-feedback.md").exists())
 
+    def test_resolves_pass_dir_from_gc_bead_id_without_marble_pass_dir(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"},
+                     "kilo-gateway/kilo-auto/free": {"tier": "5", "reason": "no measurable score"}})
+        passes_root = Path(self._tmp.name) / "passes"
+        root_dir = passes_root / "ma-root99"
+        (root_dir / "models").mkdir(parents=True)
+        (root_dir / "models" / "candidates.json").write_text(
+            (self.pass_dir / "models" / "candidates.json").read_text())
+        (root_dir / "models" / "classified.json").write_text(
+            (self.pass_dir / "models" / "classified.json").read_text())
+        bin_dir = Path(self._tmp.name) / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "bd"
+        payload = json.dumps([{"id": "ma-step1", "metadata": {"gc.root_bead_id": "ma-root99"}}])
+        stub.write_text(f"#!/bin/sh\nprintf %s {payload!r}\n")
+        stub.chmod(0o755)
+        env = {
+            "GC_BEAD_ID": "ma-step1",
+            "MARBLE_PASSES_DIR": str(passes_root),
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        }
+        self.assertEqual(self.run_check(env=env), 0)
+
     def test_a_missing_model_is_refused_and_explained(self):
         self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"}})
         self.assertEqual(self.run_check(), 1)

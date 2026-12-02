@@ -163,7 +163,7 @@ A oneshot unit, such as a quadlet `.build` unit (`foo-build.service`), is inacti
 succeeds, so never test it with `is-active`: test its result,
 `test "$(systemctl --user show -P Result foo-build.service)" = success`, or the image it built
 (`podman image exists localhost/foo:latest`). After the check, the deploy step tests each of
-the change's units itself: each must be active, or, for a oneshot unit, must have succeeded.
+the change's units itself: each must be active, or, for a oneshot unit, must have succeeded. Keep each `check` single-shot and fast (<30s, never a `sleep`/polling loop — settle already retries up to 5 times).
 
 Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 

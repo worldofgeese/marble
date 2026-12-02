@@ -297,9 +297,12 @@ def check():
             verdict = container_verdict(container) if container else None
             if verdict and not verdict[0]:
                 rows.append((f"{unit} ({container})", verdict[1]))
-        verdict = command_verdict(request.get("check") or "")
-        if verdict and not verdict[0]:
-            verdicts.append(verdict[1])
+        # On undo, the change's own check asserts the reverted new state;
+        # verify only the restored units and container healthchecks.
+        if kind != "undo":
+            verdict = command_verdict(request.get("check") or "")
+            if verdict and not verdict[0]:
+                verdicts.append(verdict[1])
     except Unreachable as e:
         print(f"the check could not reach the host: {clip(e, 300)}", file=sys.stderr)
         return EX_TEMPFAIL
@@ -322,8 +325,9 @@ def check():
         print(f"{request.get('change')} is not healthy yet{note}")
         return EX_NOT_YET
 
+    checked = bool(request.get("check")) and kind != "undo"
     print(f"{request.get('change')} is healthy: {len(units)} units up"
-          + ("" if not request.get("check") else ", its check passed"))
+          + ("" if not checked else ", its check passed"))
     return EX_OK
 
 
