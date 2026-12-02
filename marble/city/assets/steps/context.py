@@ -28,7 +28,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 from _common import PASS_DIR, REPO, HTTPError, URLError, claims, done, forgejo_all, host  # noqa: E402
+import tombstones  # noqa: E402
 import deploy  # noqa: E402
 
 GATHER = r"""
@@ -100,11 +103,21 @@ def main():
                   for i in forgejo_all(f"/repos/{REPO}/issues?state=open&type=issues&labels=log-pattern")]
     except (HTTPError, URLError, OSError) as e:
         done("fail", f"Cannot list the open log-pattern issues: {e}")
+    active_tombs = tombstones.active_tombstones()
+    adoption_gaps = []
+    fleet_map_path = Path("/srv/marble/fleet-map.json")
+    if fleet_map_path.is_file():
+        try:
+            adoption_gaps = json.loads(fleet_map_path.read_text()).get("adoption_gaps") or []
+        except (OSError, ValueError):
+            adoption_gaps = []
     context = {
         "claims": {"files": claimed_files, "units": drifted},
         "failed_units": got["failed"],
         "unhealthy_containers": got["unhealthy"],
         "open_pattern_issues": sorted(issues, key=lambda i: i["number"]),
+        "tombstones": active_tombs,
+        "adoption_gaps": adoption_gaps,
         "backup_guard": False,
     }
     PASS_DIR.mkdir(parents=True, exist_ok=True)

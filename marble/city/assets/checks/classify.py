@@ -351,7 +351,8 @@ def is_database(facts):
 
 
 def floating(tag):
-    return tag in FLOATING or "{" in tag or "$" in tag
+    # Named floating tags (latest, stable, ...) plus single-integer major floating tags (e.g. 13).
+    return tag in FLOATING or "{" in tag or "$" in tag or bool(re.fullmatch(r"\d+", str(tag or "")))
 
 
 def text_of(change):

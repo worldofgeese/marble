@@ -404,22 +404,36 @@ def bench_scores(path=None, max_age_hours=48):
         return {}
 
 
-def apply_bench_order(order, scores, preferred=None):
-    """Demote models that failed real-task JSON compliance below passing/untested ones."""
-    if not scores:
+def _load_outcomes():
+    try:
+        assets_dir = str(Path(__file__).resolve().parents[1])
+        if assets_dir not in sys.path:
+            sys.path.append(assets_dir)
+        import model_outcomes
+        return model_outcomes.outcome_scores()
+    except Exception:  # noqa: BLE001 - outcome ledger is advisory
+        return {}
+
+
+def apply_bench_order(order, scores, preferred=None, outcomes=None):
+    """Demote models that failed real-task JSON compliance or repeatedly reverted."""
+    if outcomes is None:
+        outcomes = _load_outcomes()
+    if not scores and not outcomes:
         return list(order)
 
     def sort_key(item):
         idx, mid = item
-        rec = scores.get(mid)
+        out = (outcomes or {}).get(mid)
+        # Model Darwinism: demote models with >=2 live runs and a negative rolling score.
+        darwin_penalty = 1 if (out and out.get("runs", 0) >= 2 and out.get("score", 0.0) < 0.0) else 0
+        rec = (scores or {}).get(mid)
         if rec is None:
-            # Untested models keep their declared order after proven passing models.
-            return (1, 0.0, idx)
+            return (darwin_penalty, 1, 0.0, idx)
         if rec["json_ok"]:
-            # Keep PREFERRED at the front when it passed the benchmark.
             is_pref = 0 if (preferred and mid == preferred) else 1
-            return (0, is_pref, rec["latency_s"], idx)
-        return (2, rec["latency_s"], idx)
+            return (darwin_penalty, 0, is_pref, rec["latency_s"], idx)
+        return (darwin_penalty, 2, rec["latency_s"], idx)
 
     return [mid for _, mid in sorted(enumerate(order), key=sort_key)]
 

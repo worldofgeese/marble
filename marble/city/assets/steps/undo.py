@@ -44,7 +44,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 from _common import PASS, PASS_DIR, clip, done  # noqa: E402
+import model_outcomes  # noqa: E402
+import tombstones  # noqa: E402
 import deploy  # noqa: E402
 import settle  # noqa: E402
 
@@ -230,6 +234,11 @@ def main():
     feedback = f"{cid}-undo-check-feedback.md"
     try:
         if verdict != "failed" or result != "applied":
+            if verdict == "passed" and result == "applied":
+                try:
+                    model_outcomes.record_outcome(model_outcomes.current_model(), "clean", PASS, cid)
+                except OSError:
+                    pass
             why = (f"the settle step is {verdict}" if verdict != "failed"
                    else f"the deploy is {result}")
             write_request(cid, change, meta, "skipped", feedback)
@@ -319,6 +328,15 @@ def undo(cid, change, meta, feedback):
                          "revert": revert, "reverted": order, "units": units, "kinds": kinds,
                          "check": change.get("check", ""), "feedback": feedback,
                          "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    try:
+        tombstones.record_tombstone(
+            PASS, cid, change.get("title", cid), list(change.get("files") or paths),
+            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
+        )
+        tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
+        model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
+    except OSError:
+        pass
     write_request(cid, change, meta, "applied", feedback)
     done("pass", f"{change['title']}: undone in {revert[:9] or 'main'}, {len(units)} units put "
                  f"back; the old version is being checked.",

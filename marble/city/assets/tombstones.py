@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Negative-memory tombstone ledger and failed-pass fixture capture (ADR-0009,
+beads home-manager-832c.16.1 & .16.3).
+
+Prevents free-tier models from repeating the same reverted change night after
+night (e.g., 4x consecutive forgejo-runner reverts). Whenever undo.py reverts
+a change, it records a tombstone with target files/units, title, failing check
+reason, and revert SHA. context.py surfaces active tombstones into context.json
+so classify reads them before proposing work.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+DEFAULT_PATH = Path("/srv/marble/state/tombstones.json")
+DEFAULT_CAPTURES = Path("/srv/marble/state/failed-passes")
+MAX_TOMBSTONES = 50
+MAX_CAPTURES = 20
+DEFAULT_TTL_DAYS = 14
+
+
+def ledger_path(path=None) -> Path:
+    if path is not None:
+        return Path(path)
+    env = os.environ.get("MARBLE_TOMBSTONES")
+    return Path(env) if env else DEFAULT_PATH
+
+
+def captures_dir(path=None) -> Path:
+    if path is not None:
+        return Path(path)
+    env = os.environ.get("MARBLE_FAILED_CAPTURES")
+    return Path(env) if env else DEFAULT_CAPTURES
+
+
+def _parse_ts(val: str) -> datetime | None:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _atomic_write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_tombstones(path=None) -> list[dict]:
+    p = ledger_path(path)
+    if not p.exists():
+        return []
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def active_tombstones(path=None, now: datetime | None = None) -> list[dict]:
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for row in load_tombstones(path):
+        if not isinstance(row, dict):
+            continue
+        exp = _parse_ts(str(row.get("expires_at") or ""))
+        if exp is None or exp > now:
+            out.append(row)
+    return out
+
+
+def _fingerprint(title: str, files: list[str], units: list[str]) -> str:
+    norm_title = re.sub(r"\s+", " ", (title or "").strip().lower())
+    return "|".join([norm_title, ",".join(sorted(set(files))), ",".join(sorted(set(units)))])
+
+
+def record_tombstone(
+    pass_id: str,
+    change_id: str,
+    title: str,
+    files: list[str],
+    units: list[str],
+    reason: str,
+    revert_sha: str = "",
+    ttl_days: int = DEFAULT_TTL_DAYS,
+    path=None,
+    now: datetime | None = None,
+) -> dict:
+    """Append or refresh a tombstone for a reverted change (atomic write)."""
+    now = now or datetime.now(timezone.utc)
+    rows = active_tombstones(path=path, now=now)
+    fp = _fingerprint(title, files, units)
+    prev = next((r for r in rows if r.get("fingerprint") == fp), None)
+    count = (int(prev.get("attempts", 1)) + 1) if prev else 1
+    rows = [r for r in rows if r.get("fingerprint") != fp]
+    entry = {
+        "fingerprint": fp,
+        "pass": pass_id,
+        "change": change_id,
+        "title": title,
+        "files": sorted(set(files)),
+        "units": sorted(set(units)),
+        "reason": (reason or "").strip()[:400],
+        "revert_sha": revert_sha,
+        "attempts": count,
+        "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_at": (now + timedelta(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    rows.append(entry)
+    rows = rows[-MAX_TOMBSTONES:]
+    _atomic_write_json(ledger_path(path), rows)
+    return entry
+
+
+def capture_failed_pass(
+    pass_dir: Path,
+    pass_id: str,
+    change_id: str,
+    reason: str,
+    dest_root=None,
+) -> Path | None:
+    """Save a sanitized replay fixture for a reverted/failed change (pi-autoresearch)."""
+    root = captures_dir(dest_root)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        slug = f"{pass_id}-{change_id}".replace("/", "_")
+        target = root / slug
+        target.mkdir(parents=True, exist_ok=True)
+        for name in ("plan.json", "context.json", f"{change_id}-undo.json",
+                     f"{change_id}-settle-check-feedback.md", f"{change_id}-undo-check-feedback.md"):
+            src = Path(pass_dir) / name
+            if src.is_file():
+                shutil.copy2(src, target / name)
+        meta = {
+            "pass": pass_id,
+            "change": change_id,
+            "reason": (reason or "").strip()[:500],
+            "captured_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        (target / "capture.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n")
+        # Prune oldest captures beyond MAX_CAPTURES
+        dirs = sorted([d for d in root.iterdir() if d.is_dir()],
+                      key=lambda d: d.stat().st_mtime)
+        for old in dirs[:-MAX_CAPTURES]:
+            shutil.rmtree(old, ignore_errors=True)
+        return target
+    except OSError:
+        return None

@@ -63,6 +63,7 @@ from _common import (DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, HTTPError, URLE
 import kypris  # noqa: E402
 import mother  # noqa: E402
 import paphos  # noqa: E402
+import router  # noqa: E402
 from _redact import redact, redact_bytes  # noqa: E402
 
 LABEL = "log-pattern"
@@ -247,7 +248,50 @@ def write_paphos(data, patterns):
     return data
 
 
-def survey_mother(logs_dir, collect=mother.collect):
+BENIGN_MOTHER_PATTERNS = (
+    re.compile(r"Restart VPN on healthcheck failure:", re.I),
+    re.compile(r"Auto update not supported in Docker", re.I),
+    re.compile(r"Cannot do update: Auto update not supported", re.I),
+)
+CAUSAL_KYPRIS_PATTERNS = (
+    re.compile(r"Node\s+LovingKypris\s+deregistered", re.I),
+)
+MAX_MOTHER_NEW_PER_SERVICE = 2
+
+
+def filter_mother_patterns(patterns, host_uptime_s=None, max_per_service=MAX_MOTHER_NEW_PER_SERVICE):
+    """Drop benign mother info-noise, correlate kypris reboots, and cap per-service bursts."""
+    kept, suppressed = [], []
+    per_svc = collections.Counter()
+    recent_kypris_boot = host_uptime_s is not None and host_uptime_s < 7200
+    for p in patterns:
+        if p.get("kind") == "finding":
+            kept.append(p)
+            continue
+        pat = p.get("pattern", "")
+        if any(rx.search(pat) for rx in BENIGN_MOTHER_PATTERNS):
+            suppressed.append({"id": p["id"], "container": p["container"], "reason": "benign-noise"})
+            continue
+        if recent_kypris_boot and any(rx.search(pat) for rx in CAUSAL_KYPRIS_PATTERNS):
+            suppressed.append({"id": p["id"], "container": p["container"], "reason": "causal-kypris-reboot"})
+            continue
+        svc = p.get("container", "")
+        if max_per_service and per_svc[svc] >= max_per_service:
+            suppressed.append({"id": p["id"], "container": svc, "reason": "service-burst-cap"})
+            continue
+        per_svc[svc] += 1
+        kept.append(p)
+    return kept, suppressed
+
+
+def _host_uptime_seconds():
+    try:
+        return float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def survey_mother(logs_dir, collect=mother.collect, host_uptime_s=None):
     """mother's survey record and its patterns: findings, then journal patterns."""
     try:
         data, journals = collect()
@@ -268,7 +312,12 @@ def survey_mother(logs_dir, collect=mother.collect):
         found.append({"id": pid, "container": mother.HOST, "pattern": text, "lines": 1,
                       "kind": "finding"})
     journal = sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"]))
-    return data, found + journal
+    if host_uptime_s is None:
+        host_uptime_s = _host_uptime_seconds()
+    kept, suppressed = filter_mother_patterns(found + journal, host_uptime_s=host_uptime_s)
+    if suppressed:
+        data["suppressed_patterns"] = len(suppressed)
+    return data, kept
 
 
 def unsurveyed(data):
@@ -288,6 +337,31 @@ def write_mother(data, patterns):
     out.write_text(json.dumps(data, indent=1) + "\n")
     return data
 
+
+
+
+def survey_router(collect=router.collect):
+    """Synology router survey record and its findings (never fails loving-kypris)."""
+    try:
+        data = collect()
+    except Exception as e:
+        data = {"host": router.HOST, "configured": True, "reached": False,
+                "error": f"{type(e).__name__}: {e}"}
+    found = []
+    for text in router.findings(data):
+        pid = pattern_id(router.HOST, text)
+        found.append({"id": pid, "container": router.HOST, "pattern": text, "lines": 1,
+                      "kind": "finding"})
+    return data, found
+
+
+def write_router(data, patterns):
+    data = dict(data, findings=[{"text": p["pattern"], "id": p["id"], "issue": p.get("issue")}
+                                for p in patterns if p.get("kind") == "finding"])
+    out = PASS_DIR / "survey" / "router.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, indent=1) + "\n")
+    return data
 
 def write_host(data):
     out = PASS_DIR / "survey" / "host.json"
@@ -551,7 +625,9 @@ def main():
     write_mother(mother_data, mother_patterns)
     paphos_data, paphos_patterns = survey_paphos()
     write_paphos(paphos_data, paphos_patterns)
-    patterns += mother_patterns + paphos_patterns
+    router_data, router_patterns = survey_router()
+    write_router(router_data, router_patterns)
+    patterns += mother_patterns + paphos_patterns + router_patterns
     prune(PASS_DIR.parent)
 
     try:
@@ -591,6 +667,7 @@ def main():
     write(patterns)
     mother_data = write_mother(mother_data, mother_patterns)
     paphos_data = write_paphos(paphos_data, paphos_patterns)
+    router_data = write_router(router_data, router_patterns)
     (PASS_DIR / "survey" / "opened.json").write_text(
         json.dumps([n for n in opened if isinstance(n, int)]) + "\n")
 
@@ -640,6 +717,7 @@ def main():
     summary.append(" ".join(kypris.lines(host_data)))
     summary.append(" ".join(mother.lines(mother_data)))
     summary.append(" ".join(paphos.lines(paphos_data)))
+    summary.append(" ".join(router.lines(router_data)))
     metadata = {"marble.containers": len(containers), "marble.problem_lines": sum(lines.values()),
                 "marble.patterns": len(patterns), "marble.new_patterns": len(opened),
                 "marble.closed_patterns": len(closed),

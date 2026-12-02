@@ -148,6 +148,22 @@ def render_markdown(fleet: dict) -> str:
     else:
         lines.append("- All systemd services healthy.")
 
+    rt = (fleet.get("hosts") or {}).get("router") or {}
+    if rt:
+        rstate = "reachable" if rt.get("reached") else "unreachable"
+        rcfg = "configured" if rt.get("configured") else "awaiting credentials"
+        lines += ["", f"## router ({rt.get('url', 'http://192.168.99.1:8000')}: `{rstate}`, `{rcfg}`)"]
+        if rt.get("note"):
+            lines.append(f"- {rt['note']}")
+
+    gaps = fleet.get("adoption_gaps") or []
+    lines += ["", f"## Sovereign Auto-Adoption Gaps ({len(gaps)})"]
+    if gaps:
+        for g in gaps[:30]:
+            lines.append(f"- `{g['host']}/{g['container']}` — {g['gap']}")
+    else:
+        lines.append("- None: every running container has a healthcheck.")
+
     repos = fleet.get("forgejo_repos") or []
     lines += ["", f"## Forgejo Repositories (`kypris/*`, {len(repos)})"]
     for r in repos:
@@ -157,15 +173,44 @@ def render_markdown(fleet: dict) -> str:
     return "\n".join(lines)
 
 
+def probe_router() -> dict:
+    try:
+        steps_dir = str(Path(__file__).resolve().parent / "steps")
+        if steps_dir not in sys.path:
+            sys.path.append(steps_dir)
+        import router as router_mod
+        return router_mod.collect()
+    except Exception as exc:
+        return {"host": "router", "configured": False, "reached": False, "error": str(exc)}
+
+
+def compute_adoption_gaps(hosts: dict) -> list[dict]:
+    """Flag running workloads missing a container healthcheck so Marble can adopt them."""
+    gaps = []
+    for host_name in ("loving-kypris", "mother"):
+        host_data = hosts.get(host_name) or {}
+        for c in host_data.get("containers") or []:
+            name = c.get("name", "")
+            status = (c.get("status") or "").lower()
+            if not name or not status.startswith("up"):
+                continue
+            if "(healthy)" not in status and "(unhealthy)" not in status and "(starting)" not in status:
+                gaps.append({"host": host_name, "container": name, "gap": "missing-healthcheck"})
+    return gaps
+
+
 def build_fleet_map() -> dict:
+    hosts = {
+        "loving-kypris": probe_loving_kypris(),
+        "mother": probe_mother(),
+        "paphos": probe_paphos(),
+        "router": probe_router(),
+    }
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rigs": probe_rigs(),
-        "hosts": {
-            "loving-kypris": probe_loving_kypris(),
-            "mother": probe_mother(),
-            "paphos": probe_paphos(),
-        },
+        "hosts": hosts,
+        "adoption_gaps": compute_adoption_gaps(hosts),
         "forgejo_repos": probe_forgejo_repos(),
     }
 

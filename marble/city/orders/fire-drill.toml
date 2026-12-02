@@ -1,0 +1,9 @@
+# Queen's Fire Drill (ADR-0009, home-manager-832c.16.4):
+# Weekly automated restore-and-verify proof for Dolt backups and logical DB dumps.
+[order]
+description = "Prove Dolt and DB backups actually restore cleanly into an isolated temp directory"
+trigger = "cooldown"
+interval = "168h"
+exec = "assets/fire-drill.py"
+timeout = "180s"
+schema = 1

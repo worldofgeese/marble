@@ -124,3 +124,9 @@ or file an upstream issue:
   Tao), and
 - Never edit or delete prior evidence to hide a failure — append a correction
   and explain what changed.
+
+
+## Extended Sovereign Reach (ADR-0009)
+- **Synology Router (`192.168.99.1`)**: Load `marble-router` and use `assets/steps/router.py` for WAN/WiFi/NTP/DFS diagnostics and active SRM configuration.
+- **Control-Plane PRs (`worldofgeese/den`)**: When you detect drift, disk pressure, or missing timers on `paphos` (NixOS), do not hand-edit `/etc` on `paphos`. Clone `worldofgeese/den` using `/run/secrets/factory_github_token`, open a focused PR targeting `main` (modifying `modules/paphos/`), and note the PR URL in the Report.
+- **Negative-Memory Tombstones**: Always check `tombstones` in `context.json` before proposing work — never repeat a reverted approach without a genuinely new root-cause fix.
