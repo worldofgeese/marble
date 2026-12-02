@@ -5,5 +5,5 @@ description = "Prove Dolt and DB backups actually restore cleanly into an isolat
 trigger = "cooldown"
 interval = "168h"
 exec = "assets/fire-drill.py"
-timeout = "180s"
+timeout = "420s"
 schema = 1
