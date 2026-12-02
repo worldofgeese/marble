@@ -7,7 +7,8 @@ the unit under enforcing. Every label pinned here was proven by AVC denials on
 2026-12-01 (journalctl _TRANSPORT=audit, grouped by container and target):
 - unlabelled (data_home_t / user_home_t) or stale-category private volumes:
   joshu, miniflux-db, vaultwarden, blot-redis, forgejo-runner, foundryvtt,
-  ignis (obsidian app), tdarr-node (logs);
+  ignis (obsidian app, data), tdarr-node (logs, configs; the last two found
+  on 2026-12-02 by the staged rollout);
 - the calendar feed/state volumes are shared by calino and three sync units,
   and their :Z relabelled them away from each other;
 - zerobyte reads every volume for backups: it runs without SELinux separation
@@ -45,16 +46,17 @@ def flags(options):
     return set(options.split(",")) if options else set()
 
 
-PRIVATE = {
+# (unit, volume): a unit may own several private volumes.
+PRIVATE = [(u, v) for u, vs in {
     "joshu": "openclaw_joshu_data",
     "miniflux-db": "openclaw_miniflux_db_data_pg19",
     "vaultwarden": "openclaw_vaultwarden_data",
     "blot-redis": "openclaw_blot_redis_data",
     "forgejo-runner": "openclaw-docker_runner_data",
     "foundryvtt": "openclaw-docker_foundryvtt_data",
-    "ignis": "openclaw_ignis_obsidian_app",
-    "tdarr-node": "openclaw_tdarr_node_logs",
-}
+    "ignis": ("openclaw_ignis_obsidian_app", "openclaw_ignis_data"),
+    "tdarr-node": ("openclaw_tdarr_node_logs", "openclaw_tdarr_node_configs"),
+}.items() for v in ((vs,) if isinstance(vs, str) else vs)]
 SHARED = {
     "calino": ["openclaw_calendar_feed"],
     "ballet-sync": ["openclaw_calendar_feed", "openclaw_calendar_state"],
@@ -65,13 +67,13 @@ SHARED = {
 
 class SelinuxVolumeLabels(unittest.TestCase):
     def test_private_volumes_are_relabelled_for_their_unit(self):
-        for unit, vol in PRIVATE.items():
+        for unit, vol in PRIVATE:
             with self.subTest(unit=unit):
                 self.assertIn("Z", flags(volumes(section(unit))[vol]))
 
     def test_private_volumes_have_exactly_one_unit(self):
         # :Z on a volume two containers mount locks one of them out.
-        for unit, vol in PRIVATE.items():
+        for unit, vol in PRIVATE:
             with self.subTest(vol=vol):
                 users = [c for c in sections() if vol in volumes(c)]
                 self.assertEqual(len(users), 1, vol)
