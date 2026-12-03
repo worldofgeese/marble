@@ -56,6 +56,9 @@ SECRET = "factory_telegram_bot_token"
 CONTAINER = "marble"
 CITY = "/srv/marble/city"
 RUN_PAGE = "https://marble.hound-celsius.ts.net/city/marble/runs/"
+DEADMAN_NOTIFY_URL = os.environ.get("MARBLE_DEADMAN_NOTIFY_URL",
+    "https://kypris-deadman.crimson-thunder-f4a5.workers.dev/notify")
+DEADMAN_MESSAGE = b"deadman-heartbeat"
 STALE = timedelta(hours=24)
 OPEN_TOO_LONG = timedelta(hours=6)
 FAILS_IN_A_ROW = 2
@@ -335,6 +338,29 @@ def send(token, text, silent):
         # Never print the request URL: it carries the bot token.
         reason = getattr(e, "code", None) or type(e).__name__
         print(f"marble-watchdog: Telegram did not take the message ({reason})", file=sys.stderr)
+        return send_deadman_fallback(text, token, silent=silent)
+
+
+def send_deadman_fallback(text, token, silent=False):
+    """Second alert path via kypris-deadman /notify (email fallback, home-manager-832c.12.6.1.1)."""
+    if not token or not DEADMAN_NOTIFY_URL:
+        return False
+    sig = hmac.new(token.encode(), DEADMAN_MESSAGE, hashlib.sha256).hexdigest()
+    payload = json.dumps({"text": text, "silent": bool(silent)}).encode()
+    req = urllib.request.Request(
+        DEADMAN_NOTIFY_URL, data=payload, method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {sig}",
+            "User-Agent": "marble-watchdog/1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.load(resp).get("ok") is True
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, "code", None) or type(e).__name__
+        print(f"marble-watchdog: deadman fallback failed ({reason})", file=sys.stderr)
         return False
 
 
