@@ -1,0 +1,80 @@
+# Native database/stateful migration expansion (home-manager-832c.8.4).
+# Plan expands migration-class changes into this 5-stage workflow:
+#   backup -> rehearse (--network none) -> apply (gated by 23:15 UTC cutoff)
+#   -> verify (health.py + DB query) -> rollback (runs only if verify fails).
+formula = "marble-migration"
+type = "expansion"
+description = "Stateful migration: verified backup, isolated rehearsal, cutoff-gated apply, verify, and rollback on failure"
+
+[requires]
+formula_compiler = ">=2.0.0"
+
+[vars]
+pass = ""
+change_id = ""
+class = "migration"
+title = ""
+plan = ""
+files = ""
+units = ""
+database = ""
+check = ""
+
+[[template]]
+id = "{target}.backup"
+title = "Backup {change_id}: verified logical backup and readback for {database}"
+description = "Submit backup for {database} and verify receipt + readback before touching live state."
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-backup", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+
+[[template]]
+id = "{target}.rehearse"
+title = "Rehearse {change_id}: isolated --network none migration test for {database}"
+description = "Restore backup into a scratch volume, run migration with --network none, and verify DB/app checks."
+needs = ["{target}.backup"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-rehearse", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+
+[[template]]
+id = "{target}.apply"
+title = "Apply {change_id}: {title} (gated by rehearsal pass and 23:15 UTC cutoff)"
+description = "Apply migration only when rehearsal passed and UTC time is before 23:15 (assets/time_budget.py migration-cutoff exits 78 after cutoff)."
+needs = ["{target}.rehearse"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-apply", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+
+[template.check]
+max_attempts = 1
+
+[template.check.check]
+mode = "exec"
+path = "assets/time_budget.py"
+args = ["migration-cutoff"]
+timeout = "15s"
+
+[[template]]
+id = "{target}.verify"
+title = "Verify {change_id}: health check and DB verification for {database}"
+description = "Run shared assets/checks/health.py plus DB-specific verification query: {check}"
+needs = ["{target}.apply"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-verify", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+
+[template.check]
+max_attempts = 6
+
+[template.check.check]
+mode = "exec"
+path = "assets/checks/health.py"
+timeout = "60s"
+
+[[template]]
+id = "{target}.rollback"
+title = "Rollback {change_id}: restore {database} backup if verify failed"
+description = "Runs only when verify failed; restores verified backup and proves health."
+needs = ["{target}.verify"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-rollback", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+
+[template.check]
+max_attempts = 5
+
+[template.check.check]
+mode = "exec"
+path = "assets/checks/health.py"
+timeout = "60s"
