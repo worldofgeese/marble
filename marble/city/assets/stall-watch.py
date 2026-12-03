@@ -164,7 +164,7 @@ def nudge(step, count, now):
         sent = f"Nudge {count} of {NUDGES} sent to {target}"
     except subprocess.CalledProcessError as e:  # the count goes on: the step still ends in time
         sent = f"Nudge {count} of {NUDGES} not sent to {target}: {(e.stderr or '').strip()[-200:]}"
-    run("bd", "update", step["id"], "--set-metadata", f"marble.nudges={count}",
+    run("gc", "bd", "update", step["id"], "--set-metadata", f"marble.nudges={count}",
         "--set-metadata", f"marble.nudged_at={now.isoformat(timespec='seconds')}",
         "--append-notes", f"{now:%H:%M} UTC: the model was quiet for {MINUTES} minutes. {sent}.")
     return sent
@@ -198,9 +198,9 @@ def finish_checked_classify(step, root, now, reason):
     note = (f"{now:%H:%M} UTC: classify-check.json already passed for {root}, but the model "
             f"did not close {step['id']} ({reason}). Closed the session and step bead so the "
             "pass can advance with the verified classify.json.")
-    run("bd", "update", root, "--append-notes", note)
-    run("bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--append-notes", note)
-    run("bd", "close", step["id"], "--force", "--reason", f"Completed: {reason}")
+    run("gc", "bd", "update", root, "--append-notes", note)
+    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--append-notes", note)
+    run("gc", "bd", "close", step["id"], "--force", "--reason", f"Completed: {reason}")
     return note
 
 
@@ -248,12 +248,12 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
     why = reason or f"the model stopped answering in {stalled or name}"
     gave = "" if (stalled or reason) else f" It gave no answer for {MINUTES} minutes after {NUDGES} nudges."
     note = f"{now:%H:%M} UTC: {why}.{gave} {undo}. The pass does no more model work."
-    args = ["bd", "update", root, "--append-notes", note]
+    args = ["gc", "bd", "update", root, "--append-notes", note]
     for kv in root_meta:
         args += ["--set-metadata", kv]
     run(*args)
-    run("bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--append-notes", note)
-    run("bd", "close", step["id"], "--force", "--reason", f"Ended: {why}")
+    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--append-notes", note)
+    run("gc", "bd", "close", step["id"], "--force", "--reason", f"Ended: {why}")
     skip_model_steps(root, why)
     return note
 
@@ -334,7 +334,7 @@ def recover_quota(step, root, name, now, session_id, line):
     conclusion from the bead. When every provider is exhausted the pass ends
     no-free-model: no paid model is ever chosen (ADR-0003 decision 3).
     """
-    shown = json.loads(run("bd", "show", root, "--json"))
+    shown = json.loads(run("gc", "bd", "show", root, "--json"))
     shown = shown[0] if isinstance(shown, list) else shown
     meta = shown.get("metadata") or {}
     # The file is what the running sessions read; the root bead outlives it, so a
@@ -386,17 +386,17 @@ def recover_quota(step, root, name, now, session_id, line):
         note = (f"{now:%H:%M} UTC: {name} was stuck on a long quota retry ({line}). "
                 f"{blocked_note} No free model is left, so the pass "
                 "does no more model work. What the recovery skipped: " + " ".join(tried))
-    args = ["bd", "update", root,
+    args = ["gc", "bd", "update", root,
             "--set-metadata", f"{RECOVERY_META_KEY}={json.dumps(recovery, sort_keys=True, separators=(',', ':'))}",
             "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}"]
     if until:  # never overwrite a block map with an empty one
-        args[2:2] = ["--set-metadata",
+        args[4:4] = ["--set-metadata",
                      f"{QUOTA_META_KEY}={json.dumps(quotas, sort_keys=True, separators=(',', ':'))}"]
     args += (["--set-metadata", f"marble.model={replacement}"] if replacement
              else ["--set-metadata", "marble.failure=no-free-model"])
     args += ["--append-notes", note]
     run(*args)
-    run("bd", "update", step["id"], "--set-metadata", "marble.nudges=0",
+    run("gc", "bd", "update", step["id"], "--set-metadata", "marble.nudges=0",
         "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}")
     if not replacement:  # the pass's model work ends here, and its request retries
         end_model_work(step, root, name, now)
@@ -412,21 +412,24 @@ def recover_quota(step, root, name, now, session_id, line):
 
 def interrupted_closes(now):
     """Open session beads that Gas City left in a close code for INTERRUPTED_GRACE."""
-    out = run("bd", "list", "--type", "session", "--include-ephemeral", "--status",
-              "open,in_progress", "--json", "--limit", "0").strip()
+    out = run("gc", "session", "list", "--json").strip()
+    data = json.loads(out) if out else {}
+    sessions = data.get("sessions") if isinstance(data, dict) else data
     found = []
-    for bead in json.loads(out) if out else []:
-        meta = bead.get("metadata") or {}
-        if bead.get("status") == "closed" or meta.get("state") not in INTERRUPTED_CLOSES:
+    for sess in sessions or []:
+        meta = sess.get("metadata") or {}
+        state = sess.get("state") or meta.get("state")
+        if sess.get("closed") or sess.get("status") == "closed" or state not in INTERRUPTED_CLOSES:
             continue
-        # The reconciler's own clock; a row it has not stamped yet counts from
-        # its last write.
-        since = meta.get("unknown_state_first_seen") or bead.get("updated_at")
+        since = meta.get("unknown_state_first_seen") or sess.get("last_active") or sess.get("updated_at") or sess.get("created_at")
         try:
             if not since or now - parse(since) < INTERRUPTED_GRACE:
                 continue
         except ValueError:
             continue
+        # Normalise session row to the metadata keys finish_interrupted_closes reads.
+        bead = dict(sess)
+        bead["metadata"] = {**meta, "state": state, "session_name": sess.get("session_name") or meta.get("session_name")}
         found.append((bead, since))
     return found
 
@@ -462,7 +465,7 @@ def finish_interrupted_closes(now):
             pass  # the order's output and the step's notes keep it
         if trigger:
             try:
-                run("bd", "update", trigger, "--append-notes", note)
+                run("gc", "bd", "update", trigger, "--append-notes", note)
             except (subprocess.SubprocessError, OSError):
                 pass
         acted.append(f"{sid}: {note}")
@@ -475,9 +478,9 @@ def main():
     steps = []
     # A step in progress, and a ready one: a model that stops answering at the
     # session's first call never claims its step.
-    for listing in (["list", "--status", "in_progress"], ["ready"]):
+    for listing in (["ready", "--status", "in_progress"], ["ready"]):
         for agent in MODEL_AGENTS:
-            out = run("bd", *listing, "--json", "--limit", "0",
+            out = run("gc", *listing, "--json", "--limit", "0",
                       "--metadata-field", f"gc.run_target={agent}").strip()
             steps += json.loads(out) if out else []
     for step in {s["id"]: s for s in steps}.values():
@@ -490,10 +493,10 @@ def main():
         elif meta.get("marble.ready_since"):
             started = parse(meta["marble.ready_since"])
         else:  # the watch counts a ready step's quiet time from its first look
-            run("bd", "update", step["id"], "--set-metadata",
+            run("gc", "bd", "update", step["id"], "--set-metadata",
                 f"marble.ready_since={now.isoformat(timespec='seconds')}")
             continue
-        shown = json.loads(run("bd", "show", root, "--json"))
+        shown = json.loads(run("gc", "bd", "show", root, "--json"))
         shown = shown[0] if isinstance(shown, list) else shown
         if shown.get("status") == "closed":
             continue

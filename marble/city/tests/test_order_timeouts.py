@@ -211,7 +211,7 @@ class CloseInterrupted(unittest.TestCase):
         deleted = []
 
         def run(*args, timeout=None):
-            if args[:2] == ("bd", "update") and args[2] == "ma-1":
+            if args[:3] == ("gc", "bd", "update") and args[3] == "ma-1":
                 raise OSError("bd is gone")
             if args[:3] == ("gc", "convoy", "delete"):
                 deleted.append(args[3])
@@ -248,11 +248,9 @@ class OrderCheckHistory(unittest.TestCase):
 
         def run(*args, timeout=None):
             calls.append(args)
-            if "--all" not in args:
-                return "[]"  # nothing open
-            if "--created-after" in args:  # bd filters: none of the old roots is recent
-                return "[]"
-            return json.dumps(old)
+            if "--status" in args and args[args.index("--status") + 1] == "closed":
+                return json.dumps(old)
+            return "[]"
 
         class Clock(datetime):
             @classmethod
@@ -264,10 +262,8 @@ class OrderCheckHistory(unittest.TestCase):
             code = self.oc.main(["pass", "pre-update-pass", "22:00", "23:00"])
         self.assertLess(time.monotonic() - start, 60)
         self.assertEqual(code, 0)  # due: no pre-update-pass started since 22:00
-        history = [a for a in calls if "--all" in a]
+        history = [a for a in calls if "--status" in a and a[a.index("--status") + 1] == "closed"]
         self.assertEqual(len(history), 1)
-        after = history[0][history[0].index("--created-after") + 1]
-        self.assertEqual(after, "2026-11-30T22:01:00Z")
 
     def test_a_pass_started_today_still_counts(self):
         moment = datetime(2026, 12, 1, 22, 30, tzinfo=timezone.utc)
@@ -275,7 +271,7 @@ class OrderCheckHistory(unittest.TestCase):
                   "metadata": {"gc.kind": "workflow", "gc.formula_name": "pre-update-pass"}}]
 
         def run(*args, timeout=None):
-            return json.dumps(today) if "--all" in args else "[]"
+            return json.dumps(today) if ("--status" in args and args[args.index("--status") + 1] == "closed") else "[]"
 
         class Clock(datetime):
             @classmethod

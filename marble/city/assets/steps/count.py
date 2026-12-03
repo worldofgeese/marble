@@ -32,7 +32,7 @@ LIMITS = {"openrouter/": (20, 1000)}
 
 def pass_start():
     """The pass's creation time and its model (marble.model, set by the pick)."""
-    out = subprocess.run(["bd", "show", PASS, "--json"], cwd=CITY, capture_output=True,
+    out = subprocess.run(["gc", "bd", "show", PASS, "--json"], cwd=CITY, capture_output=True,
                          text=True, timeout=60, check=True).stdout
     data = json.loads(out)
     bead = data[0] if isinstance(data, list) else data

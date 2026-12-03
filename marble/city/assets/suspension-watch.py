@@ -104,10 +104,14 @@ def save_state(seen):
 def holds(name):
     """The beads that record a hold on this agent, if any. Blocked counts as
     open: the hold is still in force while its work waits on something."""
-    out = run("bd", "list", "--json", "--status", "open,in_progress,blocked", "--limit", "0",
-              "--metadata-field", f"marble.hold={name}", timeout=LIST_TIMEOUT).strip()
-    return [b["id"] for b in (json.loads(out) if out else [])
-            if b.get("status") in ("open", "in_progress", "blocked")]
+    found = {}
+    for status in ("open", "in_progress", "blocked"):
+        out = run("gc", "ready", "--status", status, "--json", "--limit", "0",
+                  "--metadata-field", f"marble.hold={name}", timeout=LIST_TIMEOUT).strip()
+        for b in (json.loads(out) if out else []):
+            if b.get("status") in ("open", "in_progress", "blocked"):
+                found[b["id"]] = b
+    return list(found)
 
 
 def due(age):

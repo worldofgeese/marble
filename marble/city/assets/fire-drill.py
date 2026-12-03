@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 from workflows import deadline  # noqa: E402
 
-ORDER_TIMEOUT = 180
+ORDER_TIMEOUT = 420
 CITY = Path(os.environ.get("MARBLE_CITY") or "/srv/marble/city")
 BACKUP_ROOT = Path(os.environ.get("MARBLE_DOLT_BACKUP") or (CITY / ".dolt-backup"))
 RESTORE_PROOF = Path(os.environ.get("MARBLE_RESTORE_PROOF") or "/srv/marble/state/restore-proof.json")

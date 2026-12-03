@@ -38,7 +38,7 @@ class CloseInterrupted(unittest.TestCase):
         code, calls, out, _ = self.run_main([({"id": "ma-1"}, "pre-update-pass")])
         self.assertEqual(code, 0)
         update, delete = calls
-        self.assertEqual(update[:3], ("bd", "update", "ma-1"))
+        self.assertEqual(update[:4], ("gc", "bd", "update", "ma-1"))
         self.assertIn("marble.outcome=interrupted", update)
         self.assertEqual(delete, ("gc", "convoy", "delete", "ma-1", "--force"))
         self.assertIn("closed 1: pre-update-pass ma-1", out)

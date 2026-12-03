@@ -39,8 +39,8 @@ class Fake:
 
     def __call__(self, *args, timeout=90):
         self.calls.append(args)
-        if args[:2] == ("bd", "list"):
-            return json.dumps(self.rows)
+        if args[:3] == ("gc", "session", "list"):
+            return json.dumps({"sessions": self.rows})
         if args[:3] == ("gc", "session", "close") and self.close_fails:
             raise subprocess.CalledProcessError(1, args, stderr="store busy")
         return ""
@@ -57,10 +57,8 @@ class FinishInterruptedClose(unittest.TestCase):
     def test_lists_ephemeral_session_beads(self):
         fake = Fake([])
         self.assertEqual(self.finish(fake), [])
-        listing = fake.called("bd", "list")[0]
-        # Session beads are wisps: without --include-ephemeral bd hides them.
-        self.assertIn("--include-ephemeral", listing)
-        self.assertIn("session", listing)
+        listing = fake.called("gc", "session", "list")[0]
+        self.assertIn("--json", listing)
 
     def test_closes_a_dead_runtime_row_and_records_it(self):
         fake = Fake([DEAD, AWAKE])
@@ -74,7 +72,7 @@ class FinishInterruptedClose(unittest.TestCase):
         payload = json.loads(event[event.index("--payload") + 1])
         self.assertEqual(payload["session"], "ma-wisp-pcinij")
         self.assertEqual(payload["trigger"], "ma-9qeve")
-        note = fake.called("bd", "update", "ma-9qeve")[0]
+        note = fake.called("gc", "bd", "update", "ma-9qeve")[0]
         self.assertIn("runner-ma-wisp-pcinij", note[-1])
 
     def test_waits_for_the_reconciler_first(self):

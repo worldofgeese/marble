@@ -55,7 +55,7 @@ RUN_WITHOUT_MODEL = {"count", "verify", "report"}
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import skip_model_steps  # noqa: E402
+from workflows import ALL_STATUSES, list_beads, skip_model_steps  # noqa: E402
 from exitcodes import TRANSIENT, failure_class, failure_meta  # noqa: E402
 
 
@@ -74,8 +74,12 @@ BD_ERRORS = (subprocess.SubprocessError, OSError, ValueError)
 
 def bd(*args):
     left = START + AGENT_LIMIT - RECORD_MARGIN - time.time()
-    return subprocess.run(["bd", *args], cwd=CITY, check=True, capture_output=True,
-                          text=True, timeout=min(BD_TIMEOUT, max(left, 1))).stdout
+    timeout = min(BD_TIMEOUT, max(left, 1))
+    if args and args[0] == "list":
+        fields = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--metadata-field"]
+        return json.dumps(list_beads(*fields, statuses=ALL_STATUSES, timeout=timeout))
+    return subprocess.run(["gc", "bd", *args], cwd=CITY, check=True, capture_output=True,
+                          text=True, timeout=timeout).stdout
 
 
 def bd_error(e):
@@ -106,13 +110,10 @@ def status(bead):
 
 def blockers(bead):
     """Beads that block bead through a blocks edge."""
-    out = bd("dep", "list", bead, "--direction=up", "--type=blocks", "--json").strip()
-    if not out:
-        return []
-    data = json.loads(out)
-    if not isinstance(data, list):
-        raise ValueError("dependency list is not an array")
-    return data
+    shown = show(bead)
+    deps = [d.get("depends_on_id") for d in (shown.get("dependencies") or [])
+            if isinstance(d, dict) and d.get("type") == "blocks" and d.get("depends_on_id")]
+    return [show(dep_id) for dep_id in deps]
 
 
 # Gas City compiles a step with retry settings to a retry control and a

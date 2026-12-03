@@ -38,7 +38,7 @@ class TestVerify(unittest.TestCase):
         (self.tmp / "health.txt").write_text(health)
         (self.tmp / "steps.json").write_text(json.dumps(self.steps))
         stubs = {"ssh": f"cat {self.tmp / 'health.txt'}",
-                 "bd": "exit 3" if bd_fails else f"cat {self.tmp / 'steps.json'}"}
+                 "gc": "exit 3" if bd_fails else f"cat {self.tmp / 'steps.json'}"}
         for name, body in stubs.items():
             path = self.bin / name
             path.write_text(f"#!/bin/sh\n{body}\n")
@@ -118,7 +118,7 @@ class TestVerify(unittest.TestCase):
         out = self.run_verify(bd_fails=True)
         self.assertEqual(out["outcome"], "fail")
         self.assertIn("the pass's touched units are unknown", out["summary"])
-        self.assertIn("Touched units unknown: bd could not list", out["summary"])
+        self.assertIn("Touched units unknown: gc ready could not list", out["summary"])
 
     def test_recovered_unit_passes(self):
         out = self.run_verify(failed=())

@@ -124,7 +124,7 @@ class RankReport(Temp):
         result = self.run_step("The combo leads with x.")
         self.assertEqual(result["outcome"], "pass")
         self.assertEqual(result["summary"], "The combo leads with x.")
-        self.assertEqual(self.calls, [("bd", "update", "ma-pass", "--append-notes",
+        self.assertEqual(self.calls, [("gc", "bd", "update", "ma-pass", "--append-notes",
                                        "The combo leads with x.")])
 
     def test_no_ranking_skips_and_writes_nothing(self):

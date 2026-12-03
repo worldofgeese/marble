@@ -37,15 +37,14 @@ MAX_BODY = 6000
 
 
 def earlier_runs(number):
-    out = subprocess.run(["bd", "list", "--all", "--json", "--limit", "0", "--metadata-field",
-                          f"marble.request={number}"], cwd=CITY, capture_output=True, text=True,
-                         timeout=60, check=True).stdout.strip()
-    return [b["id"] for b in (json.loads(out) if out else [])
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import workflows
+    return [b["id"] for b in workflows.list_beads(f"marble.request={number}", statuses=workflows.ALL_STATUSES, timeout=60)
             if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.kind") == "workflow"]
 
 
 def bd(*args):
-    return subprocess.run(["bd", *args], cwd=CITY, capture_output=True, text=True, timeout=60,
+    return subprocess.run(["gc", "bd", *args], cwd=CITY, capture_output=True, text=True, timeout=60,
                           check=True).stdout.strip()
 
 

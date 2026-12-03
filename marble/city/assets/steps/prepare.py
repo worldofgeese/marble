@@ -60,7 +60,7 @@ def record_limits():
 
 
 def bd(*args):
-    return subprocess.run(["bd", *args], cwd=CITY, check=True, capture_output=True,
+    return subprocess.run(["gc", "bd", *args], cwd=CITY, check=True, capture_output=True,
                           text=True, timeout=60).stdout
 
 

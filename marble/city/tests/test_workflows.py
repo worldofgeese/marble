@@ -52,16 +52,22 @@ class Workflows(unittest.TestCase):
 
     def test_open_by_default_all_with_include_closed(self):
         _, calls = self.listed([])
-        self.assertIn("--status", calls[0])
-        self.assertEqual(calls[0][calls[0].index("--status") + 1], "open,in_progress,blocked")
+        statuses = [c[c.index("--status") + 1] for c in calls]
+        self.assertEqual(statuses, ["open", "in_progress", "blocked"])
         _, calls = self.listed([], include_closed=True)
-        self.assertIn("--all", calls[0])
-        self.assertNotIn("--status", calls[0])
+        statuses = [c[c.index("--status") + 1] for c in calls]
+        self.assertEqual(statuses, ["open", "in_progress", "blocked", "closed"])
 
     def test_created_after_is_passed_in_utc(self):
         after = datetime(2026, 12, 1, 23, 30, tzinfo=timezone(timedelta(hours=1)))
-        _, calls = self.listed([], include_closed=True, created_after=after)
-        self.assertEqual(calls[0][calls[0].index("--created-after") + 1], "2026-12-01T22:30:00Z")
+        beads = [
+            {"id": "ma-old", "created_at": "2026-12-01T22:29:59Z",
+             "metadata": {"gc.kind": "workflow", "gc.formula_name": "maintenance-pass"}},
+            {"id": "ma-new", "created_at": "2026-12-01T22:30:00Z",
+             "metadata": {"gc.kind": "workflow", "gc.formula_name": "maintenance-pass"}},
+        ]
+        found, _ = self.listed(beads, include_closed=True, created_after=after)
+        self.assertEqual([b["id"] for b, _ in found], ["ma-new"])
 
 
 class SkipModelSteps(unittest.TestCase):
@@ -77,16 +83,18 @@ class SkipModelSteps(unittest.TestCase):
 
         def run(*args, timeout=None):
             calls.append(args)
-            return json.dumps(steps) if args[1] == "list" else ""
+            return json.dumps(steps) if args[:2] == ("gc", "ready") else ""
         with mock.patch.object(workflows, "run", run):
             workflows.skip_model_steps("ma-root", "the model did not answer")
-        listing = calls[0]
-        self.assertEqual(listing[listing.index("--metadata-field") + 1], "gc.root_bead_id=ma-root")
-        self.assertIn("--all", listing)  # the steps still waiting for their needs too
-        changed = [(a[1], a[2]) for a in calls[1:]]
+        listings = [c for c in calls if c[:2] == ("gc", "ready")]
+        self.assertEqual([c[c.index("--status") + 1] for c in listings],
+                         ["open", "in_progress", "blocked", "closed"])
+        self.assertEqual(listings[0][listings[0].index("--metadata-field") + 1], "gc.root_bead_id=ma-root")
+        changed = [(a[2], a[3]) for a in calls if a[:2] == ("gc", "bd")]
         self.assertEqual(changed, [("update", "s-1"), ("close", "s-1"),
                                    ("update", "s-2"), ("close", "s-2")])
-        update, close = calls[1], calls[2]
+        bd_calls = [c for c in calls if c[:2] == ("gc", "bd")]
+        update, close = bd_calls[0], bd_calls[1]
         self.assertIn("gc.outcome=skipped", update)
         self.assertIn("Not run: the model did not answer.", update)
         self.assertIn("--force", close)  # its needs are still open
@@ -99,7 +107,7 @@ class SkipModelSteps(unittest.TestCase):
             return ""
         with mock.patch.object(workflows, "run", run):
             workflows.skip_model_steps("ma-root", "x")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual([c for c in calls if c[:2] == ("gc", "bd")], [])
 
 
 class Run(unittest.TestCase):

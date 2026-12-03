@@ -55,11 +55,15 @@ def touched_units(run=subprocess.run):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return None, f"cannot read plan.json: {clip(e, 200)}"
     try:
-        proc = run(["bd", "list", "--all", "--metadata-field", f"gc.root_bead_id={PASS}",
-                    "--limit", "0", "--json"], cwd=str(CITY), capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            return None, f"bd could not list the pass's steps: {clip(proc.stderr, 200)}"
-        steps = json.loads(proc.stdout or "[]")
+        steps_by_id = {}
+        for st in ("open", "in_progress", "blocked", "closed"):
+            proc = run(["gc", "ready", "--status", st, "--metadata-field", f"gc.root_bead_id={PASS}",
+                        "--limit", "0", "--json"], cwd=str(CITY), capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                return None, f"gc ready could not list the pass's steps: {clip(proc.stderr, 200)}"
+            for s in json.loads(proc.stdout or "[]"):
+                steps_by_id[s["id"]] = s
+        steps = list(steps_by_id.values())
         for step in steps:
             meta = step.get("metadata") or {}
             if meta.get("marble.step") in ("deploy", "undo"):

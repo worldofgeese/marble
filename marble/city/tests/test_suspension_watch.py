@@ -119,7 +119,7 @@ class Holds(unittest.TestCase):
                     "metadata": {"marble.hold": "runner"}}]
         with patch.object(watch, "run", return_value=json.dumps(listing)) as run:
             self.assertEqual(watch.holds("runner"), ["ma-hold1"])
-        self.assertEqual(run.call_args[0][:2], ("bd", "list"))
+        self.assertEqual(run.call_args[0][:2], ("gc", "ready"))
         self.assertIn("marble.hold=runner", run.call_args[0])
 
     def test_a_blocked_hold_still_suppresses(self):
@@ -127,7 +127,7 @@ class Holds(unittest.TestCase):
                     "metadata": {"marble.hold": "runner"}}]
         with patch.object(watch, "run", return_value=json.dumps(listing)) as run:
             self.assertEqual(watch.holds("runner"), ["ma-hold2"])
-        self.assertIn("open,in_progress,blocked", run.call_args[0])
+        self.assertEqual([c[0][c[0].index("--status") + 1] for c in run.call_args_list], ["open", "in_progress", "blocked"])
 
     def test_no_bead_means_no_hold(self):
         with patch.object(watch, "run", return_value=""):

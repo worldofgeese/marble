@@ -196,16 +196,23 @@ def redeploy(paths, units, kinds, root, head):
 
 def settle_result(cid):
     """What the settle step decided for this change: passed, failed or missing."""
+    beads_by_id = {}
+    for st in ("open", "in_progress", "blocked", "closed"):
+        try:
+            proc = subprocess.run(["gc", "ready", "--status", st, "--metadata-field", "marble.step=settle",
+                                   "--json", "--limit", "0"], cwd=str(CITY), capture_output=True, text=True,
+                                  timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return "unreadable", f"gc ready could not list the settle beads: {clip(e, 200)}"
+        if proc.returncode != 0:
+            return "unreadable", f"gc ready could not list the settle beads: {clip(proc.stderr, 200)}"
+        try:
+            for b in json.loads(proc.stdout or "[]"):
+                beads_by_id[b["id"]] = b
+        except ValueError as e:
+            return "unreadable", f"gc ready returned unreadable json for settle beads: {clip(e, 200)}"
     try:
-        proc = subprocess.run(["bd", "list", "--all", "--metadata-field", "marble.step=settle",
-                               "--json"], cwd=str(CITY), capture_output=True, text=True,
-                              timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        return "unreadable", f"bd could not list the settle beads: {clip(e, 200)}"
-    if proc.returncode != 0:
-        return "unreadable", f"bd could not list the settle beads: {clip(proc.stderr, 200)}"
-    try:
-        beads = json.loads(proc.stdout or "[]")
+        beads = list(beads_by_id.values())
     except ValueError as e:
         return "unreadable", f"bd's settle list is not JSON: {clip(e, 200)}"
     rows = [b for b in beads if (b.get("metadata") or {}).get("marble.change") == cid]

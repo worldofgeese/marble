@@ -76,7 +76,7 @@ def pass_dir():
     if not bead:
         raise _Missing("no MARBLE_PASS_DIR and no GC_BEAD_ID: cannot find the pass directory")
     try:
-        proc = subprocess.run(["bd", "show", bead, "--json"], cwd=str(CITY),
+        proc = subprocess.run(["gc", "bd", "show", bead, "--json"], cwd=str(CITY),
                               capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
         raise _Missing("bd is not on the PATH the check runs with")

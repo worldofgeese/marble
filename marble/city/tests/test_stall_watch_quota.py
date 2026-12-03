@@ -125,7 +125,7 @@ class RecoveryCase(unittest.TestCase):
 
         def fake_run(*args, timeout=90):
             self.calls.append(args)
-            if args[:2] == ("bd", "show"):
+            if args[:3] == ("gc", "bd", "show"):
                 return json.dumps({"id": ROOT, "status": "in_progress",
                                    "metadata": self.root_metadata})
             return ""
@@ -146,7 +146,7 @@ class RecoveryCase(unittest.TestCase):
         return watch.recover_quota(STEP, ROOT, "classify", NOW, "ses_stuck", LINE)
 
     def updates(self):
-        return [c for c in self.calls if c[:2] == ("bd", "update")]
+        return [c for c in self.calls if c[:3] == ("gc", "bd", "update")]
 
     def root_update(self):
         updates = [c for c in self.updates() if ROOT in c]
@@ -287,11 +287,11 @@ class MainTest(unittest.TestCase):
 
         def fake_run(*args, timeout=90):
             self.calls.append(args)
-            if args[:3] == ("bd", "list", "--status"):
+            if args[:3] == ("gc", "ready", "--status"):
                 return json.dumps([self.step])
-            if args[:2] == ("bd", "ready"):
+            if args[:2] == ("gc", "ready"):
                 return "[]"
-            if args[:2] == ("bd", "show"):
+            if args[:3] == ("gc", "bd", "show"):
                 return json.dumps({"id": ROOT, "status": "in_progress", "metadata": {}})
             return ""
 

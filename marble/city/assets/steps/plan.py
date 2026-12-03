@@ -59,17 +59,21 @@ MAX_CHANGES = check.MAX_CHANGES
 
 
 def verify_after_fanout():
-    out = subprocess.run(["bd", "list", "--all", "--json", "--metadata-field", f"gc.root_bead_id={PASS}",
-                          "--limit", "0"], cwd=CITY, capture_output=True, text=True, timeout=60, check=True)
-    beads = json.loads(out.stdout or "[]")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import workflows
+    beads = workflows.list_beads(f"gc.root_bead_id={PASS}", statuses=workflows.ALL_STATUSES, timeout=60)
     meta = lambda b: b.get("metadata") or {}  # noqa: E731
-    verify = [b["id"] for b in beads if meta(b).get("marble.step") == "verify"]
+    verify_beads = [b for b in beads if meta(b).get("marble.step") == "verify"]
     fanout = [b["id"] for b in beads if meta(b).get("gc.kind") == "fanout"]
-    if not verify or not fanout:
-        raise RuntimeError(f"verify {verify} or the fan-out {fanout} is missing")
-    for v in verify:
+    if not verify_beads or not fanout:
+        raise RuntimeError(f"verify {[b['id'] for b in verify_beads]} or the fan-out {fanout} is missing")
+    for vb in verify_beads:
+        existing = {d.get("depends_on_id") for d in (vb.get("dependencies") or [])
+                    if isinstance(d, dict) and d.get("type") == "blocks"}
         for f in fanout:
-            subprocess.run(["bd", "dep", "add", v, f], cwd=CITY, capture_output=True, text=True,
+            if f in existing:
+                continue
+            subprocess.run(["gc", "bd", "dep", "add", vb["id"], f], cwd=CITY, capture_output=True, text=True,
                            timeout=60, check=True)
 
 
@@ -82,7 +86,7 @@ def write_source():
         request = json.loads((PASS_DIR / "request.json").read_text())
         text = f"# {request.get('title', '')}\n\n{request.get('body', '')}"
     except FileNotFoundError:
-        out = subprocess.run(["bd", "show", PASS, "--json"], cwd=CITY, capture_output=True, text=True,
+        out = subprocess.run(["gc", "bd", "show", PASS, "--json"], cwd=CITY, capture_output=True, text=True,
                              timeout=60, check=True)
         root = json.loads(out.stdout or "{}")
         root = root[0] if isinstance(root, list) and root else root

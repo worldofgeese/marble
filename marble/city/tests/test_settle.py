@@ -95,8 +95,8 @@ class DeployRecordTest(unittest.TestCase):
 
     def record(self, cid="c1", stdout=None, returncode=0, stderr=""):
         def run(cmd, **kwargs):
-            self.assertEqual(cmd[:2], ["bd", "list"])
-            self.assertIn("--all", cmd)
+            self.assertEqual(cmd[:2], ["gc", "ready"])
+            self.assertIn("--status", cmd)
             return SimpleNamespace(returncode=returncode,
                                    stdout=stdout if stdout is not None else json.dumps(self.BEADS),
                                    stderr=stderr)

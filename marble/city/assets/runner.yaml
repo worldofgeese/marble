@@ -10,7 +10,7 @@ turns:
   - when:
       hook: has_work
     do:
-      - bd_claim: "{bead.id}"
+      - shell: 'gc bd update "${GC_SCRIPT_BEAD_ID:?}" --claim'
       - shell: 'exec python3 "${GC_CITY:?}/assets/run-step.py"'
       - exit: 0
   - when:

@@ -103,7 +103,17 @@ def plan_lines(plan):
 
 
 def bd_json(*args):
-    out = subprocess.run(["bd", *args, "--json"], cwd=CITY, capture_output=True, text=True,
+    if args and args[0] == "list":
+        fields = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--metadata-field"]
+        seen = {}
+        meta_args = [a for f in fields for a in ("--metadata-field", f)]
+        for st in ("open", "in_progress", "blocked", "closed"):
+            out = subprocess.run(["gc", "ready", "--status", st, "--json", "--limit", "0", *meta_args],
+                                 cwd=CITY, capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+            for b in (json.loads(out) if out else []):
+                seen[b["id"]] = b
+        return list(seen.values())
+    out = subprocess.run(["gc", "bd", *args, "--json"], cwd=CITY, capture_output=True, text=True,
                          timeout=60, check=True).stdout.strip()
     data = json.loads(out) if out else []
     return data if isinstance(data, list) else [data]
@@ -290,7 +300,7 @@ def answer_request(number, lines, fails, bd=None):
     `marble-self` bead (assets/intake.py), which is answered and closed in the
     city store the same way an issue is on Forgejo."""
     bead = intake.is_bead(number)
-    bd = bd or (lambda *args: subprocess.run(["bd", *args], cwd=CITY, capture_output=True, text=True,
+    bd = bd or (lambda *args: subprocess.run(["gc", "bd", *args], cwd=CITY, capture_output=True, text=True,
                                              timeout=60, check=True))
     try:
         classification = json.loads((PASS_DIR / "classify.json").read_text())

@@ -144,7 +144,16 @@ def run(*args, timeout=60, cwd=CITY):
 
 
 def bd_json(*args):
-    out = run("bd", *args, "--json").stdout.strip()
+    if args and args[0] == "list":
+        fields = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--metadata-field"]
+        seen = {}
+        meta_args = [a for f in fields for a in ("--metadata-field", f)]
+        for st in ("open", "in_progress", "blocked", "closed"):
+            out = run("gc", "ready", "--status", st, "--json", "--limit", "0", *meta_args).stdout.strip()
+            for b in (json.loads(out) if out else []):
+                seen[b["id"]] = b
+        return list(seen.values())
+    out = run("gc", "bd", *args, "--json").stdout.strip()
     return json.loads(out) if out else []
 
 

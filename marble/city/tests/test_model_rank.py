@@ -705,7 +705,7 @@ class TierCheck(unittest.TestCase):
             (self.pass_dir / "models" / "classified.json").read_text())
         bin_dir = Path(self._tmp.name) / "bin"
         bin_dir.mkdir()
-        stub = bin_dir / "bd"
+        stub = bin_dir / "gc"
         payload = json.dumps([{"id": "ma-step1", "metadata": {"gc.root_bead_id": "ma-root99"}}])
         stub.write_text(f"#!/bin/sh\nprintf %s {payload!r}\n")
         stub.chmod(0o755)

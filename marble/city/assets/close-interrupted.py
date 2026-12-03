@@ -49,7 +49,7 @@ def main():
             failed.append(f"{name} {root}: not tried, the order's {ORDER_TIMEOUT} s ran out")
             continue
         try:
-            run("bd", "update", root, "--set-metadata", "marble.outcome=interrupted",
+            run("gc", "bd", "update", root, "--set-metadata", "marble.outcome=interrupted",
                 "--append-notes", f"Closed as interrupted when the factory started at {now}.",
                 timeout=CALL_TIMEOUT)
             run("gc", "convoy", "delete", root, "--force", timeout=CALL_TIMEOUT)

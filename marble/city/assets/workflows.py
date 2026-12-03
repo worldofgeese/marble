@@ -13,6 +13,7 @@ from pathlib import Path
 
 CITY = Path(__file__).resolve().parent.parent
 OPEN = ("open", "in_progress", "blocked")
+ALL_STATUSES = ("open", "in_progress", "blocked", "closed")
 RUN_TIMEOUT = 90  # one bd or gc call, when the order's deadline leaves that much
 # The order's deadline is set this far ahead of Gas City's own timeout, so the
 # script still prints what it did (and what it could not do) before it is killed.
@@ -64,18 +65,30 @@ def run(*args, timeout=RUN_TIMEOUT):
                           timeout=budget(timeout)).stdout
 
 
+def list_beads(*metadata_fields, statuses=OPEN, created_after=None, timeout=RUN_TIMEOUT):
+    """List beads across all city stores (work + rigs + infra graph) via gc ready."""
+    seen = {}
+    meta_args = [arg for field in metadata_fields for arg in ("--metadata-field", field)]
+    cutoff = (created_after.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              if created_after is not None else None)
+    for status in statuses:
+        out = run("gc", "ready", "--status", status, "--json", "--limit", "0",
+                  *meta_args, timeout=timeout).strip()
+        for bead in json.loads(out) if out else []:
+            if cutoff and (bead.get("created_at") or "") < cutoff:
+                continue
+            seen[bead["id"]] = bead
+    return list(seen.values())
+
+
 def workflows(include_closed=False, created_after=None):
     """Yield (bead, formula name) for every workflow of a city formula.
 
     created_after (a datetime) bounds the closed history to recent roots: the
     list grows by every pass ever run, and the order checks read it each tick."""
     formulas = {p.stem for p in (CITY / "formulas").glob("*.toml")}
-    status = ["--all"] if include_closed else ["--status", ",".join(OPEN)]
-    if created_after is not None:
-        status += ["--created-after", created_after.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
-    out = run("bd", "list", "--json", *status, "--metadata-field", "gc.kind=workflow",
-              "--limit", "0").strip()
-    for bead in json.loads(out) if out else []:
+    statuses = ALL_STATUSES if include_closed else OPEN
+    for bead in list_beads("gc.kind=workflow", statuses=statuses, created_after=created_after):
         meta = bead.get("metadata") or {}
         name = meta.get("gc.formula_name") or meta.get("gc.formula")
         if meta.get("gc.kind") == "workflow" and name in formulas:
@@ -86,12 +99,10 @@ def skip_model_steps(root, why):
     """Close the pass's open model steps as skipped, the ones still waiting for
     their needs too: a model step can't skip itself when the model doesn't
     answer (issues #38 and #228)."""
-    out = run("bd", "list", "--all", "--json", "--limit", "0",
-              "--metadata-field", f"gc.root_bead_id={root}").strip()
-    for s in json.loads(out) if out else []:
+    for s in list_beads(f"gc.root_bead_id={root}", statuses=ALL_STATUSES):
         meta = s.get("metadata") or {}
         if s.get("status") == "closed" or meta.get("gc.run_target") != "maintainer":
             continue
-        run("bd", "update", s["id"], "--set-metadata", "gc.outcome=skipped", "--notes", f"Not run: {why}.")
+        run("gc", "bd", "update", s["id"], "--set-metadata", "gc.outcome=skipped", "--notes", f"Not run: {why}.")
         # --force: its needs are still open, and it must close before they do.
-        run("bd", "close", s["id"], "--force", "--reason", f"Not run: {why}")
+        run("gc", "bd", "close", s["id"], "--force", "--reason", f"Not run: {why}")

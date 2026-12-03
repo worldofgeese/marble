@@ -37,15 +37,22 @@ def deploy_record(cid, run=subprocess.run):
     Deploy is the only writer of marble.units, so the check never re-derives the
     restart map from paths it does not have.
     """
+    beads_by_id = {}
+    for st in ("open", "in_progress", "blocked", "closed"):
+        try:
+            proc = run(["gc", "ready", "--status", st, "--metadata-field", "marble.step=deploy",
+                        "--json", "--limit", "0"], cwd=str(CITY), capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return "unreadable", {}, f"gc ready could not list the deploy beads: {clip(e, 200)}"
+        if proc.returncode != 0:
+            return "unreadable", {}, f"gc ready could not list the deploy beads: {clip(proc.stderr, 200)}"
+        try:
+            for b in json.loads(proc.stdout or "[]"):
+                beads_by_id[b["id"]] = b
+        except ValueError as e:
+            return "unreadable", {}, f"gc ready output was not JSON: {clip(e, 200)}"
     try:
-        proc = run(["bd", "list", "--all", "--metadata-field", "marble.step=deploy", "--json"],
-                   cwd=str(CITY), capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        return "unreadable", {}, f"bd could not list the deploy beads: {clip(e, 200)}"
-    if proc.returncode != 0:
-        return "unreadable", {}, f"bd could not list the deploy beads: {clip(proc.stderr, 200)}"
-    try:
-        beads = json.loads(proc.stdout or "[]")
+        beads = list(beads_by_id.values())
     except ValueError as e:
         return "unreadable", {}, f"bd's deploy list is not JSON: {clip(e, 200)}"
     rows = [b for b in beads if (b.get("metadata") or {}).get("marble.change") == cid]

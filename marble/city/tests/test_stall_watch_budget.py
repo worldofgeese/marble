@@ -39,7 +39,7 @@ class StallWatchBudgetTest(unittest.TestCase):
                  patch.object(watch, "run", side_effect=fake_run), \
                  patch.object(watch, "skip_model_steps"):
                 watch.end_model_work(step, "ma-root", "classify", NOW)
-        close_calls = [c for c in calls if c[:2] == ("bd", "close")]
+        close_calls = [c for c in calls if c[:3] == ("gc", "bd", "close")]
         self.assertEqual(len(close_calls), 1)
         self.assertIn("--force", close_calls[0])
 
@@ -53,11 +53,11 @@ class StallWatchBudgetTest(unittest.TestCase):
         ended = []
 
         def fake_run(*args, timeout=90):
-            if args[:3] == ("bd", "list", "--status"):
+            if args[:3] == ("gc", "ready", "--status"):
                 return json.dumps([step])
-            if args[:2] == ("bd", "ready"):
+            if args[:2] == ("gc", "ready"):
                 return "[]"
-            if args[:3] == ("bd", "show", "ma-ky1gw"):
+            if args[:4] == ("gc", "bd", "show", "ma-ky1gw"):
                 return json.dumps({"id": "ma-ky1gw", "status": "open", "metadata": {}})
             return ""
 
@@ -87,11 +87,11 @@ class StallWatchBudgetTest(unittest.TestCase):
 
         def fake_run(*args, timeout=90):
             calls.append(args)
-            if args[:3] == ("bd", "list", "--status"):
+            if args[:3] == ("gc", "ready", "--status"):
                 return json.dumps([step])
-            if args[:2] == ("bd", "ready"):
+            if args[:2] == ("gc", "ready"):
                 return "[]"
-            if args[:3] == ("bd", "show", "ma-ky1gw"):
+            if args[:4] == ("gc", "bd", "show", "ma-ky1gw"):
                 return json.dumps({"id": "ma-ky1gw", "status": "open", "metadata": {}})
             return ""
 
@@ -116,7 +116,7 @@ class StallWatchBudgetTest(unittest.TestCase):
                 watch.main()
             self.assertEqual((pdir / "classify.json").read_bytes(), plan_bytes)
             self.assertFalse((pdir / "classify.stalled.json").exists())
-        close_calls = [c for c in calls if c[:3] == ("bd", "close", "ma-oppmj")]
+        close_calls = [c for c in calls if c[:4] == ("gc", "bd", "close", "ma-oppmj")]
         self.assertEqual(len(close_calls), 1)
         self.assertIn("--force", close_calls[0])
 
