@@ -538,14 +538,14 @@ class StallHandoffTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"native_worktree": fake}):
             notes = self.end()
         self.assertEqual(calls, ["identity", "verify"])
-        note = next(c[0][c[0].index("--append-notes") + 1] for c in notes if "--append-notes" in c[0])
+        note = next(a.removeprefix("marble.notes=") for c in notes for a in c[0] if isinstance(a, str) and a.startswith("marble.notes="))
         self.assertIn("still matches its native receipt", note)
         self.assertNotIn("model-stalled", note)
 
     def test_missing_receipt_is_not_a_model_failure(self):
         (self.pass_dir / "worktrees" / "m1.apply.json").unlink()
         notes = self.end()
-        note = next(c[0][c[0].index("--append-notes") + 1] for c in notes if "--append-notes" in c[0])
+        note = next(a.removeprefix("marble.notes=") for c in notes for a in c[0] if isinstance(a, str) and a.startswith("marble.notes="))
         self.assertIn("could not be verified", note)
         self.assertNotIn("model-stalled", note)
         self.assertNotIn("model-stalled", str([c[1] for c in notes if c[0][:3] == ("gc", "bd", "update")]))

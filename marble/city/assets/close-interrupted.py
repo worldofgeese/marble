@@ -50,7 +50,7 @@ def main():
             continue
         try:
             run("gc", "bd", "update", root, "--set-metadata", "marble.outcome=interrupted",
-                "--append-notes", f"Closed as interrupted when the factory started at {now}.",
+                "--set-metadata", f"marble.notes=Closed as interrupted when the factory started at {now}.",
                 timeout=CALL_TIMEOUT)
             run("gc", "convoy", "delete", root, "--force", timeout=CALL_TIMEOUT)
             closed.append(f"{name} {root}")

@@ -297,7 +297,7 @@ def settled_teardown(step_bead, root_bead, bead_id, root_id, lookup=None, blocke
 def set_metadata(bead, metadata, notes=None):
     args = ["update", bead]
     if notes is not None:
-        args += ["--notes", notes]
+        args += ["--set-metadata", f"marble.notes={notes}"]
     for key, value in metadata.items():
         args += ["--set-metadata", f"{key}={' '.join(str(value).split())}"]
     if len(args) > 2:

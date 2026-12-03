@@ -96,7 +96,7 @@ class SkipModelSteps(unittest.TestCase):
         bd_calls = [c for c in calls if c[:2] == ("gc", "bd")]
         update, close = bd_calls[0], bd_calls[1]
         self.assertIn("gc.outcome=skipped", update)
-        self.assertIn("Not run: the model did not answer.", update)
+        self.assertIn("marble.notes=Not run: the model did not answer.", update)
         self.assertIn("--force", close)  # its needs are still open
 
     def test_no_steps_is_no_call(self):

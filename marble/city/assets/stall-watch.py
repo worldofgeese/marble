@@ -166,7 +166,7 @@ def nudge(step, count, now):
         sent = f"Nudge {count} of {NUDGES} not sent to {target}: {(e.stderr or '').strip()[-200:]}"
     run("gc", "bd", "update", step["id"], "--set-metadata", f"marble.nudges={count}",
         "--set-metadata", f"marble.nudged_at={now.isoformat(timespec='seconds')}",
-        "--append-notes", f"{now:%H:%M} UTC: the model was quiet for {MINUTES} minutes. {sent}.")
+        "--set-metadata", f"marble.notes={now:%H:%M} UTC: the model was quiet for {MINUTES} minutes. {sent}.")
     return sent
 
 
@@ -198,8 +198,8 @@ def finish_checked_classify(step, root, now, reason):
     note = (f"{now:%H:%M} UTC: classify-check.json already passed for {root}, but the model "
             f"did not close {step['id']} ({reason}). Closed the session and step bead so the "
             "pass can advance with the verified classify.json.")
-    run("gc", "bd", "update", root, "--append-notes", note)
-    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--append-notes", note)
+    run("gc", "bd", "update", root, "--set-metadata", f"marble.notes={note}")
+    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--set-metadata", f"marble.notes={note}")
     run("gc", "bd", "close", step["id"], "--force", "--reason", f"Completed: {reason}")
     return note
 
@@ -248,11 +248,11 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
     why = reason or f"the model stopped answering in {stalled or name}"
     gave = "" if (stalled or reason) else f" It gave no answer for {MINUTES} minutes after {NUDGES} nudges."
     note = f"{now:%H:%M} UTC: {why}.{gave} {undo}. The pass does no more model work."
-    args = ["gc", "bd", "update", root, "--append-notes", note]
+    args = ["gc", "bd", "update", root, "--set-metadata", f"marble.notes={note}"]
     for kv in root_meta:
         args += ["--set-metadata", kv]
     run(*args)
-    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--append-notes", note)
+    run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--set-metadata", f"marble.notes={note}")
     run("gc", "bd", "close", step["id"], "--force", "--reason", f"Ended: {why}")
     skip_model_steps(root, why)
     return note
@@ -394,7 +394,7 @@ def recover_quota(step, root, name, now, session_id, line):
                      f"{QUOTA_META_KEY}={json.dumps(quotas, sort_keys=True, separators=(',', ':'))}"]
     args += (["--set-metadata", f"marble.model={replacement}"] if replacement
              else ["--set-metadata", "marble.failure=no-free-model"])
-    args += ["--append-notes", note]
+    args += ["--set-metadata", f"marble.notes={note}"]
     run(*args)
     run("gc", "bd", "update", step["id"], "--set-metadata", "marble.nudges=0",
         "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}")
@@ -465,7 +465,7 @@ def finish_interrupted_closes(now):
             pass  # the order's output and the step's notes keep it
         if trigger:
             try:
-                run("gc", "bd", "update", trigger, "--append-notes", note)
+                run("gc", "bd", "update", trigger, "--set-metadata", f"marble.notes={note}")
             except (subprocess.SubprocessError, OSError):
                 pass
         acted.append(f"{sid}: {note}")

@@ -22,7 +22,7 @@ def main():
     line = report.ranking_line(PASS_DIR)
     if not line:
         done("skipped", "This pass produced no ranking, so there is nothing to report.")
-    workflows.run("gc", "bd", "update", PASS, "--append-notes", line)
+    workflows.run("gc", "bd", "update", PASS, "--set-metadata", f"marble.notes={line}")
     done("pass", line)
 
 

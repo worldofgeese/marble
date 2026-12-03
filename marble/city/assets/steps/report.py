@@ -600,7 +600,7 @@ def no_model_line(root_meta, steps):
     if failure not in QUIET_FAILURES:
         return None
     pick = next((s for s in steps if (s.get("metadata") or {}).get("marble.step") == "pick-model"), {})
-    why = clip(pick.get("close_reason") or pick.get("notes") or "", 300)
+    why = clip(pick.get("close_reason") or pick.get("notes") or (pick.get("metadata") or {}).get("marble.notes") or "", 300)
     return (f"No free model was available ({failure}), so the pass ran no model step and "
             "changed nothing." + (f" The pick: {why}" if why else ""))
 
@@ -704,7 +704,7 @@ def main():
             changed = True
             line = f"- Pending: {m.get('marble.title') or 'factory upgrade'}; awaiting health confirmation."
         elif res == "skipped":
-            why = next((t.strip().splitlines()[0] for t in (s.get("notes"), s.get("close_reason"), m.get("marble.title"))
+            why = next((t.strip().splitlines()[0] for t in (s.get("notes"), m.get("marble.notes"), s.get("close_reason"), m.get("marble.title"))
                         if isinstance(t, str) and t.strip()), None)
             line = f"- Not deployed: {why}" if why else None
         if line:

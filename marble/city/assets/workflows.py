@@ -103,6 +103,6 @@ def skip_model_steps(root, why):
         meta = s.get("metadata") or {}
         if s.get("status") == "closed" or meta.get("gc.run_target") != "maintainer":
             continue
-        run("gc", "bd", "update", s["id"], "--set-metadata", "gc.outcome=skipped", "--notes", f"Not run: {why}.")
+        run("gc", "bd", "update", s["id"], "--set-metadata", "gc.outcome=skipped", "--set-metadata", f"marble.notes=Not run: {why}.")
         # --force: its needs are still open, and it must close before they do.
         run("gc", "bd", "close", s["id"], "--force", "--reason", f"Not run: {why}")
