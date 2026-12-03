@@ -733,6 +733,7 @@ def restore_test(root):
              "manifest": manifest.get("created"),
              "source": "marble/db-backup.py restore-test", "ok": ok, "error": error,
              "databases": results}, indent=1, sort_keys=True).encode() + b"\n")
+        os.chmod(root / PROOF, 0o644)
         log(f"restore-test: {'passed' if ok else 'FAILED'} for {len(results)}"
             f"/{len(expected)} databases" + (f": {error}" if error else ""))
         if error:
