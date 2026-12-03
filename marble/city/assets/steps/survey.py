@@ -216,7 +216,8 @@ def survey(logs_dir, containers):
             continue
         with path.open(encoding="utf-8", errors="replace") as f:
             scan(name, f, patterns, lines)
-    return sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"])), lines
+    kept = [p for p in patterns.values() if not is_benign(p.get("pattern", ""))]
+    return sorted(kept, key=lambda p: (p["container"], -p["lines"])), lines
 
 
 def finding_title(host):
@@ -248,11 +249,18 @@ def write_paphos(data, patterns):
     return data
 
 
-BENIGN_MOTHER_PATTERNS = (
+BENIGN_PATTERNS = (
     re.compile(r"Restart VPN on healthcheck failure:", re.I),
     re.compile(r"Auto update not supported in Docker", re.I),
     re.compile(r"Cannot do update: Auto update not supported", re.I),
 )
+
+
+def is_benign(pattern):
+    """True when a log line only states an intended setting, not a problem."""
+    return any(rx.search(pattern) for rx in BENIGN_PATTERNS)
+
+
 CAUSAL_KYPRIS_PATTERNS = (
     re.compile(r"Node\s+LovingKypris\s+deregistered", re.I),
 )
@@ -269,7 +277,7 @@ def filter_mother_patterns(patterns, host_uptime_s=None, max_per_service=MAX_MOT
             kept.append(p)
             continue
         pat = p.get("pattern", "")
-        if any(rx.search(pat) for rx in BENIGN_MOTHER_PATTERNS):
+        if is_benign(pat):
             suppressed.append({"id": p["id"], "container": p["container"], "reason": "benign-noise"})
             continue
         if recent_kypris_boot and any(rx.search(pat) for rx in CAUSAL_KYPRIS_PATTERNS):
