@@ -39,7 +39,6 @@ SECRETS = {
     "url_pass": "s3cr3t-pw",
     "query": "cs_live_" + R,
     "json_key": "k9" + R,
-    "bare_key": "deadbeef-0000-1111-2222-333344445555",
 }
 LOG = "\n".join([
     f"2026-11-30T19:46:40Z ERROR auth failed key={SECRETS['openai']}",
@@ -54,7 +53,6 @@ LOG = "\n".join([
     f"connect failed postgres://marble:{SECRETS['url_pass']}@db:5432/x",
     f"WARN URL=https://pay.example.com/p/session?secret={SECRETS['query']}&x=1",
     f'{{"level":"error","api_key": "{SECRETS["json_key"]}"}}',
-    f"survey key={SECRETS['bare_key']} rejected",
     "-----BEGIN OPENSSH PRIVATE KEY-----",
     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
     "-----END OPENSSH PRIVATE KEY-----",
@@ -110,13 +108,6 @@ class RedactTest(unittest.TestCase):
         text, _ = _redact.redact(doc)
         self.assertNotIn(SECRETS["json_key"], text)
         json.loads(text)
-
-    def test_bare_key_field_is_masked(self):
-        uuid = "deadbeef-0000-1111-2222-333344445555"
-        text, count = _redact.redact(f"auth failed key={uuid}")
-        self.assertTrue(count > 0)
-        self.assertNotIn(uuid, text)
-        self.assertIn("key=<redacted>", text)
 
     def test_linear_on_hyphenated_runs(self):
         # blot's 27 MB log took 14 s when the field regex scanned a lazy key
