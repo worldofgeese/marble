@@ -389,6 +389,12 @@ def guard_files_line(pass_id, paths=None):
     return f"Guard files touched: {', '.join(guards)}." if guards else "Guard files touched: none."
 
 
+def updates_lines(pass_dir):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import floating_updates
+    return floating_updates.format_updates_lines(pass_dir)
+
+
 def holds_lines(pass_dir):
     """The pass's holds: one line each, and the count that can lift (ticket
     home-manager-832c.6.3). Freshness read and judged them; this only reports."""
@@ -765,6 +771,9 @@ def main():
             body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
         if self_filed:
             body += ["", self_filed]
+        upd = updates_lines(PASS_DIR)
+        if upd:
+            body += [""] + upd
         held = holds_lines(PASS_DIR)
         if held:
             body += [""] + held

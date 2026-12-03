@@ -41,3 +41,7 @@ For live issues on `mother`, `paphos`, or `router`, use `python3 /srv/marble/cit
 - `paphos-restart-unit <unit.service>` / `paphos-vacuum-journal --size 200M`
 - `router-wifi-enable` / `router-set-channel <2.4G|5G-1|5G-2> <ch>` / `router-smartwan-disable`
 Every action is audited to `/srv/marble/state/fleet-actions.jsonl`.
+
+
+## Pre-update floating decisions (Phase 3)
+On a `pre-update` pass, for every pending entry in `freshness/freshness.json`'s `floating[]` list, write one entry in `classify.json`'s `updates[]` list with `{unit, action, reason, notes_url}` where `action` is one of `let-update`, `prepare`, `hold`, or `migration` (mapped to `hold` until `marble-migration` is active).

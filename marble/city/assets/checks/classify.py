@@ -102,6 +102,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 import holds as holdlib  # noqa: E402
+import floating_updates  # noqa: E402
 
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 MAX_CHANGES = 3
@@ -1133,6 +1134,26 @@ def feedback_text(pass_id, problems):
 
 
 GATE = live_gate
+
+
+def validate_pre_update_decisions(plan, pass_dir):
+    """Validate classify.json updates[] against freshness floating[] when present (.7.2.1)."""
+    if not isinstance(plan, dict) or pass_dir is None:
+        return []
+    fresh = Path(pass_dir) / "freshness" / "freshness.json"
+    if not fresh.exists():
+        return []
+    try:
+        fdata = json.loads(fresh.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    floating_items = fdata.get("floating") or []
+    if not floating_items:
+        return []
+    # Enforce on pre-update passes or whenever classify.json includes an updates key
+    if "updates" in plan or str(fdata.get("pass_kind") or "") == "pre-update":
+        return floating_updates.validate_updates(plan, floating_items)
+    return []
 
 
 def main():

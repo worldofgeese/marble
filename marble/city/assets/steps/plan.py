@@ -95,6 +95,11 @@ def write_source():
         (PASS_DIR / "source.md").write_text(text.strip() + "\n")
 
 
+def target_formula(change):
+    """Route migration changes to marble-migration, others to marble-change (.8.4.4)."""
+    return "marble-migration" if str((change or {}).get("class") or "").strip() == "migration" else "marble-change"
+
+
 def fan_out_item(change, number):
     """One change as marble-change receives it; normalises, never judges."""
     issue = change.get("issue")
