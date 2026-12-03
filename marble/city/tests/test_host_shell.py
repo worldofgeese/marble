@@ -45,6 +45,16 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
         sudo = self.bin / "sudo"
         sudo.write_text('#!/bin/sh\necho "sudo $*"\n[ "$1" = -n ] && shift\nexec "$@"\n')
         sudo.chmod(0o755)
+        # Minimal sysbin with standard tools but never a real host `docker`,
+        # so the test exercises MARBLE_DOCKER_BIN_DIR even on hosts with docker on PATH.
+        self.sysbin = root / "sysbin"
+        self.sysbin.mkdir()
+        for tool in ("bash", "sh", "tr", "cat", "date", "id", "echo", "printf", "sed", "env", "dirname", "true", "wc", "head", "grep"):
+            for d in (os.path.dirname(BASH), "/usr/bin", "/bin"):
+                cand = Path(d) / tool
+                if cand.exists() and not (self.sysbin / tool).exists():
+                    (self.sysbin / tool).symlink_to(cand)
+                    break
         # DSM's ContainerManager directory, off PATH; the shim appends it.
         self.docker_dir = root / "containermanager"
         self.docker_dir.mkdir()
@@ -57,7 +67,7 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
 
     def run_wrapper(self, command, stdin=None, **extra):
         env = {
-            "PATH": f"{self.bin}:{os.path.dirname(BASH)}:/usr/bin:/bin",
+            "PATH": f"{self.bin}:{self.sysbin}",
             "HOME": str(self.home),
             "MARBLE_DOCKER_BIN_DIR": str(self.docker_dir),
             **extra,

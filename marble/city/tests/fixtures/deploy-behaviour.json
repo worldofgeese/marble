@@ -38,7 +38,7 @@
     },
     "systemd-user-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\ncp systemd/user/openclaw-foo.service ~/.config/systemd/user/ || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart openclaw-foo.service: systemd/user/openclaw-foo.service (reads a changed file)'\nset --\nfor u in openclaw-foo.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\ninstall -D -m 644 systemd/user/openclaw-foo.service ~/.config/systemd/user/openclaw-foo.service || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart openclaw-foo.service: systemd/user/openclaw-foo.service (reads a changed file)'\nset --\nfor u in openclaw-foo.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
       ],
       "error": null
     }

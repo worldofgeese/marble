@@ -66,13 +66,25 @@ restart=0
 
 changed=0
 for rel in "${tracked[@]}"; do
+  src_file="$src/$rel"
+  # Preserve live operator/safety `suspended = true` on agents/*/agent.toml when
+  # the tracked file sets no `suspended` key (home-manager-kt9s).
+  if [[ "$rel" == agents/*/agent.toml ]] && [ -f "$city/$rel" ] \
+     && grep -Eq '^[[:space:]]*suspended[[:space:]]*=[[:space:]]*true\b' "$city/$rel" \
+     && ! grep -Eq '^[[:space:]]*suspended[[:space:]]*=' "$src_file"; then
+    merged="$tree/merged-${rel//\//_}"
+    cp "$src_file" "$merged"
+    printf '\nsuspended = true\n' >>"$merged"
+    chmod "$(stat -c %a "$src_file")" "$merged"
+    src_file="$merged"
+  fi
   # A file differs in its content or its mode (an exec order needs its x bit).
-  cmp -s "$src/$rel" "$city/$rel" && [ "$(stat -c %a "$src/$rel")" = "$(stat -c %a "$city/$rel")" ] && continue
+  cmp -s "$src_file" "$city/$rel" && [ "$(stat -c %a "$src_file")" = "$(stat -c %a "$city/$rel")" ] && continue
   changed=1
   if [ "$mode" = --check ]; then
     echo "DRIFT    $rel"
   else
-    install -D -m "$(stat -c %a "$src/$rel")" "$src/$rel" "$city/$rel"
+    install -D -m "$(stat -c %a "$src_file")" "$src_file" "$city/$rel"
     echo "applied  $rel"
   fi
 done

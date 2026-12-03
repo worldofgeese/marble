@@ -59,6 +59,7 @@ SCHEMA = 1
 # The dashboard route that carries cost metadata first; the older route answers
 # on this build too, so a 404 on the first is not a failure.
 GATEWAY_ROUTES = ("/api/pricing/models", "/api/free-models")
+GATEWAY_ALIASES = {"kg": "kilo-gateway", "cf": "cloudflare-ai"}
 # A provider's own listing, for when the gateway's block is stale. `auth` says
 # where the credential goes; `strip` removes the upstream's own prefix.
 UPSTREAM = {
@@ -147,7 +148,16 @@ def parse_gateway(payload):
     if not found:
         found = {name: _ids(block) for name, block in payload.items()
                  if not name.startswith("_") and isinstance(block, (dict, list))}
-    return found or None
+    if not found:
+        return None
+    normalized = {}
+    for name, models in found.items():
+        canon = GATEWAY_ALIASES.get(name, name)
+        bucket = normalized.setdefault(canon, [])
+        for m in models:
+            if m not in bucket:
+                bucket.append(m)
+    return normalized or None
 
 
 def has_cost(payload):

@@ -232,10 +232,12 @@ def check(now):
             "Marble: passes finish again.")
     fails = failing_in_a_row(roots)
     if fails:
+        latest_reason = ((fails[-1].get("metadata") or {}).get("marble.failure_reason") or "").strip()
+        reason_suffix = f" Latest failure: {latest_reason}." if latest_reason else ""
         found["failing"] = (
             f"Marble: the last {len(fails)} scheduled passes failed: "
             + ", ".join(f"{r.get('title')} {show(parse_time(r['created_at']))} "
-                        f"({RUN_PAGE}{r['id']})" for r in fails) + ".",
+                        f"({RUN_PAGE}{r['id']})" for r in fails) + "." + reason_suffix,
             "Marble: a scheduled pass passes again.")
     hung = open_too_long(roots, now)
     if hung:

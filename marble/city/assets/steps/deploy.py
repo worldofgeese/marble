@@ -542,7 +542,8 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
                    "./quadlet-drift.py --prune </dev/null >/dev/null || exit 12",
                    "systemctl --user daemon-reload || exit 12"]
     for p in copies:
-        script += [f"cp {p} ~/.config/systemd/user/ || exit 12"]
+        rel = p.removeprefix("systemd/user/")
+        script += [f"install -D -m 644 {p} ~/.config/systemd/user/{rel} || exit 12"]
     if copies:
         script += ["systemctl --user daemon-reload || exit 12"]
     # Act on each affected unit once, in a fixed order, and say why: the paths

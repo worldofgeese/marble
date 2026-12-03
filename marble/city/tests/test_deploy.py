@@ -123,7 +123,7 @@ class HostScriptTest(unittest.TestCase):
     def test_systemd_user_change_copies_unit_and_reloads(self):
         script = deploy.host_script(CASES["systemd-user-change"]["paths"],
                                     CASES["systemd-user-change"]["units"])
-        self.assertIn("cp systemd/user/openclaw-foo.service ~/.config/systemd/user/", script)
+        self.assertIn("install -D -m 644 systemd/user/openclaw-foo.service ~/.config/systemd/user/openclaw-foo.service", script)
         self.assertIn("systemctl --user daemon-reload", script)
         self.assertIn("systemctl --user restart", script)
         self.assertNotIn("podman quadlet install", script)
