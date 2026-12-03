@@ -108,7 +108,7 @@ class CatalogStep(Temp):
 class RankReport(Temp):
     def setUp(self):
         super().setUp()
-        self.step = load("rank_report_step_test", STEPS / "rank-report.py")
+        self.step = load("rank_report_step_test", STEPS / "rank-summary.py")
         self.calls = []
 
     def run_step(self, line):

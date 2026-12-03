@@ -465,16 +465,17 @@ class MainCase(unittest.TestCase):
         self.assertEqual(self.probed, [GATEWAY])
 
     def test_a_dry_gateway_is_temporary_and_falls_to_nvidia(self):
+        until = later(6)
         result = self.run_step(
             probes={GATEWAY: ("temporary",
                               "APIError 503: no free model available", None),
                     NVIDIA_ROUTE: ("ok", "answered the probe", None)},
             models={"opencode": free(), "omniroute": free(GATEWAY),
                     "nvidia": free(NVIDIA)},
-            beads=[bead({DEEPSEEK: entry(later(6))}, "ma-old")])
+            beads=[bead({DEEPSEEK: entry(until)}, "ma-old")])
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(self.used, NVIDIA_ROUTE)
-        self.assertEqual(self.quota_map(result), {DEEPSEEK: entry(later(6))})
+        self.assertEqual(self.quota_map(result), {DEEPSEEK: entry(until)})
         self.assertEqual(self.events, [])
 
     def test_a_gateway_pick_records_the_served_upstream(self):

@@ -20,7 +20,7 @@
 #   record-tiers the only writer of tiers.json, then re-render in this pass
 #   apply        write the ranking into the combo through the gateway, and
 #                prove a second plan finds nothing to change
-#   rank-report  append the pass's one ranking sentence to the root bead
+#   rank-summary  append the pass's one ranking sentence to the root bead
 formula = "model-rank"
 description = "Re-rank Marble's free-model combo from the provider catalogs"
 
@@ -115,8 +115,8 @@ max_attempts = 2
 on_exhausted = "hard_fail"
 
 [[steps]]
-id = "rank-report"
-title = "Report: one sentence about the ranking on the root bead"
-description = "assets/steps/rank-report.py: the head model, how many were re-ranked, and how many are unranked."
+id = "rank-summary"
+title = "Summary: one sentence about the ranking on the root bead"
+description = "assets/steps/rank-summary.py: the head model, how many were re-ranked, and how many are unranked."
 needs = ["apply"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "rank-report" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "rank-summary" }
