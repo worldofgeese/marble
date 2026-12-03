@@ -197,8 +197,12 @@ def load(path=None):
     for unit, row in units.items():
         if not UNIT.match(unit):
             raise ValueError(f"{unit!r} is not a unit name")
-        if not isinstance(row, dict) or set(row) != {"what", "evidence", "backups"}:
-            raise ValueError(f"{unit}: a row has exactly what, evidence and backups")
+        if not isinstance(row, dict) or (set(row) - {"receipt_databases"}) != {"what", "evidence", "backups"}:
+            raise ValueError(f"{unit}: a row has what, evidence, backups (and optional receipt_databases)")
+        if "receipt_databases" in row:
+            rdbs = row["receipt_databases"]
+            if not isinstance(rdbs, list) or not rdbs or not all(isinstance(d, str) and d.strip() for d in rdbs):
+                raise ValueError(f"{unit}: receipt_databases must be a non-empty list of database names")
         if not isinstance(row["what"], str) or not row["what"].strip():
             raise ValueError(f"{unit}: no what")
         if not isinstance(row["evidence"], list) or not row["evidence"]:
@@ -488,6 +492,39 @@ def age_text(secs):
     return f"{secs // 60} min"
 
 
+def restore_problem_for(unit, row, restore):
+    """Per-unit restore verdict (home-manager-832c.8.8.2.1.1).
+
+    When the row names explicit receipt_databases and the receipt is fresh and
+    readable, allow this unit if all of its own databases restored cleanly even
+    when another unrelated database failed.
+    """
+    if restore is None:
+        return f"no restore-test receipt was read for {unit}"
+    if not restore.get("found") or restore.get("created") is None:
+        return restore.get("problem") or f"unreadable restore-test receipt for {unit}"
+    if restore.get("age") is not None and restore["age"] > RESTORE_MAX_AGE:
+        return restore["problem"]
+    if restore.get("error"):
+        return restore["problem"]
+    rdbs = row.get("receipt_databases")
+    if rdbs and restore.get("databases") is not None:
+        failed = set(restore.get("failed") or [])
+        present = set(restore.get("databases") or [])
+        bad = [d for d in rdbs if d in failed]
+        missing = [d for d in rdbs if d not in present]
+        if not bad and not missing:
+            return None
+        parts = []
+        if bad:
+            parts.append("failed: " + ", ".join(bad))
+        if missing:
+            parts.append("missing from receipt: " + ", ".join(missing))
+        return (f"the restore test of {utc(restore['created'])} did not prove {unit}'s "
+                f"database(s) ({'; '.join(parts)})")
+    return restore.get("problem")
+
+
 def evaluate(*, affected, determination, changed, since, text, previous, jobs, worktree, restore):
     """The gate's verdict for one deploy, with the receipt it read for each unit.
     restore: restore_receipt()'s summary; required whenever an affected unit
@@ -499,13 +536,14 @@ def evaluate(*, affected, determination, changed, since, text, previous, jobs, w
                                                   previous.get(unit, ""), worktree)
         entries, receipt_lines, receipt_problems = receipts(unit, row, jobs, since[unit]["at"])
         if uses_dump(row):
-            if restore is None:
-                receipt_problems.append(f"no restore-test receipt was read for {unit}")
-            elif restore["problem"]:
-                receipt_problems.append(restore["problem"])
+            rprob = restore_problem_for(unit, row, restore)
+            if rprob:
+                receipt_problems.append(rprob)
             else:
+                rdbs = row.get("receipt_databases")
+                scope = ", ".join(rdbs) if rdbs else "every dump"
                 receipt_lines.append(f"the restore test of {utc(restore['created'])} restored "
-                                     f"every dump ({age_text(restore['age'])} old)")
+                                     f"{scope} ({age_text(restore['age'])} old)")
         lead = (f"{unit} migrates on start ({'; '.join(summary)}) and this deploy creates it again "
                 f"because {changed[unit]}")
         problems += ev_problems

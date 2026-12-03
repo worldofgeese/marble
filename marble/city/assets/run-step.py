@@ -51,7 +51,7 @@ START = time.time()
 STEP_MARGIN = 15
 KILL_GRACE = 5
 # Steps a pass runs even when its model pick failed (marble.failure).
-RUN_WITHOUT_MODEL = {"count", "verify", "report"}
+RUN_WITHOUT_MODEL = {"count", "verify", "report", "factory-packs", "factory-build", "factory-upgrade"}
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city

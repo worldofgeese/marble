@@ -276,7 +276,7 @@ class CopyOnceTest(StubRehearsal):
 
 
 class RehearsalExclusionTest(StubRehearsal):
-    HOME_EXCLUDED = ("./.beads/eventsData", "./.gc/cache", "./.gc/*.sock")
+    HOME_EXCLUDED = ("./.beads/eventsData", "./.gc/cache", "./.gc/*.sock", "./.gc/events.jsonl.rotating-*")
     WORK_EXCLUDED = (
         "./city/.beads/dolt/server.log",
         "./city/.beads/dolt/proxy.log",
@@ -288,7 +288,7 @@ class RehearsalExclusionTest(StubRehearsal):
         "./city/.gc/runtime/core.control-dispatcher-trace.log",
         "./city/.gc/runtime/packs",
         "./city/.beads/eventsData",
-        "./city/.gc/*.sock",
+        "./city/.gc/*.sock", "./city/.gc/events.jsonl.rotating-*",
         "./city/.dolt-backup",
         "./openclaw-config/.dolt-backup",
         "./worktrees/ma-yvq1x/.dolt-backup",

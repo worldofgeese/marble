@@ -65,6 +65,11 @@ restart=0
 [ "$(rotation "$src/city.toml")" = "$(rotation "$city/city.toml")" ] || restart=1
 
 changed=0
+if [ "$mode" != --check ]; then
+  # Mark partial before mutating live city so a mid-copy failure never leaves
+  # a half-applied city claiming the previous clean commit (home-manager-832c.5.10.2).
+  printf '# status partial\n# source %s\n' "$head" > "$manifest.applying"
+fi
 for rel in "${tracked[@]}"; do
   src_file="$src/$rel"
   # Preserve live operator/safety `suspended = true` on agents/*/agent.toml when
@@ -119,7 +124,7 @@ fi
 {
   printf '# source %s\n' "$head"
   printf '%s\n' "${tracked[@]}"
-} > "$manifest"
+} > "$manifest.tmp" && mv -f "$manifest.tmp" "$manifest" && rm -f "$manifest.applying"
 
 case "$mode" in
   --init) cd "$city" && gc init --name marble --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city" ;;

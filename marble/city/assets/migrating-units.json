@@ -5,81 +5,175 @@
     "miniflux.service": {
       "what": "miniflux applies its embedded database migrations on start",
       "evidence": [
-        {"kind": "unit-text", "anchor": "RUN_MIGRATIONS=1"}
+        {
+          "kind": "unit-text",
+          "anchor": "RUN_MIGRATIONS=1"
+        }
       ],
       "backups": [
-        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
-        {"job": "Database Logical Backups - Pre-update", "volume": "Database Logical Backups"}
+        {
+          "job": "Database Logical Backups - Daily",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Database Logical Backups - Pre-update",
+          "volume": "Database Logical Backups"
+        }
+      ],
+      "receipt_databases": [
+        "miniflux"
       ]
     },
     "readeck.service": {
       "what": "readeck applies its embedded database migrations on start",
       "evidence": [
-        {"kind": "upstream", "source": "https://codeberg.org/readeck/readeck",
-         "note": "readeck runs its migrations when the server starts; the unit carries no flag because the binary owns the schema"}
+        {
+          "kind": "upstream",
+          "source": "https://codeberg.org/readeck/readeck",
+          "note": "readeck runs its migrations when the server starts; the unit carries no flag because the binary owns the schema"
+        }
       ],
       "backups": [
-        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
-        {"job": "Database Logical Backups - Pre-update", "volume": "Database Logical Backups"},
-        {"job": "Readeck Data - Daily", "volume": "Readeck Data"},
-        {"job": "Readeck Data - Pre-update", "volume": "Readeck Data"}
+        {
+          "job": "Database Logical Backups - Daily",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Database Logical Backups - Pre-update",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Readeck Data - Daily",
+          "volume": "Readeck Data"
+        },
+        {
+          "job": "Readeck Data - Pre-update",
+          "volume": "Readeck Data"
+        }
+      ],
+      "receipt_databases": [
+        "readeck"
       ]
     },
     "tracearr.service": {
       "what": "the tracearr server creates and migrates its TimescaleDB schema on start",
       "evidence": [
-        {"kind": "upstream", "source": "https://github.com/connorgallopo/tracearr",
-         "note": "the entrypoint script in the unit only patches a header and execs the server; schema setup runs inside the node apps"}
+        {
+          "kind": "upstream",
+          "source": "https://github.com/connorgallopo/tracearr",
+          "note": "the entrypoint script in the unit only patches a header and execs the server; schema setup runs inside the node apps"
+        }
       ],
       "backups": [
-        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
-        {"job": "Database Logical Backups - Pre-update", "volume": "Database Logical Backups"}
+        {
+          "job": "Database Logical Backups - Daily",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Database Logical Backups - Pre-update",
+          "volume": "Database Logical Backups"
+        }
+      ],
+      "receipt_databases": [
+        "tracearr",
+        "tracearr-redis"
       ]
     },
     "openclaw-gateway.service": {
       "what": "the gateway runs versioned state migrations and plugin convergence before it is ready",
       "evidence": [
-        {"kind": "unit-text", "anchor": "Container upgrades FAIL CLOSED *inside the gateway*"}
+        {
+          "kind": "unit-text",
+          "anchor": "Container upgrades FAIL CLOSED *inside the gateway*"
+        }
       ],
       "backups": [
-        {"job": "OpenClaw Data - Daily", "volume": "OpenClaw Data"},
-        {"job": "OpenClaw Data - Pre-update", "volume": "OpenClaw Data"}
+        {
+          "job": "OpenClaw Data - Daily",
+          "volume": "OpenClaw Data"
+        },
+        {
+          "job": "OpenClaw Data - Pre-update",
+          "volume": "OpenClaw Data"
+        }
       ]
     },
     "joshu.service": {
       "what": "a joshu release can migrate its volume, and 0.1.46 moved Hindsight's Postgres from 15 to 17",
       "evidence": [
-        {"kind": "repo-note", "path": "AGENTS.md",
-         "quote": "If a release requires a data migration, migrate the volume before restarting."}
+        {
+          "kind": "repo-note",
+          "path": "AGENTS.md",
+          "quote": "If a release requires a data migration, migrate the volume before restarting."
+        }
       ],
       "backups": [
-        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
-        {"job": "Database Logical Backups - Pre-update", "volume": "Database Logical Backups"}
+        {
+          "job": "Database Logical Backups - Daily",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Database Logical Backups - Pre-update",
+          "volume": "Database Logical Backups"
+        }
+      ],
+      "receipt_databases": [
+        "joshu"
       ]
     },
     "home-assistant.service": {
       "what": "Home Assistant migrates the recorder schema on start, and it must stop cleanly or the database is left unclean",
       "evidence": [
-        {"kind": "unit-text", "anchor": "the recorder database unclean"},
-        {"kind": "upstream", "source": "https://www.home-assistant.io/integrations/recorder/",
-         "note": "the recorder migrates its SQLite schema when Home Assistant starts"}
+        {
+          "kind": "unit-text",
+          "anchor": "the recorder database unclean"
+        },
+        {
+          "kind": "upstream",
+          "source": "https://www.home-assistant.io/integrations/recorder/",
+          "note": "the recorder migrates its SQLite schema when Home Assistant starts"
+        }
       ],
       "backups": [
-        {"job": "Home Assistant Config - Daily", "volume": "Home Assistant Config"},
-        {"job": "Home Assistant Config - Pre-update", "volume": "Home Assistant Config"}
+        {
+          "job": "Home Assistant Config - Daily",
+          "volume": "Home Assistant Config"
+        },
+        {
+          "job": "Home Assistant Config - Pre-update",
+          "volume": "Home Assistant Config"
+        }
       ]
     },
     "vaultwarden.service": {
       "what": "vaultwarden runs its embedded diesel migrations on start",
       "evidence": [
-        {"kind": "upstream", "source": "https://github.com/dani-garcia/vaultwarden",
-         "note": "vaultwarden applies its embedded migrations when the server starts"}
+        {
+          "kind": "upstream",
+          "source": "https://github.com/dani-garcia/vaultwarden",
+          "note": "vaultwarden applies its embedded migrations when the server starts"
+        }
       ],
       "backups": [
-        {"job": "Database Logical Backups - Daily", "volume": "Database Logical Backups"},
-        {"job": "Database Logical Backups - Pre-update", "volume": "Database Logical Backups"},
-        {"job": "Vaultwarden Data - Daily", "volume": "Vaultwarden Data"},
-        {"job": "Vaultwarden Data - Pre-update", "volume": "Vaultwarden Data"}
+        {
+          "job": "Database Logical Backups - Daily",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Database Logical Backups - Pre-update",
+          "volume": "Database Logical Backups"
+        },
+        {
+          "job": "Vaultwarden Data - Daily",
+          "volume": "Vaultwarden Data"
+        },
+        {
+          "job": "Vaultwarden Data - Pre-update",
+          "volume": "Vaultwarden Data"
+        }
+      ],
+      "receipt_databases": [
+        "vaultwarden"
       ]
     }
   }
