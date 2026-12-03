@@ -34,7 +34,7 @@ PREFIXES = (r"sk-ant-|sk-proj-|sk-or-v1-|sk-|sk_live_|sk_test_|rk_live_|pk_live_
 NAMES = (r"password|passwd|passphrase|secret|client[_-]?secret|secret[_-]?key"
          r"|api[_-]?key|apikey|x-api-key|access[_-]?key|private[_-]?key"
          r"|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token"
-         r"|x-access-token|session[_-]?token|token|aws_secret_access_key")
+         r"|x-access-token|session[_-]?token|token|aws_secret_access_key|key")
 NOT_SECRET = {"", "null", "none", "true", "false", "required", "redacted", MASK}
 
 PEM = re.compile(r"-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----.*?(?:-----END \1PRIVATE KEY-----|\Z)",
