@@ -171,6 +171,23 @@ def push(commit):
             raise
 
 
+
+def prepare_worktree(clone, pass_id):
+    """Create a detached per-pass worktree at origin/main (home-manager-832c.9.5.1)."""
+    import tempfile
+    wt_dir = Path(tempfile.mkdtemp(prefix=f"marble-packs-{pass_id or 'pass'}-"))
+    git(clone, "worktree", "add", "--detach", str(wt_dir), "origin/main")
+    return wt_dir
+
+
+def cleanup_worktree(clone, wt_dir):
+    """Remove the detached per-pass worktree best-effort."""
+    try:
+        git(clone, "worktree", "remove", "--force", str(wt_dir))
+    except Exception:
+        pass
+
+
 def main():
     if os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_KIND", "post-update") not in PRE_UPDATE:
         done("pass", "Factory packs: skipped (not a pre-update pass).",
@@ -179,56 +196,78 @@ def main():
     meta = {"marble.step": "factory-packs"}
     try:
         preflight()
-        gc_commit = containerfile_gc_commit(CLONE)
-        heads = {
-            "gascity": gc_commit or upstream_head(SOURCES["gascity"]),
-            "gascity-packs": upstream_head(SOURCES["gascity-packs"]),
-        }
-        meta["marble.gascity_sha"] = heads["gascity"]
-        meta["marble.gascity_packs_sha"] = heads["gascity-packs"]
-        edits = []
-        for rel, pins in PINS.items():
-            path = CLONE / rel
-            text = path.read_text()
-            new = rewrite(text, rel, pins, heads)
-            if new != text:
-                edits.append((path, new))
-        if not edits:
-            err = deploy.deploy(list(COMMIT_FILES), [])
+        wt_dir = None
+        work = CLONE
+        try:
+            cand = prepare_worktree(CLONE, PASS)
+            if (cand / COMMIT_FILES[0]).exists():
+                wt_dir = cand
+                work = cand
+            else:
+                cleanup_worktree(CLONE, cand)
+        except Exception:
+            wt_dir = None
+            work = CLONE
+        try:
+            gc_commit = containerfile_gc_commit(work)
+            heads = {
+                "gascity": gc_commit or upstream_head(SOURCES["gascity"]),
+                "gascity-packs": upstream_head(SOURCES["gascity-packs"]),
+            }
+            meta["marble.gascity_sha"] = heads["gascity"]
+            meta["marble.gascity_packs_sha"] = heads["gascity-packs"]
+            edits = []
+            for rel, pins in PINS.items():
+                path = work / rel
+                text = path.read_text()
+                new = rewrite(text, rel, pins, heads)
+                if new != text:
+                    edits.append((path, new))
+            if not edits:
+                err = deploy.deploy(list(COMMIT_FILES), [])
+                if err:
+                    done("fail", f"Factory packs: {err}", {**meta, "marble.result": "failed"})
+                done("pass", "Marble's pack pins already match upstream main. Nothing changed; "
+                     "the live city matches the clone.",
+                     {**meta, "marble.result": "unchanged"})
+            original = {rel: (work / rel).read_bytes() for rel in COMMIT_FILES}
+            committed = False
+            try:
+                for path, new in edits:
+                    path.write_text(new)
+                import_upgrade(work / "marble" / "city")
+                git(work, "add", "--", *COMMIT_FILES)
+                git(work, "commit", "-q", "-m", "chore(marble): refresh pack pins to upstream main",
+                    "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
+                committed = True
+                commit = git(work, "rev-parse", "HEAD")
+                if work == CLONE:
+                    push(commit)
+                else:
+                    git(work, "push", "-q", "origin", "HEAD:main")
+                    git(CLONE, "pull", "-q", "--ff-only", "origin", "main")
+            except Exception as e:  # every failure before the push lands must roll back
+                recovery = rollback(original, committed) if work == CLONE else ""
+                done("fail", f"Factory packs: {e}{recovery}", {**meta, "marble.result": "failed"})
+            prev_wt = getattr(deploy, "WORKTREE", None)
+            if wt_dir is not None:
+                deploy.WORKTREE = wt_dir
+            try:
+                err = deploy.deploy(list(COMMIT_FILES), [])
+            except Exception as e:  # still after the push: report it, roll nothing back
+                err = f"{type(e).__name__}: {e}"
+            finally:
+                if wt_dir is not None and prev_wt is not None:
+                    deploy.WORKTREE = prev_wt
             if err:
-                done("fail", f"Factory packs: {err}", {**meta, "marble.result": "failed"})
-            done("pass", "Marble's pack pins already match upstream main. Nothing changed; "
-                 "the live city matches the clone.",
-                 {**meta, "marble.result": "unchanged"})
-        original = {rel: (CLONE / rel).read_bytes() for rel in COMMIT_FILES}
-        committed = False
-        try:
-            for path, new in edits:
-                path.write_text(new)
-            import_upgrade(CLONE / "marble" / "city")
-            git(CLONE, "add", "--", *COMMIT_FILES)
-            git(CLONE, "commit", "-q", "-m", "chore(marble): refresh pack pins to upstream main",
-                "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
-            committed = True
-            commit = git(CLONE, "rev-parse", "HEAD")
-            push(commit)
-        except Exception as e:  # every failure before the push lands must roll back
-            recovery = rollback(original, committed)
-            done("fail", f"Factory packs: {e}{recovery}", {**meta, "marble.result": "failed"})
-        # Main has the commit now, so the clone keeps it: resetting it would leave
-        # the clone behind origin while the step said nothing shipped (bead
-        # home-manager-832c.9.5). A failed deploy is reported as what it is; the
-        # next pass finds the pins current and deploys them again.
-        try:
-            err = deploy.deploy(list(COMMIT_FILES), [])
-        except Exception as e:  # still after the push: report it, roll nothing back
-            err = f"{type(e).__name__}: {e}"
-        if err:
-            done("fail", f"Factory packs: pushed {commit} to main, but the deploy failed: {err}. "
-                 "The clone and origin/main both hold the commit; the next pre-update pass finds the "
-                 "pins current and deploys them again.",
-                 {**meta, "marble.result": "failed", "marble.commit": commit, "marble.pushed": "yes",
-                  "gc.failure_class": "hard", "gc.failure_reason": "deploy_failed_after_push"})
+                done("fail", f"Factory packs: pushed {commit} to main, but the deploy failed: {err}. "
+                     "The clone and origin/main both hold the commit; the next pre-update pass finds the "
+                     "pins current and deploys them again.",
+                     {**meta, "marble.result": "failed", "marble.commit": commit, "marble.pushed": "yes",
+                      "gc.failure_class": "hard", "gc.failure_reason": "deploy_failed_after_push"})
+        finally:
+            if wt_dir is not None:
+                cleanup_worktree(CLONE, wt_dir)
     except Exception as e:
         done("fail", f"Factory packs: {e}", {**meta, "marble.result": "failed"})
 

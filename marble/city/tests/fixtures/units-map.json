@@ -19,8 +19,8 @@
         "calendar/radicale-config",
         "calendar/radicale-rights"
       ],
-      "health_cmd": false,
-      "image": "ghcr.io/kozea/radicale:3.9.2",
+      "health_cmd": true,
+      "image": "ghcr.io/kozea/radicale:stable",
       "section": "Container",
       "timer": false,
       "type": null

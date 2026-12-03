@@ -109,6 +109,77 @@ def edge_bump(text):
     }
 
 
+
+FJ_CODEBERG_API = "https://codeberg.org/api/v1/repos/forgejo-contrib/forgejo-cli/releases/latest"
+FJ_ASSET = "forgejo-cli-x86_64-linux.tar.gz"
+SIMPLE_ENGLISH_LOCK = "marble/skills-lock.json"
+SIMPLE_ENGLISH_SKILL = "marble/city/.agents/skills/simple-english/SKILL.md"
+
+
+def _fetch_bytes(url, timeout=60):
+    req = Request(url, headers={"User-Agent": "marble-factory"})
+    with urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def fj_bump(text):
+    """Return ('FJ', current, latest, sha256) if Codeberg has a newer fj release, else None."""
+    import hashlib
+    m = re.search(r"^ARG FJ_VERSION=(\S+)$", text, re.M)
+    if not m:
+        return None
+    current = m.group(1)
+    try:
+        rel = json.loads(_fetch_bytes(FJ_CODEBERG_API, timeout=30).decode("utf-8"))
+    except (HTTPError, URLError, OSError, ValueError):
+        return None
+    tag = (rel.get("tag_name") or "").strip()
+    latest = tag.lstrip("v")
+    if not latest or latest == current:
+        return None
+    assets = rel.get("assets") or []
+    asset = next((a for a in assets if a.get("name") == FJ_ASSET), None)
+    if not asset or not asset.get("browser_download_url"):
+        return None
+    try:
+        blob = _fetch_bytes(asset["browser_download_url"], timeout=120)
+    except (HTTPError, URLError, OSError):
+        return None
+    sha = hashlib.sha256(blob).hexdigest()
+    return ("FJ", current, latest, sha)
+
+
+def simple_english_bump(root):
+    """Update marble/skills-lock.json + SKILL.md if AminBlg/SimpleEnglish main moved. Returns (old_ref, new_ref) or None."""
+    import hashlib
+    lock_path = Path(root) / SIMPLE_ENGLISH_LOCK
+    skill_path = Path(root) / SIMPLE_ENGLISH_SKILL
+    if not lock_path.exists() or not skill_path.exists():
+        return None
+    try:
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        entry = (lock.get("skills") or {}).get("simple-english") or {}
+        source = entry.get("source")
+        cur_ref = entry.get("ref")
+        rel_path = entry.get("skillPath") or "skills/simple-english/SKILL.md"
+        if not source or not cur_ref:
+            return None
+        commit = github(f"/repos/{source}/commits/main") or {}
+        new_ref = (commit.get("sha") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", new_ref) or new_ref == cur_ref:
+            return None
+        raw_url = f"https://raw.githubusercontent.com/{source}/{new_ref}/{rel_path}"
+        content = _fetch_bytes(raw_url, timeout=30)
+        digest = hashlib.sha256(content).hexdigest()
+        skill_path.write_bytes(content)
+        entry["ref"] = new_ref
+        entry["computedHash"] = digest
+        lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+        return (cur_ref, new_ref)
+    except (HTTPError, URLError, OSError, ValueError):
+        return None
+
+
 def bumps(text, tools):
     """[(VAR, current, new, sha256)] for every pin with a newer allowed release; notes for the rest."""
     pins = dict(re.findall(r"^ARG (\w+)_VERSION=(\S+)$", text, re.M))
@@ -165,10 +236,14 @@ def main():
                       *IMAGE_FILES).split()
         edge = edge_bump(text)
         raised, notes = bumps(text, tools)
+        fj_b = fj_bump(text)
+        if fj_b:
+            raised.append(fj_b)
+        se_bump = simple_english_bump(root)
     except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as e:
         done("fail", f"Cannot read the factory's image and pins: {e}")
     edge_changed = bool(edge and edge["changed"])
-    if not raised and not changed and not edge_changed:
+    if not raised and not changed and not edge_changed and not se_bump:
         done("skipped", "The factory's image is current: no newer release of its tools"
              + (f" ({'; '.join(notes)})" if notes else "") + ", and its files did not change since the build.")
 
@@ -194,8 +269,11 @@ def main():
         if edge_changed:
             what_parts.append(f"gc edge {(edge['old_commit'][:7] or 'none')} to {edge['commit'][:7]}")
         what_parts.extend(f"{v.lower()} {old} to {new}" for v, old, new, _ in raised)
+        if se_bump:
+            what_parts.append(f"simple-english {se_bump[0][:7]} to {se_bump[1][:7]}")
         what = ", ".join(what_parts) or "its files changed"
-        git("add", "--", CONTAINERFILE, BUNDLE)
+        add_paths = [CONTAINERFILE, BUNDLE] + ([SIMPLE_ENGLISH_LOCK, SIMPLE_ENGLISH_SKILL] if se_bump else [])
+        git("add", "--", *add_paths)
         git("commit", "-q", "-m", f"build(marble): factory image {tag.split(':', 1)[1]}: {what}",
             "-m", f"Marble-Change: {PASS}/upgrade")
         commit = git("rev-parse", "HEAD")

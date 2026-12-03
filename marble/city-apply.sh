@@ -68,6 +68,7 @@ changed=0
 if [ "$mode" != --check ]; then
   # Mark partial before mutating live city so a mid-copy failure never leaves
   # a half-applied city claiming the previous clean commit (home-manager-832c.5.10.2).
+  mkdir -p "$city"
   printf '# status partial\n# source %s\n' "$head" > "$manifest.applying"
 fi
 for rel in "${tracked[@]}"; do

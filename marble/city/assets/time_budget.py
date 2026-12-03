@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import json
 import sys
 
-EX_CUTOFF = 78
+from exitcodes import EX_CONFIG as EX_CUTOFF
 PRE_UPDATE_CHANGE_CUTOFF_UTC = (23, 30)  # Stop starting new changes 30m before 00:00 auto-update
 MIGRATION_CUTOFF_UTC = (23, 15)          # Stop starting migrations/deletions after 23:15 UTC
 
