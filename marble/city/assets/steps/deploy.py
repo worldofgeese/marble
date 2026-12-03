@@ -78,7 +78,13 @@ PIN_NAME = "openclaw-host"
 # from the working tree; an undo to a commit without it pins nothing.
 PIN_STEP = "git show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
-ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
+# Single source of truth for ALWAYS_ALLOWED shared with checks/classify.py (home-manager-832c.6.7.1).
+# Post-commit guard_violations stays in deploy.py because it inspects the committed diff
+# inside the one-shot runner step (ADR-0003 §4).
+try:
+    from checks.classify import ALWAYS_ALLOWED  # noqa: E402
+except Exception:
+    ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
 
 
 def worktree_identity():
