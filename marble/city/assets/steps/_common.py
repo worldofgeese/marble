@@ -156,7 +156,10 @@ def host(script, timeout=180):
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
 
-def _request(url, token_file, method="GET", body=None, accept="application/json"):
+RETRYABLE_HTTP = frozenset({502, 503, 504})
+
+
+def _request(url, token_file, method="GET", body=None, accept="application/json", attempts=3):
     with open(token_file) as f:
         token = f.read().strip()
     data = None if body is None else json.dumps(body).encode()
@@ -166,9 +169,19 @@ def _request(url, token_file, method="GET", body=None, accept="application/json"
         "User-Agent": "marble",
         **({} if body is None else {"Content-Type": "application/json"}),
     })
-    with urllib.request.urlopen(req, timeout=30) as res:
-        raw = res.read()
-        return json.loads(raw) if raw else None, res.headers
+    for attempt in range(1, max(attempts, 1) + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                raw = res.read()
+                return json.loads(raw) if raw else None, res.headers
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP or attempt >= attempts:
+                raise
+            time.sleep(2 * attempt)
+        except urllib.error.URLError:
+            if attempt >= attempts:
+                raise
+            time.sleep(2 * attempt)
 
 
 def forgejo(method, path, body=None):

@@ -97,7 +97,7 @@ class SkipModelSteps(unittest.TestCase):
         update, close = bd_calls[0], bd_calls[1]
         self.assertIn("gc.outcome=skipped", update)
         self.assertIn("marble.notes=Not run: the model did not answer.", update)
-        self.assertIn("--force", close)  # its needs are still open
+        self.assertNotIn("--force", close)  # sqlite-beads infra store rejects --force
 
     def test_no_steps_is_no_call(self):
         calls = []

@@ -11,7 +11,7 @@ and ends when that step is closed.
 gc hook --claim --drain-ack --json
 ```
 
-If empty or draining, stop. Otherwise run `bd show <bead id>` to read the review
+If empty or draining, stop. Otherwise run `gc bd show <bead id>` to read the review
 target and pass directory `/srv/marble/passes/<gc.root_bead_id>/`.
 
 ## 2. Adversarial checklist
@@ -34,8 +34,8 @@ Write your short verdict (approve or reject with concrete file:line evidence) wh
 the step asks, then close immediately:
 
 ```bash
-bd update "<bead id>" --set-metadata 'gc.outcome=pass'
-bd close "<bead id>" --reason 'approved: <one-line summary>'
+gc bd update "<bead id>" --set-metadata 'gc.outcome=pass'
+gc bd close "<bead id>" --reason 'approved: <one-line summary>'
 ```
 
 Use `gc.outcome=fail` ONLY when a real defect blocks safe deploy.

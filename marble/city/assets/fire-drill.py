@@ -30,7 +30,7 @@ from workflows import deadline  # noqa: E402
 ORDER_TIMEOUT = 420
 CITY = Path(os.environ.get("MARBLE_CITY") or "/srv/marble/city")
 BACKUP_ROOT = Path(os.environ.get("MARBLE_DOLT_BACKUP") or (CITY / ".dolt-backup"))
-RESTORE_PROOF = Path(os.environ.get("MARBLE_RESTORE_PROOF") or "/srv/marble/state/restore-proof.json")
+RESTORE_PROOF = Path(os.environ.get("MARBLE_RESTORE_PROOF") or "/srv/marble/state/db-backups/restore-proof.json")
 OUT_FILE = Path(os.environ.get("MARBLE_FIRE_DRILL_OUT") or "/srv/marble/state/fire-drill.json")
 MAX_PROOF_AGE_H = 48
 
@@ -48,12 +48,12 @@ def _parse_ts(val: str) -> datetime | None:
 def check_restore_proof(proof_path: Path = RESTORE_PROOF, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     if not proof_path.is_file():
-        return {"present": False, "ok": True, "note": "restore-proof.json not mounted in container"}
+        return {"present": False, "ok": False, "error": f"restore-proof.json missing at {proof_path}"}
     try:
         data = json.loads(proof_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"present": True, "ok": False, "error": f"unreadable restore-proof.json: {exc}"}
-    ts = _parse_ts(str(data.get("finished") or data.get("at") or data.get("generated_at") or ""))
+    ts = _parse_ts(str(data.get("finished") or data.get("created") or data.get("started") or data.get("at") or data.get("generated_at") or ""))
     age_h = round((now - ts).total_seconds() / 3600.0, 2) if ts else None
     fresh = age_h is not None and age_h <= MAX_PROOF_AGE_H
     ok = bool(data.get("ok")) and fresh

@@ -30,6 +30,7 @@ lines() renders the Report's Paphos section from survey/paphos.json.
 import json
 import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +62,7 @@ VERSION_BEHIND = "Forgejo is behind the latest patch release of its major versio
 PUSH_FAILING = "the city's JSONL export reports failed pushes to marble-jsonl-archive"
 PUSH_MISSING = "marble-jsonl-archive is missing the city's last JSONL export push"
 ARCHIVE_OLD = f"marble-jsonl-archive has had no backup commit for {ARCHIVE_STALE_HOURS} hours"
+DISK_HIGH = "Paphos root filesystem usage is at or above 85%"
 
 
 def token_file():
@@ -206,6 +208,8 @@ def collect(get=http_get, now=None, clock=time.monotonic, export_state=read_expo
         if isinstance(runners, list):
             data["runners"] = [{"name": r.get("name"), "status": r.get("status")}
                                for r in runners if isinstance(r, dict)]
+    if data.get("reached"):
+        data["host_ssh"] = collect_ssh()
     return data
 
 
@@ -234,6 +238,9 @@ def findings(data):
         found.append(PUSH_MISSING)
     if archive and archive["age_s"] > ARCHIVE_STALE_HOURS * 3600:
         found.append(ARCHIVE_OLD)
+    disk = (data.get("host_ssh") or {}).get("disk_root") or {}
+    if isinstance(disk.get("used_pct"), int) and disk["used_pct"] >= 85:
+        found.append(DISK_HIGH)
     return found
 
 
@@ -280,6 +287,32 @@ def reach_line(data):
     if skipped:
         line += f", {skipped} skipped (time budget)"
     return line + f"; no SSH (ADR-0005 decision 4); token: {data.get('token') or 'none'}."
+
+
+def collect_ssh(timeout=10):
+    """Best-effort SSH probe of Paphos root disk and Forgejo backup directory (ADR-0007, 12.4.2)."""
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", f"-o", f"ConnectTimeout={min(timeout, 8)}",
+             HOST, "df -Pk / && echo ===BACKUPS=== && ls -1t /var/lib/forgejo/backups /var/backup/forgejo 2>/dev/null | head -n 3 || true"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"reached": False, "error": str(exc)}
+    if proc.returncode != 0:
+        return {"reached": False, "error": (proc.stderr or f"exit {proc.returncode}").strip()}
+    df_part, _, bk_part = proc.stdout.partition("===BACKUPS===")
+    disk_root = {}
+    df_lines = [l.split() for l in df_part.splitlines() if l.strip()]
+    if len(df_lines) >= 2 and len(df_lines[-1]) >= 5:
+        row = df_lines[-1]
+        pct = row[4].rstrip("%")
+        disk_root = {
+            "avail_kb": int(row[3]) if row[3].isdigit() else None,
+            "used_pct": int(pct) if pct.isdigit() else None,
+        }
+    backups = [l.strip() for l in bk_part.splitlines() if l.strip()]
+    return {"reached": True, "disk_root": disk_root, "backups": backups}
 
 
 def lines(data, issue_url=None):
@@ -329,12 +362,22 @@ def lines(data, issue_url=None):
     out.append(line + ".")
     mirrors = data.get("push_mirrors")
     runners = data.get("runners")
+    host_ssh = data.get("host_ssh") or {}
+    disk = host_ssh.get("disk_root") or {}
+    if host_ssh.get("reached") and disk.get("used_pct") is not None:
+        bk = host_ssh.get("backups") or []
+        ssh_note = (f" Host SSH: / {disk['used_pct']}% used "
+                    f"({size(disk['avail_kb'])} free)" if disk.get("avail_kb") is not None
+                    else f" Host SSH: / {disk['used_pct']}% used")
+        ssh_note += f"; latest backup: {bk[0]}." if bk else "; no host backup files found."
+    else:
+        ssh_note = (" Disk, cron and the host's own Forgejo backup are not visible through the "
+                    "API (bead home-manager-832c.12.4.2).")
     out.append(f"- Push mirrors of {REPO}: "
                + (str(mirrors) if mirrors is not None else gap(data, "push_mirrors"))
                + "; runners: " + (", ".join(f"{r['name']} {r['status']}" for r in runners) or "none"
                                   if runners is not None else gap(data, "runners"))
-               + ". Disk, cron and the host's own Forgejo backup are not visible through the "
-                 "API (bead home-manager-832c.12.4.2).")
+               + "." + ssh_note)
     found = data.get("findings") or []
     if found:
         out.append("- Findings: " + "; ".join(

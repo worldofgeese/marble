@@ -38,7 +38,7 @@ GATHER = r"""
 set -eu -o pipefail
 cd ~/openclaw-config || exit 3
 echo '== status'; git status --porcelain=v1 --untracked-files=all --ignored=matching
-echo '== ahead'; git fetch -q origin; git diff --name-only origin/main...HEAD
+echo '== ahead'; for _i in 1 2 3; do git fetch -q origin && break; [ "$_i" -eq 3 ] && exit 128; sleep $(( _i * 3 )); done; git diff --name-only origin/main...HEAD
 echo '== drift'
 if drift=$(./quadlet-drift.py </dev/null); then
   [ "$drift" = "no drift" ] || { echo "unexpected drift output" >&2; exit 1; }

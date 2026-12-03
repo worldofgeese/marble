@@ -41,7 +41,7 @@ class StallWatchBudgetTest(unittest.TestCase):
                 watch.end_model_work(step, "ma-root", "classify", NOW)
         close_calls = [c for c in calls if c[:3] == ("gc", "bd", "close")]
         self.assertEqual(len(close_calls), 1)
-        self.assertIn("--force", close_calls[0])
+        self.assertNotIn("--force", close_calls[0])
 
     def test_classify_exceeding_wall_clock_without_passing_check_is_ended(self):
         started = (NOW - timedelta(minutes=watch.MAX_STEP_MINUTES + 5)).isoformat()
@@ -118,7 +118,7 @@ class StallWatchBudgetTest(unittest.TestCase):
             self.assertFalse((pdir / "classify.stalled.json").exists())
         close_calls = [c for c in calls if c[:4] == ("gc", "bd", "close", "ma-oppmj")]
         self.assertEqual(len(close_calls), 1)
-        self.assertIn("--force", close_calls[0])
+        self.assertNotIn("--force", close_calls[0])
 
 
 if __name__ == "__main__":

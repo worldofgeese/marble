@@ -393,7 +393,7 @@ class PrepareTest(unittest.TestCase):
         update = next(c for c in bd_calls if c[0] == "update")
         self.assertIn("gc.outcome=skipped", update)
         close = next(c for c in bd_calls if c[0] == "close")
-        self.assertIn("--force", close)
+        self.assertNotIn("--force", close)
         self.assertIn("ma-apply was closed as skipped", summaries[0])
 
     def test_failed_prepare_still_fails_when_apply_cannot_be_closed(self):

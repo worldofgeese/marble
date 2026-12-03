@@ -13,7 +13,7 @@ Run this exact command before reading any files:
 gc hook --claim --drain-ack --json
 ```
 
-If it reports no work or drain, stop immediately. Otherwise run `bd show <bead id>`: read
+If it reports no work or drain, stop immediately. Otherwise run `gc bd show <bead id>`: read
 the task description and `gc.root_bead_id` (the pass ID). Pass files live in
 `/srv/marble/passes/<gc.root_bead_id>/`.
 
@@ -78,8 +78,8 @@ Do not linger or re-verify after your deliverable passes its check. Set required
 and close your claimed bead immediately:
 
 ```bash
-bd update "<bead id>" --set-metadata 'gc.outcome=pass'
-bd close "<bead id>" --reason 'one line on what you did'
+gc bd update "<bead id>" --set-metadata 'gc.outcome=pass'
+gc bd close "<bead id>" --reason 'one line on what you did'
 ```
 
 If unsafe/not applicable, close with `gc.outcome=skipped` and explain why. Use

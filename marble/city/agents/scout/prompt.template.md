@@ -11,7 +11,7 @@ step is closed.
 gc hook --claim --drain-ack --json
 ```
 
-If empty or draining, stop. Otherwise run `bd show <bead id>` to inspect the alert.
+If empty or draining, stop. Otherwise run `gc bd show <bead id>` to inspect the alert.
 
 ## 2. Diagnose fast (max 5 minutes)
 
@@ -29,6 +29,15 @@ Write a concise plain-English summary (load `simple-english` if user-facing) and
 close immediately:
 
 ```bash
-bd update "<bead id>" --set-metadata 'gc.outcome=pass'
-bd close "<bead id>" --reason '<one-line diagnosis and action>'
+gc bd update "<bead id>" --set-metadata 'gc.outcome=pass'
+gc bd close "<bead id>" --reason '<one-line diagnosis and action>'
 ```
+
+
+## Bounded Cross-Host Remediation (ADR-0010)
+
+For live issues on `mother`, `paphos`, or `router`, use `python3 /srv/marble/city/assets/fleet_actions.py`:
+- `mother-restart <container>` / `mother-compose-up <service>` (restarts & verifies healthy)
+- `paphos-restart-unit <unit.service>` / `paphos-vacuum-journal --size 200M`
+- `router-wifi-enable` / `router-set-channel <2.4G|5G-1|5G-2> <ch>` / `router-smartwan-disable`
+Every action is audited to `/srv/marble/state/fleet-actions.jsonl`.

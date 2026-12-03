@@ -200,7 +200,7 @@ def finish_checked_classify(step, root, now, reason):
             "pass can advance with the verified classify.json.")
     run("gc", "bd", "update", root, "--set-metadata", f"marble.notes={note}")
     run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=pass", "--set-metadata", f"marble.notes={note}")
-    run("gc", "bd", "close", step["id"], "--force", "--reason", f"Completed: {reason}")
+    run("gc", "bd", "close", step["id"], "--reason", f"Completed: {reason}")
     return note
 
 
@@ -253,7 +253,7 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
         args += ["--set-metadata", kv]
     run(*args)
     run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--set-metadata", f"marble.notes={note}")
-    run("gc", "bd", "close", step["id"], "--force", "--reason", f"Ended: {why}")
+    run("gc", "bd", "close", step["id"], "--reason", f"Ended: {why}")
     skip_model_steps(root, why)
     return note
 

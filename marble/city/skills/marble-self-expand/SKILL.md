@@ -130,3 +130,14 @@ or file an upstream issue:
 - **Synology Router (`192.168.99.1`)**: Load `marble-router` and use `assets/steps/router.py` for WAN/WiFi/NTP/DFS diagnostics and active SRM configuration.
 - **Control-Plane PRs (`worldofgeese/den`)**: When you detect drift, disk pressure, or missing timers on `paphos` (NixOS), do not hand-edit `/etc` on `paphos`. Clone `worldofgeese/den` using `/run/secrets/factory_github_token`, open a focused PR targeting `main` (modifying `modules/paphos/`), and note the PR URL in the Report.
 - **Negative-Memory Tombstones**: Always check `tombstones` in `context.json` before proposing work — never repeat a reverted approach without a genuinely new root-cause fix.
+
+
+## Cross-Host Remediation (`assets/fleet_actions.py`, ADR-0010)
+
+Marble is no longer read-only across `mother`, `paphos`, and `router`. Use `python3 /srv/marble/city/assets/fleet_actions.py`:
+- `mother-restart <container>` — pre-inspect, `docker restart`, post-health verify
+- `mother-compose-up <service>` — `docker compose pull && up -d`, post-health verify
+- `paphos-restart-unit <unit.service>` — `sudo systemctl restart`, verify `is-active` + Forgejo `/api/healthz`
+- `paphos-vacuum-journal --size 200M` — reclaim `/` journal space with before/after `df`
+- `router-wifi-enable` / `router-set-channel` (non-DFS only) / `router-smartwan-disable` — SRM WebAPI write + read-back verify
+All actions append structured records to `/srv/marble/state/fleet-actions.jsonl`.

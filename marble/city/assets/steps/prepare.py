@@ -87,7 +87,7 @@ def skip_apply(bead, why):
             continue
         note = f"Not run: the prepare step failed: {why}"
         bd("update", step["id"], "--set-metadata", "gc.outcome=skipped", "--set-metadata", f"marble.notes={note}")
-        bd("close", step["id"], "--force", "--reason", note[:200])
+        bd("close", step["id"], "--reason", note[:200])
         closed.append(step["id"])
     return closed
 

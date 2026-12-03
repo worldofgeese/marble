@@ -219,7 +219,7 @@ class RecoveryCase(unittest.TestCase):
         self.assertIn(STUCK, note)
         self.assertIn(REPLACEMENT, note)
         root_note = [c for c in self.updates() if ROOT in c][0]
-        self.assertIn(note, root_note)
+        self.assertIn(f'marble.notes={note}', root_note)
         mail = [c for c in self.calls if c[:3] == ("gc", "mail", "send")][0]
         self.assertEqual(mail[mail.index("-s") + 1],
                          f"[silent] Marble: pass {ROOT} moved off a quota-blocked model")
