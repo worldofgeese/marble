@@ -8,10 +8,10 @@ schema = 2
 [imports]
 [imports.bd]
 source = "https://github.com/gastownhall/gascity/tree/main/examples/bd"
-version = "sha:67a249fe722773401d1a4b179dc57d1fca739202"
+version = "sha:7497f51341fef430c31489edc76296e3fe1c866d"
 [imports.core]
 source = "https://github.com/gastownhall/gascity/tree/main/internal/bootstrap/packs/core"
-version = "sha:67a249fe722773401d1a4b179dc57d1fca739202"
+version = "sha:7497f51341fef430c31489edc76296e3fe1c866d"
 [imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity"
 version = "sha:44b9db7168f6e983d5b6798164724f405d105a4b"
