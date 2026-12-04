@@ -41,9 +41,11 @@ def at(text):
 def found_at(now):
     """check() at `now` against the fixture history, with no unread mail."""
     def factory(*args):
-        if args[:3] == ("gc", "bd", "list"):
+        if args[:2] == ("gc", "ready"):
+            status = args[args.index("--status") + 1]
             field = args[args.index("--metadata-field") + 1]
-            return HISTORY["steps"] if field == "marble.step=count" else HISTORY["roots"]
+            pool = HISTORY["steps"] if field == "marble.step=count" else HISTORY["roots"]
+            return [b for b in pool if b.get("status") == status]
         if args[:3] == ("gc", "mail", "inbox"):
             return {"messages": []}
         raise AssertionError(f"unexpected call {args}")

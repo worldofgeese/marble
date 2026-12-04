@@ -118,12 +118,20 @@ def as_of(beads, now):
     return seen
 
 
+def list_all(metadata_field):
+    """List beads across all city stores (work + rigs + infra graph) via gc ready."""
+    seen = {}
+    for status in ("open", "in_progress", "closed"):
+        for bead in factory("gc", "ready", "--status", status, "--json", "--limit", "0",
+                            "--metadata-field", metadata_field) or []:
+            seen[bead["id"]] = bead
+    return list(seen.values())
+
+
 def history(now):
     """(count steps, workflow roots) as they stood at `now`."""
-    steps = factory("gc", "bd", "list", "--all", "--json", "--limit", "0",
-                    "--metadata-field", "marble.step=count") or []
-    roots = factory("gc", "bd", "list", "--all", "--json", "--limit", "0",
-                    "--metadata-field", "gc.kind=workflow") or []
+    steps = list_all("marble.step=count")
+    roots = list_all("gc.kind=workflow")
     return as_of(steps, now), as_of(roots, now)
 
 
