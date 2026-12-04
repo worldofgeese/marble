@@ -155,6 +155,31 @@ class Findings(unittest.TestCase):
         self.assertEqual(paphos.unsurveyed(data, "T: "), ("T: " + paphos.VERSION_BEHIND,))
         self.assertIn("latest release unknown", "\n".join(paphos.lines(data)))
 
+    def test_quiet_v2_archive_synced_with_local_head_has_no_findings(self):
+        get, _ = forgejo(commits=[{
+            "sha": "f650e6335e59e511a5c6ff3b1cd68abfcd03f717",
+            "commit": {"committer": {"date": "2026-11-30T20:00:00Z"}},
+        }])
+        state = dict(STATE, last_push_at="2026-12-01T11:30:00Z", consecutive_push_failures=0)
+        data = paphos.collect(
+            get, now=NOW, export_state=lambda: state, token=TOKEN,
+            local_head=lambda: "f650e6335e59e511a5c6ff3b1cd68abfcd03f717",
+        )
+        self.assertEqual(paphos.findings(data), [])
+
+    def test_mismatched_local_head_still_reports_push_missing(self):
+        get, _ = forgejo(commits=[{
+            "sha": "aaaa",
+            "commit": {"committer": {"date": "2026-11-30T20:00:00Z"}},
+        }])
+        state = dict(STATE, last_push_at="2026-12-01T11:30:00Z", consecutive_push_failures=0)
+        data = paphos.collect(
+            get, now=NOW, export_state=lambda: state, token=TOKEN,
+            local_head=lambda: "bbbb",
+        )
+        self.assertIn(paphos.PUSH_MISSING, paphos.findings(data))
+        self.assertIn(paphos.ARCHIVE_OLD, paphos.findings(data))
+
     def test_unreadable_export_state_keeps_push_issues_open(self):
         data, _ = collect(state=None)
         self.assertEqual(set(paphos.unsurveyed(data, "T: ")),

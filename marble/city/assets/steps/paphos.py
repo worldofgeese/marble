@@ -50,6 +50,7 @@ RELEASES_TIMEOUT = 15
 ARCHIVE = "kypris/marble-jsonl-archive"
 REPO = "kypris/openclaw-config"
 EXPORT_STATE = "/srv/marble/city/.gc/runtime/packs/core/jsonl-export-state.json"
+LOCAL_ARCHIVE = "/srv/marble/city/.gc/runtime/packs/core/jsonl-archive"
 CALL_TIMEOUT = 10
 BUDGET = 30  # seconds for all of Paphos (no request starts after it); the rest are skipped
 ARCHIVE_STALE_HOURS = 12
@@ -119,6 +120,27 @@ def parse_time(text):
         return None
 
 
+def read_local_archive_head(repo=LOCAL_ARCHIVE):
+    """Return the local jsonl-archive HEAD commit SHA, or None if unreadable."""
+    git_dir = os.path.join(repo, ".git")
+    try:
+        head = open(os.path.join(git_dir, "HEAD")).read().strip()
+        if head.startswith("ref: "):
+            ref = head[5:].strip()
+            ref_path = os.path.join(git_dir, ref)
+            if os.path.exists(ref_path):
+                return open(ref_path).read().strip() or None
+            packed = os.path.join(git_dir, "packed-refs")
+            if os.path.exists(packed):
+                for line in open(packed):
+                    if not line.startswith("#") and line.strip().endswith(" " + ref):
+                        return line.split()[0]
+            return None
+        return head or None
+    except OSError:
+        return None
+
+
 def read_export_state(path=EXPORT_STATE):
     try:
         data = json.loads(open(path).read())
@@ -128,7 +150,7 @@ def read_export_state(path=EXPORT_STATE):
 
 
 def collect(get=http_get, now=None, clock=time.monotonic, export_state=read_export_state,
-            token=None):
+            token=None, local_head=read_local_archive_head):
     """Survey Paphos through its API. Not reaching /api/healthz stops the survey:
     a Forgejo that does not answer is not asked again."""
     now = time.time() if now is None else now
@@ -188,9 +210,12 @@ def collect(get=http_get, now=None, clock=time.monotonic, export_state=read_expo
     if status == 200 and isinstance(body, list) and body:
         at = parse_time(((body[0].get("commit") or {}).get("committer") or {}).get("date"))
         if at is not None:
+            lhead = local_head() if callable(local_head) else local_head
             data["archive"] = {"last_commit": datetime.fromtimestamp(at, timezone.utc)
                                .strftime("%Y-%m-%dT%H:%M:%SZ"),
-                               "age_s": max(now - at, 0)}
+                               "age_s": max(now - at, 0),
+                               "sha": body[0].get("sha"),
+                               "local_head": lhead}
         else:
             data["checks"]["archive"] = "no commit date"
     state = export_state()
@@ -232,12 +257,20 @@ def findings(data):
     archive = data.get("archive")
     if export.get("push_failures"):
         found.append(PUSH_FAILING)
+    synced = bool(
+        archive
+        and archive.get("sha")
+        and archive.get("local_head")
+        and archive["sha"] == archive["local_head"]
+        and not export.get("push_failures")
+    )
     pushed = parse_time(export.get("last_push_at")) if export.get("last_push_at") else None
     committed = parse_time(archive["last_commit"]) if archive else None
-    if pushed and committed and pushed - committed > PUSH_LAG:
-        found.append(PUSH_MISSING)
-    if archive and archive["age_s"] > ARCHIVE_STALE_HOURS * 3600:
-        found.append(ARCHIVE_OLD)
+    if not synced:
+        if pushed and committed and pushed - committed > PUSH_LAG:
+            found.append(PUSH_MISSING)
+        if archive and archive["age_s"] > ARCHIVE_STALE_HOURS * 3600:
+            found.append(ARCHIVE_OLD)
     disk = (data.get("host_ssh") or {}).get("disk_root") or {}
     if isinstance(disk.get("used_pct"), int) and disk["used_pct"] >= 85:
         found.append(DISK_HIGH)

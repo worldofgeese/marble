@@ -278,20 +278,14 @@ class CopyOnceTest(StubRehearsal):
 class RehearsalExclusionTest(StubRehearsal):
     HOME_EXCLUDED = ("./.beads/eventsData", "./.gc/cache", "./.gc/*.sock", "./.gc/events.jsonl.rotating-*")
     WORK_EXCLUDED = (
-        "./city/.beads/dolt/server.log",
-        "./city/.beads/dolt/proxy.log",
-        "./openclaw-config/.beads/dolt/server.log",
-        "./openclaw-config/.beads/dolt/proxy.log",
-        "./worktrees/ma-yvq1x/.beads/dolt/server.log",
-        "./worktrees/ma-yvq1x/.beads/dolt/proxy.log",
+        "*/.beads/dolt/server.log",
+        "*/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
         "./city/.gc/runtime/core.control-dispatcher-trace.log",
         "./city/.gc/runtime/packs",
         "./city/.beads/eventsData",
         "./city/.gc/*.sock", "./city/.gc/events.jsonl.rotating-*",
-        "./city/.dolt-backup",
-        "./openclaw-config/.dolt-backup",
-        "./worktrees/ma-yvq1x/.dolt-backup",
+        "*/.dolt-backup",
         "*/.dolt/noms/" + "v" * 32,
         "*/.dolt/noms/journal.idx",
         "*/.dolt/noms/manifest",
@@ -327,7 +321,12 @@ class RehearsalExclusionTest(StubRehearsal):
             (root / "from" / volume).mkdir(parents=True)
         (root / "to").mkdir()
         files = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
-                 ("home", CACHE_GIT + "/HEAD")]
+                 ("home", CACHE_GIT + "/HEAD"),
+                 ("work", "city/.beads/dolt/proxy.log"),
+                 ("work", "openclaw-config/.beads/dolt/server.log"),
+                 ("work", "mother-stack/.beads/dolt/proxy.log"),
+                 ("work", "mother-stack/.beads/dolt/server.log"),
+                 ("work", "mother-stack/.dolt-backup/payload")]
         for exclude in self.WORK_EXCLUDED:
             if exclude.startswith("*"):
                 continue
@@ -368,7 +367,12 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertIn("ok copied the factory's volumes", proc.stdout)
         self.assertNotIn("fail ", proc.stdout)
         excluded = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
-                    ("home", CACHE_GIT + "/HEAD")]
+                    ("home", CACHE_GIT + "/HEAD"),
+                    ("work", "city/.beads/dolt/proxy.log"),
+                 ("work", "openclaw-config/.beads/dolt/server.log"),
+                    ("work", "mother-stack/.beads/dolt/proxy.log"),
+                    ("work", "mother-stack/.beads/dolt/server.log"),
+                    ("work", "mother-stack/.dolt-backup/payload")]
         for exclude in self.WORK_EXCLUDED:
             if exclude.startswith("*"):
                 continue
@@ -390,7 +394,7 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("ok copied the factory's volumes", proc.stdout)
         self.assertNotIn("file changed as we read it", proc.stderr)
-        self.assertIn("--exclude=./" + rel, "\n".join(lines))
+        self.assertIn("--exclude=*/.beads/dolt/server.log", "\n".join(lines))
         self.assertFalse((root / "to" / "work" / rel).exists())
 
         proc, lines = self.rehearsal(tar_root=root, changing_noms="./" + self.NOMS)
