@@ -1,0 +1,8 @@
+# Marble's two-way conversational Telegram inbox: polls Tao's direct text and
+# voice messages (transcribed via Groq Whisper) and queues them into Gas City.
+[order]
+description = "Poll Tao's direct Telegram text and voice messages into Gas City"
+trigger = "cooldown"
+interval = "2m"
+exec = "assets/telegram-inbox.py"
+timeout = "120s"
