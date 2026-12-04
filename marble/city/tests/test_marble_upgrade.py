@@ -56,7 +56,7 @@ class UpgradeFenceTest(unittest.TestCase):
 
         def fake_factory(*args, **kwargs):
             calls["factory"].append(args)
-            return json.dumps([{"status": "closed"}]) if args[0] == "bd" else json.dumps(state)
+            return json.dumps([{"status": "closed"}]) if args[:2] == ("gc", "bd") else json.dumps(state)
 
         def fake_git(*args):
             calls["git"].append(args)

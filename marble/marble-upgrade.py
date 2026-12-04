@@ -75,7 +75,7 @@ def log(message):
 
 def pass_closed(pass_id):
     try:
-        data = json.loads(factory("bd", "show", pass_id, "--json"))
+        data = json.loads(factory("gc", "bd", "show", pass_id, "--json"))
     except (RuntimeError, ValueError, subprocess.SubprocessError):
         return False  # the factory is restarting or busy: ask again
     return (data[0] if isinstance(data, list) else data).get("status") == "closed"
@@ -136,7 +136,7 @@ def mail(pass_id, subject, body, loud):
 
 def record(pass_id, result):
     try:
-        factory("bd", "update", pass_id, "--set-metadata", f"marble.upgrade={result}")
+        factory("gc", "bd", "update", pass_id, "--set-metadata", f"marble.upgrade={result}")
     except (RuntimeError, subprocess.SubprocessError) as e:
         log(f"cannot record marble.upgrade={result} on {pass_id}: {e}")
 
