@@ -56,7 +56,7 @@ def run_shepherd(peers, runner=None):
             rc, out, err = runner(cmd, peer)
         else:
             try:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
                 rc, out, err = p.returncode, p.stdout, p.stderr
             except (subprocess.SubprocessError, OSError) as e:
                 rc, out, err = 1, "", str(e)
