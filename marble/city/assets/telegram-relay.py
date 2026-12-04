@@ -402,20 +402,31 @@ def _rich_model_switch(subject, body):
         parts.append(f"<p>Hey Tao — {summary_p}</p>")
 
         if entries:
-            rows = ["<tr><th>Model</th><th>Why skipped</th></tr>"]
-            for mod, reason in entries:
-                short_mod = mod.replace("omniroute/", "").replace("opencode/", "")
-                rows.append(
-                    f"<tr><td><code>{_esc(short_mod)}</code></td>"
-                    f"<td>{_esc(reason.strip().rstrip('.'))}</td></tr>"
+            transient = [(m, r) for m, r in entries if "cannot serve a session" not in r.lower()]
+            under_spec = [(m, r) for m, r in entries if "cannot serve a session" in r.lower()]
+            drawer_bits = []
+            if transient:
+                rows = ["<tr><th>Model</th><th>Why skipped</th></tr>"]
+                for mod, reason in transient:
+                    short_mod = mod.replace("omniroute/", "").replace("opencode/", "")
+                    rows.append(
+                        f"<tr><td><code>{_esc(short_mod)}</code></td>"
+                        f"<td>{_esc(reason.strip().rstrip('.'))}</td></tr>"
+                    )
+                drawer_bits.append(f"<table bordered striped compact>{''.join(rows)}</table>")
+            if under_spec:
+                drawer_bits.append(
+                    f"<p><i>+ {len(under_spec)} catalog model(s) permanently below OpenCode's session token floor.</i></p>"
                 )
-            drawer = f"<table bordered striped compact>{''.join(rows)}</table>"
             for note in tail_notes:
-                drawer += f"<p><i>{_inline_html(note)}</i></p>"
-            parts.append(
-                f"<details><summary>🧪 Why {len(entries)} other free models were skipped</summary>"
-                f"{drawer}</details>"
-            )
+                drawer_bits.append(f"<p><i>{_inline_html(note)}</i></p>")
+            if transient:
+                label = f"🧪 Why {len(transient)} other free model(s) were skipped"
+                if under_spec:
+                    label += f" (+{len(under_spec)} below session floor)"
+            else:
+                label = f"🧪 {len(under_spec)} catalog model(s) below session token floor"
+            parts.append(f"<details><summary>{label}</summary>{''.join(drawer_bits)}</details>")
     else:
         parts.append(f"<p>Hey Tao — {_inline_html(body)}</p>")
 

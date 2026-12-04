@@ -351,6 +351,7 @@ def self_filed_line(pass_id, lister=None):
     named = re.compile(rf"(?<![\w-]){re.escape(pass_id)}(?![\w-])")
     ids = sorted({b.get("id") for b in filed
                   if isinstance(b, dict) and b.get("id")
+                  and b.get("issue_type") != "message"
                   and named.search(b.get("description") or "")})
     if not ids:
         return None

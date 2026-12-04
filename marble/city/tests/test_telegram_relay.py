@@ -159,9 +159,9 @@ class RichFormattingTest(unittest.TestCase):
         self.assertIsNone(effect)
         self.assertIn("<h3>🔄 Marble", rich)
         self.assertIn("<mark>Marble free combo", rich)
-        self.assertIn("<details><summary>🧪 Why 2 other free models were skipped</summary>", rich)
+        self.assertIn("<details><summary>🧪 Why 1 other free model(s) were skipped (+1 below session floor)</summary>", rich)
         self.assertIn("<table bordered striped compact>", rich)
-        self.assertIn("<code>groq/openai/gpt-oss-120b</code>", rich)
+        self.assertIn("1 catalog model(s) permanently below OpenCode", rich)
         self.assertIn("When DeepSeek on OpenCode Zen answers again", rich)
         self.assertIn("<footer>", rich)
 

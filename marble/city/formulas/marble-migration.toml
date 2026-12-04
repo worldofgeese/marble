@@ -45,8 +45,7 @@ max_attempts = 1
 
 [template.check.check]
 mode = "exec"
-path = "assets/time_budget.py"
-args = ["migration-cutoff"]
+path = "assets/checks/migration-cutoff.py"
 timeout = "15s"
 
 [[template]]

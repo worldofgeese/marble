@@ -75,7 +75,7 @@ class OrderComesDue(unittest.TestCase):
     def test_self_filed_is_read_from_the_city_store_by_label(self):
         with mock.patch.object(order_check, "run", return_value=json.dumps([BEAD])) as run:
             self.assertEqual(order_check.self_filed(), [BEAD])
-        self.assertEqual(run.call_args.args[:2], ("bd", "list"))
+        self.assertEqual(run.call_args.args[:3], ("gc", "bd", "list"))
         self.assertIn("marble-self", run.call_args.args)
         self.assertIn("open", run.call_args.args)
 

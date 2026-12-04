@@ -135,7 +135,7 @@ def open_requests():
 
 def self_filed():
     """The open `marble-self` beads in the city store (ADR-0006 §3)."""
-    out = run("bd", *intake.SELF_QUERY, "--json").strip()
+    out = run("gc", "bd", *intake.SELF_QUERY, "--json").strip()
     return json.loads(out) if out else []
 
 

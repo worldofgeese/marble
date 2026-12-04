@@ -41,7 +41,7 @@ def at(text):
 def found_at(now):
     """check() at `now` against the fixture history, with no unread mail."""
     def factory(*args):
-        if args[:2] == ("bd", "list"):
+        if args[:3] == ("gc", "bd", "list"):
             field = args[args.index("--metadata-field") + 1]
             return HISTORY["steps"] if field == "marble.step=count" else HISTORY["roots"]
         if args[:3] == ("gc", "mail", "inbox"):

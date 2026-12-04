@@ -120,9 +120,9 @@ def as_of(beads, now):
 
 def history(now):
     """(count steps, workflow roots) as they stood at `now`."""
-    steps = factory("bd", "list", "--all", "--json", "--limit", "0",
+    steps = factory("gc", "bd", "list", "--all", "--json", "--limit", "0",
                     "--metadata-field", "marble.step=count") or []
-    roots = factory("bd", "list", "--all", "--json", "--limit", "0",
+    roots = factory("gc", "bd", "list", "--all", "--json", "--limit", "0",
                     "--metadata-field", "gc.kind=workflow") or []
     return as_of(steps, now), as_of(roots, now)
 
