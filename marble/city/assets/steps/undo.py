@@ -215,7 +215,12 @@ def settle_result(cid):
         beads = list(beads_by_id.values())
     except ValueError as e:
         return "unreadable", f"bd's settle list is not JSON: {clip(e, 200)}"
-    rows = [b for b in beads if (b.get("metadata") or {}).get("marble.change") == cid]
+    rows = [
+        b for b in beads
+        if (b.get("metadata") or {}).get("marble.change") == cid
+        and (not PASS or not (b.get("metadata") or {}).get("gc.root_bead_id")
+             or (b.get("metadata") or {}).get("gc.root_bead_id") == PASS)
+    ]
     if not rows:
         return "missing", None
     return ("failed" if any((b.get("metadata") or {}).get("gc.outcome") == "fail" for b in rows)

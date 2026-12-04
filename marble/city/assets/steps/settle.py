@@ -55,7 +55,12 @@ def deploy_record(cid, run=subprocess.run):
         beads = list(beads_by_id.values())
     except ValueError as e:
         return "unreadable", {}, f"bd's deploy list is not JSON: {clip(e, 200)}"
-    rows = [b for b in beads if (b.get("metadata") or {}).get("marble.change") == cid]
+    rows = [
+        b for b in beads
+        if (b.get("metadata") or {}).get("marble.change") == cid
+        and (not PASS or not (b.get("metadata") or {}).get("gc.root_bead_id")
+             or (b.get("metadata") or {}).get("gc.root_bead_id") == PASS)
+    ]
     rows.sort(key=lambda b: b.get("updated_at") or "")
     applied = [b for b in rows if (b.get("metadata") or {}).get("marble.result") == "applied"]
     if applied:

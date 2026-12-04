@@ -133,6 +133,22 @@ class DeployRecordTest(unittest.TestCase):
         self.assertIn("not JSON", error)
 
 
+
+    def test_ignores_applied_deploy_beads_from_earlier_passes(self):
+        old_and_new = [
+            {"id": "b-old", "updated_at": "2026-12-03T22:00:00Z",
+             "metadata": {"gc.root_bead_id": "gcg-old", "marble.step": "deploy",
+                          "marble.change": "c1", "marble.result": "applied", "marble.units": ""}},
+            {"id": "b-new", "updated_at": "2026-12-04T05:00:00Z",
+             "metadata": {"gc.root_bead_id": "gcg-new", "marble.step": "deploy",
+                          "marble.change": "c1", "marble.result": "skipped"}},
+        ]
+        with mock.patch.object(settle, "PASS", "gcg-new"):
+            res, meta, err = self.record(cid="c1", stdout=json.dumps(old_and_new))
+        self.assertIsNone(err)
+        self.assertEqual(res, "skipped")
+        self.assertEqual(meta, {})
+
 class SettleRequestTest(unittest.TestCase):
     """The iteration writes what the check reads."""
 

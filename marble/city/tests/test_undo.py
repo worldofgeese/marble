@@ -397,5 +397,24 @@ class UndoTest(unittest.TestCase):
         self.assertTrue(os.access(STEPS / "undo.py", os.X_OK))
 
 
+
+
+class SettleResultIsolationTest(unittest.TestCase):
+    """settle_result() must ignore failed settle beads from earlier passes."""
+
+    def test_ignores_failed_settle_from_earlier_pass(self):
+        beads = [
+            {"id": "s-old", "metadata": {"gc.root_bead_id": "gcg-old", "marble.step": "settle",
+                                          "marble.change": "c1", "gc.outcome": "fail"}},
+            {"id": "s-new", "metadata": {"gc.root_bead_id": "gcg-new", "marble.step": "settle",
+                                          "marble.change": "c1", "gc.outcome": "pass"}},
+        ]
+        proc = mock.Mock(returncode=0, stdout=json.dumps(beads), stderr="")
+        with mock.patch.object(undo, "PASS", "gcg-new"),              mock.patch.object(undo.subprocess, "run", return_value=proc):
+            verdict, err = undo.settle_result("c1")
+        self.assertIsNone(err)
+        self.assertEqual(verdict, "passed")
+
+
 if __name__ == "__main__":
     unittest.main()
