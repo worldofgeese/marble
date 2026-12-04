@@ -1,0 +1,6 @@
+[order]
+description = "Weekly free-tier LLM provider scout via sharp-search, ketch, and agent-browser"
+gate = "cooldown"
+interval = "168h"
+exec = "assets/free-tier-scout.py"
+timeout = "180s"
