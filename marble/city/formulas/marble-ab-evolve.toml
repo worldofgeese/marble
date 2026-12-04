@@ -1,0 +1,34 @@
+formula = "marble-ab-evolve"
+description = "Bounded A/B homelab performance evolution loop designed to run under native `gc converge` with automatic rollback."
+version = 2
+
+[vars]
+target_service = { description = "Target service or container to benchmark and tune", required = false, default = "omniroute" }
+
+[[steps]]
+id = "measure-baseline"
+title = "Capture baseline latency, CPU, and memory profile"
+description = """
+Measure 3 samples of baseline response latency, CPU usage, and memory RSS for {{target_service}}
+before making any change. Store the baseline metrics in the run directory.
+"""
+
+[[steps]]
+id = "propose-and-apply-variant"
+title = "Propose and apply one small, reversible tuning change"
+needs = ["measure-baseline"]
+description = """
+Propose a single small, reversible performance improvement (e.g., cache tuning,
+worker concurrency, healthcheck interval, or log verbosity) for {{target_service}}.
+Apply it cleanly on a branch or reversible config override.
+"""
+
+[[steps]]
+id = "benchmark-and-decide"
+title = "Benchmark variant against baseline and auto-rollback on regression"
+needs = ["propose-and-apply-variant"]
+description = """
+Re-measure the exact same 3 samples after the change.
+- If latency/CPU/memory improved with zero errors and `gc doctor` stays at 0 failures: keep the change and record proof.
+- If there is ANY regression or error: immediately revert to baseline and record why the hypothesis failed so `gc converge` can iterate or stop.
+"""

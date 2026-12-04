@@ -1,0 +1,36 @@
+formula = "marble-gascity-nativemaxx"
+description = "Autonomous Gas City Nativemaxx Patrol: inspect new gc CLI/formula/order/extmsg/converge/mcp features after upgrades and replace hand-tooled scripts with native Gas City primitives."
+version = 2
+
+[[steps]]
+id = "audit-gc-capabilities"
+title = "Inspect installed gc binary and upstream Gas City releases for new native features"
+description = """
+Run `gc version`, `gc --help`, `gc order --help`, `gc formula --help`, `gc converge --help`,
+`gc extmsg --help`, `gc mcp --help`, and `gc skill --help`, and compare against Marble's
+current `city.toml`, `orders/*.toml`, `formulas/*.toml`, and `assets/*.py`.
+Check `gastownhall/gascity` release notes/commits for newly landed native primitives.
+"""
+
+[[steps]]
+id = "find-script-replacement-candidates"
+title = "Identify hand-tooled scripts replaceable by native Gas City primitives"
+needs = ["audit-gc-capabilities"]
+description = """
+Privilege native Gas City features over hand-tooled brittle scripts:
+- Can an exec order script become a native `formula = "..."` order or `event`-gated order?
+- Can a custom polling loop (e.g., Telegram inbox) migrate onto native `gc extmsg` bindings?
+- Can an iterative tuning or retry loop migrate onto native `gc converge`?
+- Can custom MCP wiring migrate onto native `gc mcp` catalog projection?
+Rank the highest-leverage nativemaxx upgrades with zero regression risk.
+"""
+
+[[steps]]
+id = "integrate-or-file-nativemaxx"
+title = "Autonomously integrate safe nativemaxx upgrades or file prioritized beads"
+needs = ["find-script-replacement-candidates"]
+description = """
+For each safe, verified nativemaxx upgrade: implement the migration on a branch, run the
+full unit test suite and `gc doctor` (must be 0 failures), and commit/apply or file a
+prioritized `marble-self` / `nativemaxx` bead via `gc bd create` for the next pass.
+"""

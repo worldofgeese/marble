@@ -1,0 +1,5 @@
+[order]
+description = "Sunday evening Living Tapestry Homelab Weather Map & Zine (native Gas City formula)"
+gate = "cron"
+schedule = "0 20 * * 0"
+formula = "marble-sunday-tapestry"

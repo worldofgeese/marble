@@ -1,0 +1,37 @@
+formula = "marble-chaos-drill"
+description = "Scheduled ephemeral micro-chaos drill verifying Marble recovery SLA and emitting native gc events."
+version = 2
+
+[vars]
+pass_id = { description = "Run identifier for this chaos drill", required = false, default = "chaos-auto" }
+
+[[steps]]
+id = "select-drill"
+title = "Select a safe, reversible ephemeral micro-chaos drill"
+description = """
+Pick one safe, bounded, reversible drill that NEVER touches production data or locks out SSH/Tailscale:
+- Ephemeral disposable container healthcheck failure + auto-recovery timing
+- Read-only backup restore verification (`fire-drill.py` SLA check)
+- Simulated webhook/heartbeat timeout dry-run against `edge-twin.py`
+Document the exact drill, blast radius (zero user impact), and target recovery SLA (< 60s).
+"""
+
+[[steps]]
+id = "execute-drill"
+title = "Execute micro-chaos drill and measure recovery SLA"
+needs = ["select-drill"]
+description = """
+Run the selected safe drill, measure time-to-detect and time-to-recover in seconds,
+and verify all services return to 100% healthy state. Emit a native Gas City event
+via `gc event emit marble.chaos_drill.completed` with the measured SLA JSON.
+"""
+
+[[steps]]
+id = "report-drill"
+title = "File remediation bead on SLA breach or record pass"
+needs = ["execute-drill"]
+description = """
+If the drill breached its recovery SLA or revealed a gap, file a prioritized `marble-self`
+bead via `gc bd create` to fix the resilience gap. Otherwise record the clean drill pass
+for the Sunday Living Tapestry report.
+"""

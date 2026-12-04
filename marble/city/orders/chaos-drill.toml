@@ -1,0 +1,5 @@
+[order]
+description = "Weekly safe ephemeral micro-chaos resilience drill (native Gas City formula)"
+gate = "cron"
+schedule = "0 4 * * 3"
+formula = "marble-chaos-drill"
