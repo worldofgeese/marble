@@ -53,7 +53,7 @@ class NoDuplicate(unittest.TestCase):
         self.sent = []
 
     def run_relay(self, box, accept=lambda text: True):
-        def send(token, text, silent):
+        def send(token, text, silent, **_kwargs):
             self.sent.append((text, silent))
             return accept(text)
         with mock.patch.object(relay, "gc", box.gc), mock.patch.object(relay, "send", send), \
@@ -141,3 +141,59 @@ class ConversationalReportTest(unittest.TestCase):
         self.assertIn("marble-jsonl-archive", text)
         self.assertIn("https://marble.hound-celsius.ts.net/city/marble/runs/gcg-30700", text)
         self.assertNotIn("No new factory image to rehearse", text)
+
+
+class RichFormattingTest(unittest.TestCase):
+    def test_model_switch_uses_collapsible_table_and_rich_html(self):
+        subj = "Marble: passes moved to Marble free combo on the OmniRoute gateway"
+        body = (
+            "Pass gcg-36865 runs on omniroute/marble-free, a free model on the OmniRoute gateway. "
+            "What the pick found: "
+            "omniroute/groq/openai/gpt-oss-120b: cannot serve a session: takes at most 8000 prompt tokens. "
+            "opencode/seaglass-alpha-free: no answer within 60s. "
+            "One limit covers every free model of OpenCode Zen, so the pick skips the others. "
+            "When DeepSeek on OpenCode Zen answers again, passes go back to it."
+        )
+        rich, plain, silent, effect = relay.rich_of(mail("gm-sw", subject=subj, body=body))
+        self.assertFalse(silent)
+        self.assertIsNone(effect)
+        self.assertIn("<h3>🔄 Marble", rich)
+        self.assertIn("<mark>Marble free combo", rich)
+        self.assertIn("<details><summary>🧪 Why 2 other free models were skipped</summary>", rich)
+        self.assertIn("<table bordered striped compact>", rich)
+        self.assertIn("<code>groq/openai/gpt-oss-120b</code>", rich)
+        self.assertIn("When DeepSeek on OpenCode Zen answers again", rich)
+        self.assertIn("<footer>", rich)
+
+    def test_pass_report_rich_html_includes_checkboxes_button_and_party_effect(self):
+        body = "\n".join([
+            "Pass gcg-36865 on opencode/deepseek-v4.1-flash-free: https://marble.hound-celsius.ts.net/city/marble/runs/gcg-36865",
+            "",
+            "Changes:",
+            "- docs: Fix tags. Commit https://paphos/commit/abcdef123456. Settle: healthy.",
+            "  Plan: Keep AGENTS.md accurate.",
+            "",
+            "Restore test: ok, 7 dumps restored.",
+        ])
+        rich, plain, silent, effect = relay.rich_of(
+            mail("gm-ok", subject="[silent] Marble: Report for pass gcg-36865", body=body)
+        )
+        self.assertTrue(silent)
+        self.assertEqual(effect, relay.EFFECT_PARTY)
+        self.assertIn("<h3>🚀 Marble", rich)
+        self.assertIn('<input type="checkbox" checked>', rich)
+        self.assertIn('<tg-button type="url" style="primary"', rich)
+        self.assertIn("💾 <b>Backups</b>", rich)
+
+    def test_send_falls_back_to_send_message_when_rich_fails(self):
+        import urllib.error
+        calls = []
+        def fake_post(token, method, body_dict):
+            calls.append((method, body_dict))
+            if method == "sendRichMessage":
+                raise urllib.error.HTTPError("https://api.telegram.org/x", 400, "Bad Request", {}, None)
+            return True
+        with mock.patch.object(relay, "_post_telegram", fake_post):
+            self.assertTrue(relay.send("tok", "Marble: hi", False, rich_html="<p>hi</p>"))
+        self.assertEqual([c[0] for c in calls], ["sendRichMessage", "sendMessage"])
+

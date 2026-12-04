@@ -3,9 +3,10 @@
 
 Spec: Forgejo issue #27, "Messages" (decided in issue #9). The
 telegram-relay exec order runs this every 5 minutes, with no model. Each
-unread mail in the `human` mailbox becomes one sendMessage to chat
-488228716 through @mother6000bot, and is marked read only after Telegram
-accepts it. The relay never polls the bot.
+unread mail in the `human` mailbox becomes one rich message to chat
+488228716 through @mother6000bot via Telegram Bot API 10.5 `sendRichMessage`
+(with graceful fallback to `sendMessage`), and is marked read only after
+Telegram accepts it. The relay never polls the bot.
 
 A mail is marked read before it is sent, and marked unread again when Telegram
 does not take it, so it waits for the next run (bead home-manager-832c.11.13).
@@ -20,9 +21,12 @@ A mail whose subject starts with "[silent]" is sent without sound
 (disable_notification). Everything else makes a sound, Gas City's own
 escalations included. Every message starts with "Marble:".
 """
+import html
 import json
+import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -33,10 +37,18 @@ CHAT_ID = "488228716"
 TOKEN_FILE = "/run/secrets/factory_telegram_bot_token"
 SILENT = "[silent]"
 PREFIX = "Marble:"
-LIMIT = 4096  # Telegram's maximum message length
+LIMIT = 4096  # Telegram sendMessage maximum length
+RICH_LIMIT = 32768  # Telegram sendRichMessage maximum UTF-8 length
 ORDER_TIMEOUT = 120  # orders/telegram-relay.toml timeout
 GC_TIMEOUT = 20  # one gc mail call
-SEND_TIMEOUT = 30  # one sendMessage
+SEND_TIMEOUT = 30  # one Telegram API call
+EFFECT_PARTY = "5046509860389126442"  # 🎉 celebration effect (private chats)
+
+_URL_RE = re.compile(r"https?://[^\s<>()]+")
+_CODE_TOKEN_RE = re.compile(
+    r"(?<!\w)(?:gcg-\d+|ma-[a-z0-9]+|[a-z0-9_.-]+\.(?:service|timer|py|toml|json|sh|md)|"
+    r"(?:opencode|omniroute)/[A-Za-z0-9_./@-]+)(?!\w)"
+)
 
 
 def gc(*args):
@@ -58,6 +70,35 @@ def unread_human_mail():
         data = data.get("messages") or data.get("items") or []
     return [m for m in data if not m.get("read")]
 
+
+def _esc(text):
+    return html.escape(str(text or ""), quote=True)
+
+
+def _inline_html(text):
+    """Escape text for Telegram Rich HTML and style inline code tokens and URLs."""
+    raw = str(text or "")
+    out = []
+    pos = 0
+    for m in _URL_RE.finditer(raw):
+        out.append(_style_code(_esc(raw[pos:m.start()])))
+        url = m.group(0).rstrip(".,);:")
+        trail = m.group(0)[len(url):]
+        label = url.rsplit("/", 1)[-1] or url
+        if "/commit/" in url:
+            label = f"commit {label[:9]}"
+        elif "/issues/" in url:
+            label = f"issue #{label}"
+        elif "/runs/" in url:
+            label = f"run {label}"
+        out.append(f'<a href="{_esc(url)}">{_esc(label)}</a>{_esc(trail)}')
+        pos = m.end()
+    out.append(_style_code(_esc(raw[pos:])))
+    return "".join(out)
+
+
+def _style_code(escaped_text):
+    return _CODE_TOKEN_RE.sub(lambda m: f"<code>{m.group(0)}</code>", escaped_text)
 
 
 def _friendly_model(raw):
@@ -114,37 +155,32 @@ def _first_sentence(text, limit=180):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def conversational_report(subject, body):
-    """Turn Marble's structured pass report into a warm, conversational Telegram chat message."""
+def _parse_pass_report(subject, body):
+    """Extract structured sections from a pass/request report, or return None."""
     if not (subject.startswith("Marble: Report for pass ") or subject.startswith("Marble: Report for request ")
             or subject.startswith("Report for pass ") or subject.startswith("Report for request ")):
         return None
 
     lines = body.splitlines()
-    pass_id, model, run_url, request_line = "", "", "", ""
-    changes_lines = []
+    data = {
+        "pass_id": "", "model": "", "run_url": "", "request_line": "",
+        "changes_lines": [], "failed_text": "", "preexisting": "",
+        "stalled": "", "claims": "", "restore": "", "new_issues": "",
+        "self_filed": "", "findings": [],
+    }
     in_changes = False
-    failed_text = ""
-    preexisting = ""
-    stalled = ""
-    claims = ""
-    restore = ""
-    new_issues = ""
-    self_filed = ""
-    findings = []
-
     for line in lines:
         s = line.strip()
         if s.startswith("Pass ") and ": http" in s:
             head, _, url = s.rpartition(": ")
-            run_url = url.strip()
+            data["run_url"] = url.strip()
             parts = head.split(" on ", 1)
-            pass_id = parts[0].replace("Pass ", "").strip()
-            model = parts[1].strip() if len(parts) > 1 else ""
+            data["pass_id"] = parts[0].replace("Pass ", "").strip()
+            data["model"] = parts[1].strip() if len(parts) > 1 else ""
             in_changes = False
             continue
-        if s.startswith("Request ") and not request_line:
-            request_line = s
+        if s.startswith("Request ") and not data["request_line"]:
+            data["request_line"] = s
             continue
         if s == "Changes:":
             in_changes = True
@@ -153,88 +189,269 @@ def conversational_report(subject, body):
             if not s:
                 in_changes = False
             else:
-                changes_lines.append(line)
+                data["changes_lines"].append(line)
             continue
         if s.startswith("Failed: "):
-            failed_text = s[len("Failed: "):].strip()
+            data["failed_text"] = s[len("Failed: "):].strip()
         elif s.startswith("Already failed before the pass began"):
-            preexisting = s
+            data["preexisting"] = s
         elif s.startswith("The model stopped answering"):
-            stalled = s
+            data["stalled"] = s
         elif s.startswith("Left alone as another agent's claim:"):
-            claims = s
+            data["claims"] = s
         elif s.startswith("Restore test:"):
-            restore = s[len("Restore test:"):].strip()
+            data["restore"] = s[len("Restore test:"):].strip()
         elif s.startswith("New log patterns:"):
-            new_issues = s[len("New log patterns:"):].strip()
+            data["new_issues"] = s[len("New log patterns:"):].strip()
         elif s.startswith("Self-filed requests:"):
-            self_filed = s[len("Self-filed requests:"):].strip()
+            data["self_filed"] = s[len("Self-filed requests:"):].strip()
         elif s.startswith("- Findings:"):
             val = s[len("- Findings:"):].strip()
             if val and val.lower() != "none.":
-                findings.append(val)
+                data["findings"].append(val)
 
-    did, not_done = _parse_changes(changes_lines)
+    did, not_done = _parse_changes(data["changes_lines"])
+    data["did"] = did
+    data["not_done"] = not_done
+    return data
+
+
+def conversational_report(subject, body):
+    """Turn Marble's structured pass report into a warm, conversational plain-text message."""
+    d = _parse_pass_report(subject, body)
+    if d is None:
+        return None
 
     out = []
-    opener = f"Marble: Hey Tao — I just wrapped up pass {pass_id}"
-    if model:
-        opener += f" (using {_friendly_model(model)})"
+    opener = f"Marble: Hey Tao — I just wrapped up pass {d['pass_id']}"
+    if d["model"]:
+        opener += f" (using {_friendly_model(d['model'])})"
     opener += "."
-    if request_line:
-        opener += f" {request_line}"
+    if d["request_line"]:
+        opener += f" {d['request_line']}"
     out.append(opener)
 
-    # 1. What I did and why
-    if did:
+    if d["did"]:
         bits = ["Here's what I did and why:"]
-        for head, plan in did:
+        for head, plan in d["did"]:
             why = _first_sentence(plan)
             bits.append(f"• {head}" + (f" — {why}" if why else ""))
         out.append("\n".join(bits))
     else:
         out.append("I didn't ship any changes this pass.")
 
-    # 2. What I didn't do / rolled back and why
     skipped_bits = []
-    for head, plan in not_done:
+    for head, plan in d["not_done"]:
         why = _first_sentence(plan)
         skipped_bits.append(f"• {head}" + (f" ({why})" if why else ""))
-    if claims:
-        skipped_bits.append(f"• {claims}")
-    if preexisting:
-        skipped_bits.append(f"• {preexisting}")
+    if d["claims"]:
+        skipped_bits.append(f"• {d['claims']}")
+    if d["preexisting"]:
+        skipped_bits.append(f"• {d['preexisting']}")
     if skipped_bits:
         out.append("Here's what I skipped or rolled back and why:\n" + "\n".join(skipped_bits))
 
-    # 3. Where I need your help
     help_bits = []
-    if failed_text:
-        help_bits.append(f"• A step failed: {failed_text}")
-    if stalled:
-        help_bits.append(f"• {stalled}")
-    for f in findings:
+    if d["failed_text"]:
+        help_bits.append(f"• A step failed: {d['failed_text']}")
+    if d["stalled"]:
+        help_bits.append(f"• {d['stalled']}")
+    for f in d["findings"]:
         help_bits.append(f"• Host/archive finding: {f}")
     if help_bits:
         out.append("Here's where I could use your help:\n" + "\n".join(help_bits))
     else:
         out.append("Nothing needs your help right now — everything else looks healthy.")
 
-    # 4. Brief health & follow-up pulse + run link
     pulse = []
-    if restore:
-        pulse.append(f"Backups: {restore}")
-    if self_filed:
-        pulse.append(f"I filed {self_filed.split(' ', 1)[0]} follow-up request(s) for myself.")
-    if new_issues:
-        count = len([x for x in new_issues.rstrip(".").split(",") if x.strip()])
+    if d["restore"]:
+        pulse.append(f"Backups: {d['restore']}")
+    if d["self_filed"]:
+        pulse.append(f"I filed {d['self_filed'].split(' ', 1)[0]} follow-up request(s) for myself.")
+    if d["new_issues"]:
+        count = len([x for x in d["new_issues"].rstrip(".").split(",") if x.strip()])
         pulse.append(f"Logged {count} new log pattern issue(s) on Forgejo.")
     if pulse:
         out.append(" ".join(pulse))
-    if run_url:
-        out.append(f"Full details: {run_url}")
+    if d["run_url"]:
+        out.append(f"Full details: {d['run_url']}")
 
     return "\n\n".join(out)
+
+
+def _footer_html():
+    now = int(time.time())
+    return f'<footer>🤖 Marble · <tg-time unix="{now}" format="wDT">just now</tg-time></footer>'
+
+
+def _rich_pass_report(subject, body):
+    """Render a pass report as Telegram Bot API 10.5 Rich HTML."""
+    d = _parse_pass_report(subject, body)
+    if d is None:
+        return None, None
+
+    has_help = bool(d["failed_text"] or d["stalled"] or d["findings"])
+    badge = "⚠️" if has_help else ("🚀" if d["did"] else "✨")
+    parts = [f"<h3>{badge} Marble · Pass <code>{_esc(d['pass_id'] or 'update')}</code></h3>"]
+
+    opener = f"Hey Tao — I just wrapped up pass <code>{_esc(d['pass_id'])}</code>"
+    if d["model"]:
+        opener += f" on <b>{_esc(_friendly_model(d['model']))}</b>"
+    opener += "."
+    if d["request_line"]:
+        opener += f" {_inline_html(d['request_line'])}"
+    parts.append(f"<p>{opener}</p>")
+
+    if d["did"]:
+        items = []
+        for head, plan in d["did"]:
+            why = _first_sentence(plan)
+            line = f'<input type="checkbox" checked><b>{_inline_html(head)}</b>'
+            if why:
+                line += f" — {_inline_html(why)}"
+            items.append(f"<li>{line}</li>")
+        parts.append("<h4>✅ What I did and why</h4><ul>" + "".join(items) + "</ul>")
+    else:
+        parts.append("<p>😌 <i>No changes shipped this pass — everything stayed steady.</i></p>")
+
+    skipped = []
+    for head, plan in d["not_done"]:
+        why = _first_sentence(plan)
+        line = _inline_html(head) + (f" <i>({_inline_html(why)})</i>" if why else "")
+        skipped.append(f"<li>{line}</li>")
+    if d["claims"]:
+        skipped.append(f"<li>{_inline_html(d['claims'])}</li>")
+    if d["preexisting"]:
+        skipped.append(f"<li>{_inline_html(d['preexisting'])}</li>")
+    if skipped:
+        parts.append(
+            f"<details><summary>⏭️ What I skipped or rolled back ({len(skipped)})</summary>"
+            f"<ul>{''.join(skipped)}</ul></details>"
+        )
+
+    help_items = []
+    if d["failed_text"]:
+        help_items.append(f"<li><b>Step failed:</b> {_inline_html(d['failed_text'])}</li>")
+    if d["stalled"]:
+        help_items.append(f"<li>{_inline_html(d['stalled'])}</li>")
+    for f in d["findings"]:
+        help_items.append(f"<li><b>Finding:</b> {_inline_html(f)}</li>")
+    if help_items:
+        parts.append(
+            "<h4>🆘 Where I could use your help</h4>"
+            f"<blockquote><ul>{''.join(help_items)}</ul></blockquote>"
+        )
+    else:
+        parts.append("<p>💚 <b>All clear</b> — nothing needs your help right now.</p>")
+
+    rows = []
+    if d["restore"]:
+        rows.append(f"<tr><td>💾 <b>Backups</b></td><td>{_inline_html(d['restore'])}</td></tr>")
+    if d["self_filed"]:
+        n = d["self_filed"].split(" ", 1)[0]
+        rows.append(f"<tr><td>📝 <b>Self-filed</b></td><td>{_esc(n)} follow-up request(s)</td></tr>")
+    if d["new_issues"]:
+        n = len([x for x in d["new_issues"].rstrip(".").split(",") if x.strip()])
+        rows.append(f"<tr><td>🔎 <b>Log patterns</b></td><td>{n} new issue(s) on Forgejo</td></tr>")
+    if rows:
+        parts.append("<hr/><table bordered striped compact>" + "".join(rows) + "</table>")
+
+    if d["run_url"]:
+        parts.append(
+            '<tg-button-row align="left">'
+            f'<tg-button type="url" style="primary" url="{_esc(d["run_url"])}">🔎 Open pass run</tg-button>'
+            "</tg-button-row>"
+        )
+    parts.append(_footer_html())
+
+    effect = EFFECT_PARTY if (d["did"] and not has_help) else None
+    return "\n".join(parts), effect
+
+
+def _rich_model_switch(subject, body):
+    """Render model-switch notices with a clean summary and collapsible skipped-model table."""
+    clean_subj = subject[len(PREFIX):].strip() if subject.startswith(PREFIX) else subject
+    if not (clean_subj.startswith("passes moved to ") or clean_subj.startswith("passes are back on ")):
+        return None
+
+    is_back = clean_subj.startswith("passes are back on ")
+    target = clean_subj[len("passes are back on " if is_back else "passes moved to "):].strip()
+    emoji = "✨" if is_back else "🔄"
+    verb = "Back on" if is_back else "Switched to"
+
+    parts = [f"<h3>{emoji} Marble · {verb} <mark>{_esc(target)}</mark></h3>"]
+
+    if "What the pick found:" in body:
+        lead, rest = body.split("What the pick found:", 1)
+        lead = lead.strip()
+        tail_notes = []
+        for marker in ("When DeepSeek", "One limit covers"):
+            if marker in rest:
+                idx = rest.index(marker)
+                tail_notes.append(rest[idx:].strip())
+                rest = rest[:idx].strip()
+        # Split individual model rejection sentences like "omniroute/foo: reason."
+        entries = re.findall(r"((?:omniroute|opencode)/[^\s:]+):\s*(.+?)(?=(?:\s+(?:omniroute|opencode)/[^\s:]+:)|$)", rest)
+        summary_p = _inline_html(lead)
+        if tail_notes:
+            # Put the "When DeepSeek..." reassurance right in the main paragraph
+            reassure = [t for t in tail_notes if t.startswith("When ")]
+            if reassure:
+                summary_p += " " + _inline_html(reassure[0])
+                tail_notes = [t for t in tail_notes if t not in reassure]
+        parts.append(f"<p>Hey Tao — {summary_p}</p>")
+
+        if entries:
+            rows = ["<tr><th>Model</th><th>Why skipped</th></tr>"]
+            for mod, reason in entries:
+                short_mod = mod.replace("omniroute/", "").replace("opencode/", "")
+                rows.append(
+                    f"<tr><td><code>{_esc(short_mod)}</code></td>"
+                    f"<td>{_esc(reason.strip().rstrip('.'))}</td></tr>"
+                )
+            drawer = f"<table bordered striped compact>{''.join(rows)}</table>"
+            for note in tail_notes:
+                drawer += f"<p><i>{_inline_html(note)}</i></p>"
+            parts.append(
+                f"<details><summary>🧪 Why {len(entries)} other free models were skipped</summary>"
+                f"{drawer}</details>"
+            )
+    else:
+        parts.append(f"<p>Hey Tao — {_inline_html(body)}</p>")
+
+    parts.append(_footer_html())
+    return "\n".join(parts)
+
+
+def _rich_generic(subject, body):
+    """Render alerts, recoveries, and general notices with Rich HTML and expressive emoji."""
+    clean_subj = subject[len(PREFIX):].strip() if subject.startswith(PREFIX) else subject
+    low = (clean_subj + " " + body).lower()
+    if any(k in low for k in ("fail", "broken", "error", "stale", "stopped", "refused")):
+        emoji = "🚨"
+    elif any(k in low for k in ("passes again", "recovered", "healthy", "fixed", "ok")):
+        emoji = "✅"
+    else:
+        emoji = "💬"
+
+    parts = [f"<h3>{emoji} Marble · {_esc(clean_subj or 'Update')}</h3>"]
+    urls = _URL_RE.findall(body)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    for p in paragraphs:
+        if p.startswith("{") and p.endswith("}"):
+            parts.append(f"<details><summary>📋 Details</summary><pre>{_esc(p)}</pre></details>")
+        else:
+            parts.append(f"<p>{_inline_html(p)}</p>")
+
+    run_urls = [u.rstrip(".,);:") for u in urls if "/runs/" in u]
+    if run_urls:
+        parts.append(
+            '<tg-button-row align="left">'
+            f'<tg-button type="url" style="primary" url="{_esc(run_urls[0])}">🔎 Open pass run</tg-button>'
+            "</tg-button-row>"
+        )
+    parts.append(_footer_html())
+    return "\n".join(parts)
 
 
 def text_of(mail):
@@ -252,20 +469,58 @@ def text_of(mail):
     return text, silent
 
 
-def send(token, text, silent):
-    payload = json.dumps({
-        "chat_id": CHAT_ID,
-        "text": text,
-        "disable_notification": silent,
-        "link_preview_options": {"is_disabled": True},
-    }).encode()
+def rich_of(mail):
+    """Return (rich_html, plain_fallback, silent, effect_id) for Telegram Bot API 10.5."""
+    plain, silent = text_of(mail)
+    subject = (mail.get("subject") or mail.get("title") or "").strip()
+    body = (mail.get("body") or mail.get("message") or "").strip()
+    if subject.startswith(SILENT):
+        subject = subject[len(SILENT):].strip()
+
+    rich, effect = _rich_pass_report(subject, body)
+    if rich is None:
+        rich = _rich_model_switch(subject, body)
+    if rich is None:
+        rich = _rich_generic(subject, body)
+    if len(rich.encode("utf-8")) > RICH_LIMIT:
+        rich = None  # let send() use safe plain fallback
+    return rich, plain, silent, effect
+
+
+def _post_telegram(token, method, body_dict):
+    payload = json.dumps(body_dict).encode()
     request = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage",
+        f"https://api.telegram.org/bot{token}/{method}",
         data=payload,
         headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=budget(SEND_TIMEOUT)) as response:
         return json.load(response).get("ok") is True
+
+
+def send(token, text, silent, rich_html=None, effect_id=None):
+    if rich_html:
+        req = {
+            "chat_id": CHAT_ID,
+            "rich_message": {"html": rich_html},
+            "disable_notification": silent,
+        }
+        if effect_id:
+            req["message_effect_id"] = effect_id
+        try:
+            if _post_telegram(token, "sendRichMessage", req):
+                return True
+        except urllib.error.HTTPError:
+            pass  # fall back cleanly to sendMessage so mail is never lost
+    return _post_telegram(token, "sendMessage", {
+        "chat_id": CHAT_ID,
+        "text": text,
+        "disable_notification": silent,
+        "link_preview_options": {"is_disabled": True},
+    })
+
+
+_DEFAULT_SEND = send
 
 
 def main():
@@ -274,7 +529,7 @@ def main():
     failed = 0
     for mail in unread_human_mail():
         mail_id = mail.get("id")
-        text, silent = text_of(mail)
+        rich_html, text, silent, effect_id = rich_of(mail)
         try:
             gc("mail", "mark-read", mail_id)
         except (subprocess.SubprocessError, OSError) as e:
@@ -283,7 +538,8 @@ def main():
             failed += 1
             continue
         try:
-            ok = send(token, text, silent)
+            ok = (send(token, text, silent, rich_html=rich_html, effect_id=effect_id)
+                  if send is _DEFAULT_SEND else send(token, text, silent))
             reason = "refused by Telegram"
         except (urllib.error.URLError, OSError, ValueError) as e:  # TimeoutError is an OSError
             ok, reason = False, f"not sent ({failure(e)})"
