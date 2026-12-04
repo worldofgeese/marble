@@ -1,0 +1,37 @@
+formula = "marble-dominion-patrol"
+description = "Phased Tailnet Praetorian & Predictive Failure Whisperer patrol across personal Tailnet peers (Linux, Windows, NAS, Android; excludes work Mac m-02877)."
+version = 2
+
+[[steps]]
+id = "discover-peers"
+title = "Discover online Tailnet peers and classify OS / reachability"
+description = "Run tailscale status --json, filter against the personal fleet manifest (excluding m-02877), and record online Linux, Windows (desktop-6071t21), NAS (mother), Forgejo (paphos), and Android (pixel-fold) targets."
+metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-discover" }
+
+[[steps]]
+id = "predictive-whisper"
+title = "Collect predictive failure telemetry (SMART, NVMe wear, disk growth, TLS & domain renewals)"
+description = "Gather smartctl/NVMe wear, Btrfs/ZFS scrub status, disk usage trendlines, TLS cert expirations, and Cloudflare/Porkbun renewal horizons across reachable peers."
+needs = ["discover-peers"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-whisper" }
+
+[[steps]]
+id = "topgrade-shepherd"
+title = "Snapshot and shepherd topgrade --yes across eligible peers"
+description = "Take pre-upgrade snapshots where supported, run topgrade --yes over Tailscale SSH (Linux/Windows/Android), diagnose stderr failures autonomously, and remediate or record holds."
+needs = ["predictive-whisper"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-topgrade" }
+
+[[steps]]
+id = "perf-papercuts"
+title = "Run 30s live performance & CPU papercut sweep and stage upstream issues"
+description = "Sample CPU/memory/I/O wakeups per peer against rolling baselines, remediate local config papercuts, file verified upstream issues with repro receipts, and stage candidate PRs for Tao's chat review."
+needs = ["topgrade-shepherd"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-profile" }
+
+[[steps]]
+id = "conversational-report"
+title = "Send conversational Telegram summary (and voice note on milestones)"
+description = "Summarize what was upgraded, any predictive warnings, and any upstream issues filed in warm conversational English (Humanizer + Simple English); attach Groq TTS voice note for major events."
+needs = ["perf-papercuts"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-report" }

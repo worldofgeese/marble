@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "exclude_hosts": ["m-02877"],
+  "peers": [
+    {"host": "loving-kypris", "os": "linux", "role": "marble-home", "topgrade": true, "profile": true, "smart": true},
+    {"host": "mahakala", "os": "linux", "role": "nixos-workstation", "topgrade": true, "profile": true, "smart": true},
+    {"host": "mother", "os": "linux", "role": "synology-dsm", "topgrade": false, "profile": true, "smart": true},
+    {"host": "paphos", "os": "linux", "role": "forgejo", "topgrade": true, "profile": true, "smart": true},
+    {"host": "desktop-6071t21", "os": "windows", "role": "windows-workstation", "topgrade": true, "profile": true, "smart": true},
+    {"host": "oracle", "os": "linux", "role": "cloud-vm", "topgrade": true, "profile": true, "smart": false},
+    {"host": "docktail-host", "os": "linux", "role": "docker-host", "topgrade": true, "profile": true, "smart": false},
+    {"host": "tincan-relay", "os": "linux", "role": "relay", "topgrade": true, "profile": true, "smart": false},
+    {"host": "pixel-fold", "os": "android", "role": "nix-on-droid", "port": 8022, "user": "nix-on-droid", "topgrade": true, "profile": false, "smart": false}
+  ]
+}
