@@ -4,6 +4,7 @@ version = 2
 
 [[steps]]
 id = "gather-weekly-telemetry"
+metadata = { "gc.run_target" = "scout" }
 title = "Gather native Gas City weekly analytics and fleet health"
 description = """
 Use native Gas City commands (`gc analyze`, `gc costs`, `gc status`, `gc order history`)
@@ -13,6 +14,7 @@ passes, fixes, chaos drills, free-tier discoveries, and per-host weather status.
 
 [[steps]]
 id = "render-weather-map"
+metadata = { "gc.run_target" = "scout" }
 title = "Render the Living Tapestry SVG Homelab Weather Map"
 needs = ["gather-weekly-telemetry"]
 description = """
@@ -22,6 +24,7 @@ to generate the Sunday Homelab Weather Map SVG (and PNG if `rsvg-convert`/`magic
 
 [[steps]]
 id = "compose-and-send-zine"
+metadata = { "gc.run_target" = "scout" }
 title = "Write conversational Sunday Zine (humanizer + simple-english) and send to Tao"
 needs = ["render-weather-map"]
 description = """

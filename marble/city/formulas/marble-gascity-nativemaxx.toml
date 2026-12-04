@@ -4,6 +4,7 @@ version = 2
 
 [[steps]]
 id = "audit-gc-capabilities"
+metadata = { "gc.run_target" = "scout" }
 title = "Inspect installed gc binary and upstream Gas City releases for new native features"
 description = """
 Run `gc version`, `gc --help`, `gc order --help`, `gc formula --help`, `gc converge --help`,
@@ -14,6 +15,7 @@ Check `gastownhall/gascity` release notes/commits for newly landed native primit
 
 [[steps]]
 id = "find-script-replacement-candidates"
+metadata = { "gc.run_target" = "scout" }
 title = "Identify hand-tooled scripts replaceable by native Gas City primitives"
 needs = ["audit-gc-capabilities"]
 description = """
@@ -27,6 +29,7 @@ Rank the highest-leverage nativemaxx upgrades with zero regression risk.
 
 [[steps]]
 id = "integrate-or-file-nativemaxx"
+metadata = { "gc.run_target" = "maintainer" }
 title = "Autonomously integrate safe nativemaxx upgrades or file prioritized beads"
 needs = ["find-script-replacement-candidates"]
 description = """

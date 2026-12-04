@@ -10,7 +10,7 @@ spec.loader.exec_module(tapestry)
 
 
 class Phase15NativemaxxTest(unittest.TestCase):
-    def test_new_v2_formulas_parse_and_declare_version_2(self):
+    def test_new_v2_formulas_parse_and_route_every_step(self):
         for name in (
             "marble-dominion-patrol.toml",
             "marble-chaos-drill.toml",
@@ -21,6 +21,9 @@ class Phase15NativemaxxTest(unittest.TestCase):
             data = tomllib.loads((CITY / "formulas" / name).read_text())
             self.assertEqual(data.get("version"), 2, f"{name} must be formula version 2")
             self.assertTrue(data.get("steps"), f"{name} must define steps")
+            for step in data["steps"]:
+                rt = (step.get("metadata") or {}).get("gc.run_target")
+                self.assertIn(rt, {"scout", "maintainer", "runner", "reviewer"}, f"{name}:{step['id']} missing gc.run_target")
 
     def test_new_native_formula_orders_reference_existing_formulas(self):
         for order_name in (

@@ -7,6 +7,7 @@ target_service = { description = "Target service or container to benchmark and t
 
 [[steps]]
 id = "measure-baseline"
+metadata = { "gc.run_target" = "scout" }
 title = "Capture baseline latency, CPU, and memory profile"
 description = """
 Measure 3 samples of baseline response latency, CPU usage, and memory RSS for {{target_service}}
@@ -15,6 +16,7 @@ before making any change. Store the baseline metrics in the run directory.
 
 [[steps]]
 id = "propose-and-apply-variant"
+metadata = { "gc.run_target" = "maintainer" }
 title = "Propose and apply one small, reversible tuning change"
 needs = ["measure-baseline"]
 description = """
@@ -25,6 +27,7 @@ Apply it cleanly on a branch or reversible config override.
 
 [[steps]]
 id = "benchmark-and-decide"
+metadata = { "gc.run_target" = "maintainer" }
 title = "Benchmark variant against baseline and auto-rollback on regression"
 needs = ["propose-and-apply-variant"]
 description = """

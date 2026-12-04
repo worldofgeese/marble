@@ -7,6 +7,7 @@ pass_id = { description = "Run identifier for this chaos drill", required = fals
 
 [[steps]]
 id = "select-drill"
+metadata = { "gc.run_target" = "scout" }
 title = "Select a safe, reversible ephemeral micro-chaos drill"
 description = """
 Pick one safe, bounded, reversible drill that NEVER touches production data or locks out SSH/Tailscale:
@@ -18,6 +19,7 @@ Document the exact drill, blast radius (zero user impact), and target recovery S
 
 [[steps]]
 id = "execute-drill"
+metadata = { "gc.run_target" = "scout" }
 title = "Execute micro-chaos drill and measure recovery SLA"
 needs = ["select-drill"]
 description = """
@@ -28,6 +30,7 @@ via `gc event emit marble.chaos_drill.completed` with the measured SLA JSON.
 
 [[steps]]
 id = "report-drill"
+metadata = { "gc.run_target" = "scout" }
 title = "File remediation bead on SLA breach or record pass"
 needs = ["execute-drill"]
 description = """
