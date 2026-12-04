@@ -110,8 +110,9 @@ def as_of(beads, now):
     for bead in beads:
         if not bead.get("created_at") or parse_time(bead["created_at"]) > now:
             continue
-        if bead.get("closed_at") and parse_time(bead["closed_at"]) > now:
-            bead = dict(bead, status="in_progress", closed_at=None,
+        ct = closed_at(bead)
+        if ct and parse_time(ct) > now:
+            bead = dict(bead, status="in_progress", closed_at=None, updated_at=None,
                         metadata={k: v for k, v in (bead.get("metadata") or {}).items()
                                   if k != "gc.outcome"})
         seen.append(bead)
@@ -135,8 +136,15 @@ def history(now):
     return as_of(steps, now), as_of(roots, now)
 
 
+def closed_at(bead):
+    """Close timestamp of a closed bead; gc ready omits closed_at and exposes updated_at."""
+    if bead.get("status") != "closed":
+        return None
+    return bead.get("closed_at") or bead.get("updated_at") or bead.get("created_at")
+
+
 def closed(bead):
-    return bead.get("status") == "closed" and bool(bead.get("closed_at"))
+    return bool(closed_at(bead))
 
 
 def failed(root):
@@ -158,7 +166,7 @@ def last_finished_pass(steps, roots):
         root = by_id.get((step.get("metadata") or {}).get("gc.root_bead_id"))
         if (closed(step) and (step.get("metadata") or {}).get("gc.outcome") == "pass"
                 and root and finished(root)):
-            passes.append((parse_time(root["closed_at"]), root["id"]))
+            passes.append((parse_time(closed_at(root)), root["id"]))
     if not passes:
         return None, None
     when, root = max(passes)
@@ -213,7 +221,7 @@ def missed_windows(roots, now, schedule):
                and begin <= parse_time(r["created_at"]) < end for r in roots):
             continue
         busy = [r for r in roots if parse_time(r["created_at"]) < end
-                and not (closed(r) and parse_time(r["closed_at"]) <= begin)]
+                and not (closed(r) and parse_time(closed_at(r)) <= begin)]
         missed.append((formula, begin, end, sorted(busy, key=lambda r: r["created_at"])))
     return missed
 
