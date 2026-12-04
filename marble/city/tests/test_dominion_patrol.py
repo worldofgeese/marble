@@ -1,0 +1,65 @@
+import importlib.util
+import unittest
+from pathlib import Path
+
+STEPS = Path(__file__).resolve().parents[1] / "assets" / "steps"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), STEPS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+discover = _load("dominion-discover")
+topgrade = _load("dominion-topgrade")
+profile = _load("dominion-profile")
+upstream = _load("dominion-upstream")
+
+
+class DominionPatrolTest(unittest.TestCase):
+    def test_discover_excludes_work_mac_and_includes_windows(self):
+        fleet = discover.load_fleet()
+        ts = {
+            "Self": {"HostName": "loving-kypris", "OS": "linux"},
+            "Peer": {
+                "a": {"HostName": "desktop-6071t21", "OS": "windows", "Online": True},
+                "b": {"HostName": "m-02877", "OS": "macOS", "Online": True},
+            },
+        }
+        res = discover.discover_peers(fleet=fleet, ts_status=ts, ssh_probe=lambda p: True)
+        hosts = {p["host"] for p in res["peers"]}
+        self.assertIn("desktop-6071t21", hosts)
+        self.assertNotIn("m-02877", hosts)
+
+    def test_topgrade_windows_uses_powershell_and_detects_failures(self):
+        win_peer = {"host": "desktop-6071t21", "os": "windows", "topgrade": True, "online": True}
+        cmd = topgrade.build_topgrade_command(win_peer)
+        self.assertIn("powershell", " ".join(cmd).lower())
+        res = topgrade.run_shepherd(
+            [win_peer],
+            runner=lambda c, p: (1, "winget: FAILED\n", ""),
+        )
+        self.assertFalse(res["all_ok"])
+        self.assertEqual(res["results"][0]["status"], "failed")
+        self.assertIn("winget: FAILED", res["results"][0]["failures"])
+
+    def test_profile_detects_cpu_papercut_against_baseline(self):
+        procs = profile.parse_linux_ps("PID %CPU %MEM COMMAND\n123 78.4 2.1 tracker-miner\n124 1.0 0.5 sshd\n")
+        anomalies, new_base = profile.detect_anomalies("mahakala", procs, {"mahakala": {"tracker-miner": 5.0}})
+        self.assertEqual(len(anomalies), 1)
+        self.assertEqual(anomalies[0]["process"], "tracker-miner")
+        self.assertGreater(new_base["tracker-miner"], 5.0)
+
+    def test_upstream_deduplicates_and_stages_or_files(self):
+        anom = {"host": "mahakala", "process": "tracker-miner", "cpu": 78.4, "baseline_cpu": 5.0}
+        dup = upstream.file_upstream_issue("org/repo", anom, existing_titles=["tracker-miner runaway CPU"])
+        self.assertEqual(dup["status"], "duplicate")
+        filed = upstream.file_upstream_issue("org/repo", anom, apply=True, runner=lambda cmd: "https://github.com/org/repo/issues/99")
+        self.assertEqual(filed["status"], "filed")
+        self.assertEqual(filed["url"], "https://github.com/org/repo/issues/99")
+
+
+if __name__ == "__main__":
+    unittest.main()
