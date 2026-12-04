@@ -117,8 +117,9 @@ SIMPLE_ENGLISH_SKILL = "marble/city/.agents/skills/simple-english/SKILL.md"
 
 
 def _fetch_bytes(url, timeout=60):
-    req = Request(url, headers={"User-Agent": "marble-factory"})
-    with urlopen(req, timeout=timeout) as r:
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "marble-factory"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
 

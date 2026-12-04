@@ -108,3 +108,36 @@ class Text(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConversationalReportTest(unittest.TestCase):
+    def test_pass_report_renders_conversational_sections(self):
+        body = "\n".join([
+            "Pass gcg-30700 on opencode/seaglass-alpha-free: https://marble.hound-celsius.ts.net/city/marble/runs/gcg-30700",
+            "",
+            "Changes:",
+            "- Not deployed: No new factory image to rehearse (factory-build built none).",
+            "- docs: Correct stale tags. Commit https://paphos/commit/abc. Settle: healthy.",
+            "  Plan: Update AGENTS.md so the doc matches the bundle.",
+            "- Not deployed: Fix cloudflared health check: not deployed: removes a health check.",
+            "  Plan: cloudflared has no shell.",
+            "",
+            "Failed: verify: Unhealthy containers: cloudflared.",
+            "",
+            "Restore test: ok, 7 dumps restored on 2026-12-04 04:21 UTC (1 h old).",
+            "",
+            "paphos (Forgejo 17.0.2):",
+            "- Findings: marble-jsonl-archive has had no backup commit for 12 hours.",
+        ])
+        text, silent = relay.text_of(mail("gm-rep", subject="[silent] Marble: Report for pass gcg-30700", body=body))
+        self.assertTrue(silent)
+        self.assertTrue(text.startswith("Marble: Hey Tao"))
+        self.assertIn("Here's what I did and why:", text)
+        self.assertIn("Correct stale tags", text)
+        self.assertIn("Here's what I skipped or rolled back and why:", text)
+        self.assertIn("Fix cloudflared health check", text)
+        self.assertIn("Here's where I could use your help:", text)
+        self.assertIn("Unhealthy containers: cloudflared", text)
+        self.assertIn("marble-jsonl-archive", text)
+        self.assertIn("https://marble.hound-celsius.ts.net/city/marble/runs/gcg-30700", text)
+        self.assertNotIn("No new factory image to rehearse", text)

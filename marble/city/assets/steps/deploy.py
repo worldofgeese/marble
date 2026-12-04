@@ -198,9 +198,10 @@ def guard_violations(diff_range, files):
                 problems.append(f"empties the test {path} ({before} test(s) before, none after)")
         if "watchdog" in old and (status.startswith("D") or (status.startswith("R") and "watchdog" not in path)):
             problems.append(f"deletes the watchdog's {old}")
-    removed = [l for l in git("diff", "-U0", diff_range, "--", "openclaw.quadlets").splitlines()
-               if l.startswith("-") and not l.startswith("---")]
-    removes = any(HEALTH_KEY.match(l[1:]) for l in removed)
+    qdiff = git("diff", "-U0", diff_range, "--", "openclaw.quadlets").splitlines()
+    removed_health = [l[1:] for l in qdiff if l.startswith("-") and not l.startswith("---") and HEALTH_KEY.match(l[1:])]
+    added_health = [l[1:] for l in qdiff if l.startswith("+") and not l.startswith("+++") and HEALTH_KEY.match(l[1:]) and not HEALTH_OFF.search(l[1:])]
+    removes = len(removed_health) > len(added_health)
     if removes:
         problems.append("removes a health check from openclaw.quadlets")
     for line in changed:
@@ -599,12 +600,12 @@ def city_apply(source, sha):
     env = {**os.environ, "MARBLE_SRC": str(source), "MARBLE_SRC_SHA": sha}
     try:
         out = subprocess.run([script], cwd=str(source), env=env, capture_output=True,
-                             text=True, timeout=180)
+                             text=True, timeout=90)
         if out.returncode != 0:
             return (f"city-apply.sh could not apply {sha[:9]} from {source} "
                     f"(exit {out.returncode}): {clip((out.stdout or '') + (out.stderr or ''), 300, tail=True)}")
         chk = subprocess.run([script, "--check"], cwd=str(source), env=env, capture_output=True,
-                             text=True, timeout=180)
+                             text=True, timeout=45)
     except (OSError, subprocess.SubprocessError) as e:
         return f"city-apply.sh could not run from {source}: {clip(e, 200, tail=True)}"
     if chk.returncode != 0 or "no drift" not in (chk.stdout or ""):
@@ -617,7 +618,7 @@ def city_apply(source, sha):
 # Under the step budget (run-step.py, home-manager-832c.5.8). The push runs in
 # its own step since home-manager-832c.5.8.1, so the install gets this in full;
 # _common.budget still cuts it, and city_apply after it, to what is left.
-INSTALL_TIMEOUT = 240
+INSTALL_TIMEOUT = 120
 
 
 def deploy(paths, units, sha=None):

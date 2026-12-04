@@ -59,13 +59,192 @@ def unread_human_mail():
     return [m for m in data if not m.get("read")]
 
 
+
+def _friendly_model(raw):
+    raw = (raw or "").strip()
+    if not raw or raw == "no model":
+        return "no model"
+    slug = raw.rsplit("/", 1)[-1]
+    return slug.replace("-", " ").title()
+
+
+def _parse_changes(block_lines):
+    """Split the Changes: section into (did_items, skipped_or_undone_items)."""
+    entries = []
+    cur = None
+    for line in block_lines:
+        if line.startswith("- "):
+            if cur:
+                entries.append(cur)
+            cur = {"head": line[2:].strip(), "plan": []}
+        elif cur is not None and line.strip():
+            s = line.strip()
+            if s.startswith("Plan:"):
+                s = s[5:].strip()
+            cur["plan"].append(s)
+    if cur:
+        entries.append(cur)
+
+    did, not_done = [], []
+    for e in entries:
+        head = e["head"]
+        plan = " ".join(e["plan"]).strip()
+        if head.lower() == "none":
+            continue
+        if head.startswith("Not deployed:"):
+            reason = head[len("Not deployed:"):].strip()
+            if "No new factory image to rehearse" in reason:
+                continue  # routine no-op, don't clutter the chat
+            not_done.append((reason, plan))
+        elif "Undone in " in head:
+            not_done.append((head, plan))
+        else:
+            did.append((head, plan))
+    return did, not_done
+
+
+def _first_sentence(text, limit=180):
+    text = " ".join((text or "").split())
+    if not text:
+        return ""
+    for sep in (". ", "! ", "? "):
+        idx = text.find(sep)
+        if 0 < idx <= limit:
+            return text[: idx + 1]
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def conversational_report(subject, body):
+    """Turn Marble's structured pass report into a warm, conversational Telegram chat message."""
+    if not (subject.startswith("Marble: Report for pass ") or subject.startswith("Marble: Report for request ")
+            or subject.startswith("Report for pass ") or subject.startswith("Report for request ")):
+        return None
+
+    lines = body.splitlines()
+    pass_id, model, run_url, request_line = "", "", "", ""
+    changes_lines = []
+    in_changes = False
+    failed_text = ""
+    preexisting = ""
+    stalled = ""
+    claims = ""
+    restore = ""
+    new_issues = ""
+    self_filed = ""
+    findings = []
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith("Pass ") and ": http" in s:
+            head, _, url = s.rpartition(": ")
+            run_url = url.strip()
+            parts = head.split(" on ", 1)
+            pass_id = parts[0].replace("Pass ", "").strip()
+            model = parts[1].strip() if len(parts) > 1 else ""
+            in_changes = False
+            continue
+        if s.startswith("Request ") and not request_line:
+            request_line = s
+            continue
+        if s == "Changes:":
+            in_changes = True
+            continue
+        if in_changes:
+            if not s:
+                in_changes = False
+            else:
+                changes_lines.append(line)
+            continue
+        if s.startswith("Failed: "):
+            failed_text = s[len("Failed: "):].strip()
+        elif s.startswith("Already failed before the pass began"):
+            preexisting = s
+        elif s.startswith("The model stopped answering"):
+            stalled = s
+        elif s.startswith("Left alone as another agent's claim:"):
+            claims = s
+        elif s.startswith("Restore test:"):
+            restore = s[len("Restore test:"):].strip()
+        elif s.startswith("New log patterns:"):
+            new_issues = s[len("New log patterns:"):].strip()
+        elif s.startswith("Self-filed requests:"):
+            self_filed = s[len("Self-filed requests:"):].strip()
+        elif s.startswith("- Findings:"):
+            val = s[len("- Findings:"):].strip()
+            if val and val.lower() != "none.":
+                findings.append(val)
+
+    did, not_done = _parse_changes(changes_lines)
+
+    out = []
+    opener = f"Marble: Hey Tao — I just wrapped up pass {pass_id}"
+    if model:
+        opener += f" (using {_friendly_model(model)})"
+    opener += "."
+    if request_line:
+        opener += f" {request_line}"
+    out.append(opener)
+
+    # 1. What I did and why
+    if did:
+        bits = ["Here's what I did and why:"]
+        for head, plan in did:
+            why = _first_sentence(plan)
+            bits.append(f"• {head}" + (f" — {why}" if why else ""))
+        out.append("\n".join(bits))
+    else:
+        out.append("I didn't ship any changes this pass.")
+
+    # 2. What I didn't do / rolled back and why
+    skipped_bits = []
+    for head, plan in not_done:
+        why = _first_sentence(plan)
+        skipped_bits.append(f"• {head}" + (f" ({why})" if why else ""))
+    if claims:
+        skipped_bits.append(f"• {claims}")
+    if preexisting:
+        skipped_bits.append(f"• {preexisting}")
+    if skipped_bits:
+        out.append("Here's what I skipped or rolled back and why:\n" + "\n".join(skipped_bits))
+
+    # 3. Where I need your help
+    help_bits = []
+    if failed_text:
+        help_bits.append(f"• A step failed: {failed_text}")
+    if stalled:
+        help_bits.append(f"• {stalled}")
+    for f in findings:
+        help_bits.append(f"• Host/archive finding: {f}")
+    if help_bits:
+        out.append("Here's where I could use your help:\n" + "\n".join(help_bits))
+    else:
+        out.append("Nothing needs your help right now — everything else looks healthy.")
+
+    # 4. Brief health & follow-up pulse + run link
+    pulse = []
+    if restore:
+        pulse.append(f"Backups: {restore}")
+    if self_filed:
+        pulse.append(f"I filed {self_filed.split(' ', 1)[0]} follow-up request(s) for myself.")
+    if new_issues:
+        count = len([x for x in new_issues.rstrip(".").split(",") if x.strip()])
+        pulse.append(f"Logged {count} new log pattern issue(s) on Forgejo.")
+    if pulse:
+        out.append(" ".join(pulse))
+    if run_url:
+        out.append(f"Full details: {run_url}")
+
+    return "\n\n".join(out)
+
+
 def text_of(mail):
     subject = (mail.get("subject") or mail.get("title") or "").strip()
     body = (mail.get("body") or mail.get("message") or "").strip()
     silent = subject.startswith(SILENT)
     if silent:
         subject = subject[len(SILENT):].strip()
-    text = "\n\n".join(part for part in (subject, body) if part)
+    conv = conversational_report(subject, body)
+    text = conv if conv is not None else "\n\n".join(part for part in (subject, body) if part)
     if not text.startswith(PREFIX):
         text = f"{PREFIX} {text}"
     if len(text) > LIMIT:
