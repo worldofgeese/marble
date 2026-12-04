@@ -25,7 +25,7 @@ If empty or draining, stop. Otherwise run `gc bd show <bead id>` to inspect the 
 
 ## 3. Report and close immediately
 
-Write a concise plain-English summary (load `simple-english` if user-facing) and
+Write a concise, natural plain-English summary (load both `simple-english` and `humanizer` when writing to Tao) and
 close immediately:
 
 ```bash

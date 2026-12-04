@@ -113,7 +113,7 @@ schema = 1
   - `core.gc-mail` — agent/human mail (`gc mail`)
   - `core.gc-rigs` — rig management (`gc rig`)
   - `marble-self-expand` — ADR-0007 reach and active self-expansion
-  - `simple-english` — plain English for human-facing text
+  - `simple-english` + `humanizer` — plain, natural, human-sounding English for all text written to Tao
 
 ## 5. Essential Native `gc` Commands (Copy-Paste Ready)
 

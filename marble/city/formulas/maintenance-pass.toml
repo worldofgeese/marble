@@ -111,7 +111,7 @@ Tao reads the `answer`, each `title` and each `plan` in the Report. The Report p
 about the first six lines of each `plan` under its change, and the commit that carries the
 change keeps the whole plan in its body. So the first sentences of a plan must give the
 reason for the change: Tao should not need the run page. Write them with the
-`simple-english` skill, in Plain mode: load it with the skill tool before you write
+`simple-english` (Plain mode) and `humanizer` skills together: load both with the skill tool before you write
 classify.json. Keep file names, unit names, commands and quoted log lines exactly as they are.
 Before you save it, run the skill's self-check on the answer, each title and each plan: no
 sentence over 20 words (split it), no `etc.` or `e.g.`, no semicolon, no contraction.

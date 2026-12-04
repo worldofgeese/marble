@@ -8,6 +8,14 @@
       "skillPath": "skills/simple-english/SKILL.md",
       "computedHash": "6e790385d3462e7d02270ca86db479a22d69f8a87fa16afeb85343ff42ff18af",
       "installMode": "copy"
+    },
+    "humanizer": {
+      "source": "blader/humanizer",
+      "ref": "a32f24407364c74c812b43c15926d638bee1e072",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "3013910ef5433dab12f0d2b86d9cf9e3421a253ef986518a68ef07aa29629bdc",
+      "installMode": "copy"
     }
   }
 }

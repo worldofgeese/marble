@@ -112,7 +112,7 @@ def edge_bump(text):
 
 FJ_CODEBERG_API = "https://codeberg.org/api/v1/repos/forgejo-contrib/forgejo-cli/releases/latest"
 FJ_ASSET = "forgejo-cli-x86_64-linux.tar.gz"
-SIMPLE_ENGLISH_LOCK = "marble/skills-lock.json"
+SIMPLE_ENGLISH_LOCK = "marble/city/skills-lock.json"
 SIMPLE_ENGLISH_SKILL = "marble/city/.agents/skills/simple-english/SKILL.md"
 
 
@@ -151,34 +151,46 @@ def fj_bump(text):
 
 
 def simple_english_bump(root):
-    """Update marble/skills-lock.json + SKILL.md if AminBlg/SimpleEnglish main moved. Returns (old_ref, new_ref) or None."""
+    """Update marble/city/skills-lock.json + installed SKILL.md files when upstream main moves.
+    Returns (old_ref, new_ref) for simple-english if it moved (or the first moved skill), else None."""
     import hashlib
     lock_path = Path(root) / SIMPLE_ENGLISH_LOCK
-    skill_path = Path(root) / SIMPLE_ENGLISH_SKILL
-    if not lock_path.exists() or not skill_path.exists():
+    if not lock_path.exists():
         return None
     try:
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
-        entry = (lock.get("skills") or {}).get("simple-english") or {}
+    except (OSError, ValueError):
+        return None
+    moved = None
+    changed = False
+    for name, entry in (lock.get("skills") or {}).items():
+        if not isinstance(entry, dict):
+            continue
         source = entry.get("source")
         cur_ref = entry.get("ref")
-        rel_path = entry.get("skillPath") or "skills/simple-english/SKILL.md"
-        if not source or not cur_ref:
-            return None
-        commit = github(f"/repos/{source}/commits/main") or {}
-        new_ref = (commit.get("sha") or "").strip()
-        if not re.fullmatch(r"[0-9a-f]{40}", new_ref) or new_ref == cur_ref:
-            return None
-        raw_url = f"https://raw.githubusercontent.com/{source}/{new_ref}/{rel_path}"
-        content = _fetch_bytes(raw_url, timeout=30)
-        digest = hashlib.sha256(content).hexdigest()
-        skill_path.write_bytes(content)
-        entry["ref"] = new_ref
-        entry["computedHash"] = digest
+        rel_path = entry.get("skillPath") or "SKILL.md"
+        skill_path = Path(root) / "marble" / "city" / ".agents" / "skills" / name / "SKILL.md"
+        if not source or not cur_ref or not skill_path.exists():
+            continue
+        try:
+            commit = github(f"/repos/{source}/commits/main") or {}
+            new_ref = (commit.get("sha") or "").strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", new_ref) or new_ref == cur_ref:
+                continue
+            raw_url = f"https://raw.githubusercontent.com/{source}/{new_ref}/{rel_path}"
+            content = _fetch_bytes(raw_url, timeout=30)
+            digest = hashlib.sha256(content).hexdigest()
+            skill_path.write_bytes(content)
+            entry["ref"] = new_ref
+            entry["computedHash"] = digest
+            changed = True
+            if moved is None or name == "simple-english":
+                moved = (cur_ref, new_ref)
+        except (HTTPError, URLError, OSError, ValueError):
+            continue
+    if changed:
         lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
-        return (cur_ref, new_ref)
-    except (HTTPError, URLError, OSError, ValueError):
-        return None
+    return moved
 
 
 def bumps(text, tools):
@@ -273,7 +285,7 @@ def main():
         if se_bump:
             what_parts.append(f"simple-english {se_bump[0][:7]} to {se_bump[1][:7]}")
         what = ", ".join(what_parts) or "its files changed"
-        add_paths = [CONTAINERFILE, BUNDLE] + ([SIMPLE_ENGLISH_LOCK, SIMPLE_ENGLISH_SKILL] if se_bump else [])
+        add_paths = [CONTAINERFILE, BUNDLE] + ([SIMPLE_ENGLISH_LOCK, "marble/city/.agents/skills"] if se_bump else [])
         git("add", "--", *add_paths)
         git("commit", "-q", "-m", f"build(marble): factory image {tag.split(':', 1)[1]}: {what}",
             "-m", f"Marble-Change: {PASS}/upgrade")

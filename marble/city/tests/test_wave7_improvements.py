@@ -47,7 +47,7 @@ class TestWave7Improvements(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "marble" / "city" / ".agents" / "skills" / "simple-english").mkdir(parents=True)
-            (root / "marble" / "skills-lock.json").write_text(json.dumps({
+            (root / "marble" / "city" / "skills-lock.json").write_text(json.dumps({
                 "version": 2,
                 "skills": {
                     "simple-english": {
@@ -65,7 +65,7 @@ class TestWave7Improvements(unittest.TestCase):
                  mock.patch.object(fb, "_fetch_bytes", return_value=new_body):
                 res = fb.simple_english_bump(root)
             self.assertEqual(res, ("a" * 40, new_ref))
-            lock = json.loads((root / "marble" / "skills-lock.json").read_text(encoding="utf-8"))
+            lock = json.loads((root / "marble" / "city" / "skills-lock.json").read_text(encoding="utf-8"))
             self.assertEqual(lock["skills"]["simple-english"]["ref"], new_ref)
             self.assertEqual(lock["skills"]["simple-english"]["computedHash"], hashlib.sha256(new_body).hexdigest())
             self.assertEqual((root / "marble" / "city" / ".agents" / "skills" / "simple-english" / "SKILL.md").read_bytes(), new_body)
