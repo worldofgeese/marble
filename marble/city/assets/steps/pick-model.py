@@ -96,7 +96,8 @@ import model_providers  # noqa: E402
 # there (issue #211); the rows say why each provider and model is on it.
 PREFERRED = model_providers.preferred()
 PROVIDERS = model_providers.rows()
-MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model and small_model
+MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model
+SMALL_MODEL_FILE = Path("/srv/marble/small-model")  # opencode.json: small_model (fast tier)
 # The OpenCode provider that reaches every listed provider (bead
 # home-manager-832c.10.23). A provider with no model list (Zen) is OpenCode's
 # own and needs no key; every other provider is a gateway route.
@@ -582,10 +583,36 @@ def write_proof(model, served):
         pass  # evidence only; a pass dir that cannot take it changes nothing
 
 
+
+def pick_small_model(fallback: str, city_dir: Path | None = None) -> str:
+    """Choose the best fast-tier OmniRoute model (e.g. Groq) for OpenCode's
+    small_model slot (short title/summary prompts), falling back to fallback."""
+    try:
+        assets_dir = Path(__file__).resolve().parent.parent
+        if str(assets_dir) not in sys.path:
+            sys.path.insert(0, str(assets_dir))
+        from marble_core.domain.models import eligible_models_for_tier
+        cdir = city_dir or assets_dir.parent
+        oc = json.loads((cdir / "opencode.json").read_text())
+        wl = [m for m in (oc.get("provider", {}).get("omniroute", {}).get("whitelist") or []) if m != "marble-free"]
+        rank_p = assets_dir / "model-rank.json"
+        limits = (json.loads(rank_p.read_text()).get("limits") or {}).get("models") or {} if rank_p.exists() else {}
+        fast = eligible_models_for_tier("fast", wl, limits)
+        if fast:
+            return f"omniroute/{fast[0]}"
+    except Exception:
+        pass
+    return fallback
+
+
 def use(model):
     """Make the pass's model steps run on model: write the model file and close
     the maintainer's open sessions, which keep the model they started with."""
     MODEL_FILE.write_text(model + "\n")
+    try:
+        SMALL_MODEL_FILE.write_text(pick_small_model(model) + "\n")
+    except OSError:
+        pass
     listing = json.loads(run("gc", "session", "list", "--json", "--template", "maintainer").stdout)
     for s in listing.get("sessions") or []:
         if not s.get("closed"):

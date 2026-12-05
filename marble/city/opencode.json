@@ -128,5 +128,5 @@
     }
   },
   "share": "disabled",
-  "small_model": "{file:/srv/marble/model}"
+  "small_model": "{file:/srv/marble/small-model}"
 }

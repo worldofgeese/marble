@@ -19,7 +19,7 @@ from marble_core.domain.models import (
     model_fits_tier,
     select_tier,
 )
-from marble_core.ports.inference import CompletionRequest
+from marble_core.ports.inference import CompletionRequest, CompletionResponse
 
 FORBIDDEN_PURE_IMPORTS = {
     "subprocess",
@@ -174,6 +174,57 @@ class TestFakesAndSecrets(unittest.TestCase):
         notif = FakeNotification()
         self.assertTrue(notif.send("<b>ok</b>").ok)
         self.assertEqual(FsSecretStore("/nonexistent").get("missing"), "")
+
+
+
+    def test_phase1_pick_small_model_selects_groq(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "pick_model_mod",
+            ASSETS / "steps" / "pick-model.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        picked = mod.pick_small_model("opencode/deepseek-v3.2", city_dir=ASSETS.parent)
+        self.assertTrue(picked.startswith("omniroute/groq/"), f"Expected Groq fast-tier small_model, got {picked}")
+
+    def test_phase1_freshness_digest_uses_medium_tier(self):
+        import importlib.util, tempfile
+        spec = importlib.util.spec_from_file_location(
+            "freshness_mod",
+            ASSETS / "steps" / "freshness.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake = FakeInference(reply="- Security fix CVE-2026-1234")
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            big_notes = "## repo v2.0\n" + ("breaking change note\n" * 300)
+            digest = mod.maybe_digest_release_notes(big_notes, out_dir, adapter=fake)
+            self.assertIsNotNone(digest)
+            self.assertTrue(digest.exists())
+            self.assertIn("CVE-2026-1234", digest.read_text())
+            self.assertEqual(fake.requests[0].preferred_tier, "medium")
+
+    def test_phase1_telegram_inbox_attaches_fast_intent(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "tg_inbox_mod",
+            ASSETS / "telegram-inbox.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        upd = {"message": {"chat": {"id": int(mod.CHAT_ID)}, "message_id": 99, "text": "check oracle"}}
+        out = mod.process_update(
+            upd,
+            token="t",
+            filer=lambda text, source, message_id: "mb-99",
+            replier=lambda token, text, reply_to_message_id=None: None,
+            classifier=lambda text: {"intent": "status", "target": "oracle", "summary": text},
+        )
+        self.assertEqual(out["status"], "filed")
+        self.assertEqual(out["intent"]["intent"], "status")
+        self.assertEqual(out["intent"]["target"], "oracle")
 
 
 if __name__ == "__main__":

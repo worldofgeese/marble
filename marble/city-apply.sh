@@ -134,3 +134,6 @@ esac
 if [ "$restart" = 1 ]; then
   echo "restart needed: [events.rotation] in city.toml changed, and gc reads it only at start"
 fi
+if [ ! -f /srv/marble/small-model ] && [ -d /srv/marble ]; then
+    printf "%s\n" "omniroute/groq/openai/gpt-oss-120b" > /srv/marble/small-model
+fi

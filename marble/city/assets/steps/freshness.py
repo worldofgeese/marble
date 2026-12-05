@@ -649,6 +649,35 @@ def codeberg_releases(repo, current, latest=None):
     return out
 
 
+
+def maybe_digest_release_notes(notes_text: str, out_dir: Path, adapter=None) -> Path | None:
+    """When release-notes.md is large (>4000 chars), produce a concise medium-tier
+    (Cohere / Cloudflare Workers AI) digest in freshness/release-notes-digest.md."""
+    if len(notes_text) <= 4000:
+        return None
+    try:
+        assets_dir = Path(__file__).resolve().parent.parent
+        if str(assets_dir) not in sys.path:
+            sys.path.insert(0, str(assets_dir))
+        from marble_core.adapters.omniroute import OmniRouteInferenceAdapter
+        from marble_core.app.tiered_complete import summarize_release_notes
+        client = adapter or OmniRouteInferenceAdapter.from_city_config()
+        if client is None:
+            return None
+        res = summarize_release_notes(client, notes_text[:28000])
+        if res and res.text.strip():
+            digest_path = out_dir / "release-notes-digest.md"
+            digest_path.write_text(
+                f"<!-- tier={res.tier_used} model={res.model_served} latency_ms={res.latency_ms} -->\n"
+                + res.text.strip()
+                + "\n"
+            )
+            return digest_path
+    except Exception:
+        return None
+    return None
+
+
 def render_release_notes(releases):
     """release-notes.md for classify. Our heading and URL stay outside; each release's
     notes, written by whoever controls that upstream repo, sit in an untrusted block."""
@@ -781,7 +810,9 @@ def main():
     out = PASS_DIR / "freshness"
     out.mkdir(parents=True, exist_ok=True)
     (out / "freshness.json").write_text(json.dumps(report, indent=1) + "\n")
-    (out / "release-notes.md").write_text(render_release_notes(releases))
+    rendered_notes = render_release_notes(releases)
+    (out / "release-notes.md").write_text(rendered_notes)
+    maybe_digest_release_notes(rendered_notes, out)
 
     lines = [(f"Registry images: {len(pending)} of {len(autoupdate)} have a newer digest"
               + (": " + ", ".join(u.get("ContainerName") or u["Unit"] for u in pending) if pending else "")

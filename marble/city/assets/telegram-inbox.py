@@ -167,9 +167,24 @@ def reply_text(token, text, reply_to_message_id=None):
     return tg_call(token, "sendMessage", payload)
 
 
+
+def classify_inbound_intent(text: str) -> dict | None:
+    """Fast-tier (Groq) intent classification for Tao's inbound Telegram messages.
+    Best-effort: returns None if OmniRoute is unreachable so messages are never dropped."""
+    try:
+        from marble_core.adapters.omniroute import OmniRouteInferenceAdapter
+        from marble_core.app.tiered_complete import classify_intent
+        adapter = OmniRouteInferenceAdapter.from_city_config()
+        if adapter is None:
+            return None
+        return classify_intent(adapter, text)
+    except Exception:
+        return None
+
+
 def process_update(update, token, downloader=download_telegram_file,
                    transcriber=transcribe_audio, filer=file_tao_request,
-                   replier=reply_text):
+                   replier=reply_text, classifier=None):
     """Process one Telegram update; return dict describing action or None if ignored."""
     msg = update.get("message") or update.get("edited_message")
     if not isinstance(msg, dict):
@@ -193,7 +208,11 @@ def process_update(update, token, downloader=download_telegram_file,
             f'Marble: Heard you loud and clear! I transcribed your voice note as:\n\n"{transcript}"\n\nI queued it up as {bead_id} and will take care of it.',
             reply_to_message_id=msg_id,
         )
-        return {"status": "filed", "source": "voice", "bead_id": bead_id, "text": transcript}
+        intent = classifier(transcript) if classifier else None
+        out = {"status": "filed", "source": "voice", "bead_id": bead_id, "text": transcript}
+        if intent:
+            out["intent"] = intent
+        return out
 
     text = (msg.get("text") or "").strip()
     if not text:
@@ -204,7 +223,11 @@ def process_update(update, token, downloader=download_telegram_file,
         f"Marble: Got it, Tao — I've queued that up as {bead_id} and will get right on it.",
         reply_to_message_id=msg_id,
     )
-    return {"status": "filed", "source": "text", "bead_id": bead_id, "text": text}
+    intent = classifier(text) if classifier else None
+    out = {"status": "filed", "source": "text", "bead_id": bead_id, "text": text}
+    if intent:
+        out["intent"] = intent
+    return out
 
 
 def main():
@@ -221,7 +244,7 @@ def main():
         uid = int(upd.get("update_id", 0))
         if uid >= new_offset:
             new_offset = uid + 1
-        outcome = process_update(upd, token)
+        outcome = process_update(upd, token, classifier=classify_inbound_intent)
         if outcome and outcome.get("status") == "filed":
             handled += 1
     if new_offset != offset:
