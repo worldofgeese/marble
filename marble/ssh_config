@@ -44,3 +44,36 @@ Host paphos
     IdentitiesOnly yes
     UserKnownHostsFile /etc/ssh/marble_known_hosts
     StrictHostKeyChecking yes
+
+# mahakala (Guix System workstation): Tailscale SSH + fleet key
+Host mahakala
+    HostName mahakala.hound-celsius.ts.net
+    Port 22
+    User worldofgeese
+    IdentityFile /srv/marble/state/ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+
+# oracle (OCI NixOS gateway): fleet key declared in worldofgeese/den modules/oracle/system.nix
+Host oracle
+    HostName oracle.hound-celsius.ts.net
+    Port 22
+    User nixos
+    IdentityFile /srv/marble/state/ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+
+# desktop-6071t21 (Windows workstation): OpenSSH Server on port 22
+Host desktop-6071t21 desktop
+    HostName desktop-6071t21.hound-celsius.ts.net
+    Port 22
+    User taoha
+    IdentityFile /srv/marble/state/ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile /etc/ssh/marble_known_hosts
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
