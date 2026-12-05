@@ -23,6 +23,7 @@ escalations included. Every message starts with "Marble:".
 """
 import html
 import json
+import os
 import re
 import subprocess
 import sys
