@@ -45,3 +45,5 @@ Every action is audited to `/srv/marble/state/fleet-actions.jsonl`.
 
 ## Pre-update floating decisions (Phase 3)
 On a `pre-update` pass, for every pending entry in `freshness/freshness.json`'s `floating[]` list, write one entry in `classify.json`'s `updates[]` list with `{unit, action, reason, notes_url}` where `action` is one of `let-update`, `prepare`, `hold`, or `migration` (mapped to `hold` until `marble-migration` is active).
+
+- **Tiered free models (ADR-0012):** Small-cap free models (Groq, Cohere, Cloudflare) count for `fast`/`medium` tiers.

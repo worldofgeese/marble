@@ -129,7 +129,10 @@ class RestrictedKey(unittest.TestCase):
              "allowedModels": [], "allowedCombos": ["combo/marble-free"]}))
         self.assertEqual(change["action"], "update")
         self.assertEqual(change["drift"], ["allowedModels"])
-        self.assertEqual(change["allowedModels"], self.allow)
+        want = omniroute_free.key_models(self.allow, DEFS)
+        self.assertEqual(change["allowedModels"], want)
+        self.assertIn("groq/whisper-large-v3-turbo", want)
+        self.assertNotIn("groq/whisper-large-v3-turbo", self.allow)
         self.assertEqual(change["allowedCombos"], ["combo/marble-free"])
 
     def test_a_key_that_already_matches_is_unchanged_in_any_order(self):

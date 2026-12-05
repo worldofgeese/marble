@@ -1138,8 +1138,8 @@ class RankedOrder(unittest.TestCase):
                                                 for ref in reversed(self.allow)]
             code, result = self.run_main(["--verify"], gateway)
             self.assertEqual(code, 1)  # the key does not name the allowlist yet
-            self.assertEqual(result["keyModels"]["missing"], sorted(self.allow))
-            gateway.state["keys"][0]["allowedModels"] = list(self.allow)
+            self.assertEqual(result["keyModels"]["missing"], sorted(omniroute_free.key_models(self.allow, omniroute_free.read_defs(omniroute_free.DEFS_FILE))))
+            gateway.state["keys"][0]["allowedModels"] = list(omniroute_free.key_models(self.allow, omniroute_free.read_defs(omniroute_free.DEFS_FILE)))
             code, result = self.run_main(["--verify"], gateway)
         self.assertEqual(code, 0)
         self.assertTrue(result["comboOrder"]["ok"])

@@ -312,12 +312,20 @@ def served_models(models, failed):
 def key_models(allow, defs):
     """The models the restricted key may name one at a time.
 
-    Every allowlist model except a combo_only provider's: the pass addresses a
-    single provider as `omniroute/<provider>/<model>` through this list (bead
-    home-manager-832c.10.23), and the combo stays its own allowed route.
+    Every allowlist model except a combo_only provider's, plus any free
+    non-chat `key.auxiliary_models` (e.g. Groq Whisper STT) whose provider is
+    an active free connection in `connections`.
     """
     served = combo_only_providers(defs)
-    return [ref for ref in allow if ref.partition("/")[0] not in served]
+    out = [ref for ref in allow if ref.partition("/")[0] not in served]
+    connections = {conn["provider"] for conn in (defs or {}).get("connections") or []}
+    for ref in (defs or {}).get("key", {}).get("auxiliary_models") or []:
+        provider = ref.partition("/")[0]
+        if connections and provider not in connections:
+            raise Drift(f"auxiliary_models names {ref!r}, whose provider {provider!r} is not a free connection")
+        if ref not in out:
+            out.append(ref)
+    return out
 
 
 def opencode_whitelists(entries, defs=None):

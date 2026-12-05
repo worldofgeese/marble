@@ -161,3 +161,19 @@ gc reload
   upgrading `gc` or using a native `gc` config/flag solves it cleanly.
 - **Do NOT bypass `gc worktree`, `gc mail`, `gc formula`, or `gc doctor`** with
   ad-hoc shell/Python reimplementations.
+
+## Hexagonal Architecture & Tiered Free-Model Rules (Enforced by AST Fitness Test)
+
+All new Marble logic MUST follow Ports & Adapters under `marble/city/assets/marble_core/`:
+
+1. **`marble_core/domain/`** — Pure business logic only. **Zero I/O imports** (`os`, `pathlib`, `subprocess`, `socket`, `urllib`, `http`, `ssl`, `shutil`, `tempfile`, `ftplib`). Enforced automatically by `marble/city/tests/test_hex_boundaries.py`.
+2. **`marble_core/ports/`** — Pure `Protocol` + `@dataclass` contracts (`SecretStorePort`, `PeerShellPort`, `InferencePort`, `RegistrarPort`, `SearchPort`, `NotificationPort`). Zero I/O imports.
+3. **`marble_core/adapters/`** — All I/O, HTTP, SSH, Wireless ADB, and filesystem secret reads live here (`FsSecretStore`, `OmniRouteInferenceAdapter`, `SshPeerAdapter`, `AdbPeerAdapter`, `PorkbunAdapter`, plus in-memory `fakes.py` for fast unit tests).
+4. **`marble_core/app/`** — Thin use-cases that wire Ports + Domain together (`tiered_complete.py`).
+5. **`marble/city/assets/steps/*.py`** — Thin Gas City composition roots only. Never grow a monolith past 300 LOC; extract pure rules into `marble_core/domain/` and I/O into `marble_core/adapters/`.
+
+### 3-Tier Free-Model Routing (`OmniRouteInferenceAdapter.from_city_config()`)
+- **`fast`** (≤4k input, ≤1.5k output → **Groq `gpt-oss-120b` / `qwen3.8-27b`**): intent classification (`telegram-inbox.py`), OpenCode `small_model` (`/srv/marble/small-model`), quick triage.
+- **`medium`** (≤20k input, ≤4k output → **Cohere `command-a-03-2025` / `command-r-plus` + Cloudflare Workers AI `llama-3.3-70b` / `qwen2.5-coder-32b`**): release-note digests (`freshness.py`), structured extraction (`free-tier-scout.py`), report polish.
+- **`full`** (unrestricted context/output → `marble-free` / primary model): agentic coding, multi-file planning, deep reviews.
+- Prompts exceeding a tier's budget automatically escalate `fast → medium → full` with explicit `max_tokens` clamping.

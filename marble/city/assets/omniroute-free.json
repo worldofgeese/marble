@@ -8,7 +8,10 @@
     "strategy": "priority"
   },
   "key": {
-    "name": "marble"
+    "name": "marble",
+    "auxiliary_models": [
+      "groq/whisper-large-v3-turbo"
+    ]
   },
   "connections": [
     {

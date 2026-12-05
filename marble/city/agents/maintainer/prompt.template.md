@@ -67,6 +67,10 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
   weekly rebuild). Never pin or bump exact tags; switching a pinned unit to a floating tag
   is allowed. Plan a hold (reason, lift condition, issue URL) if release notes warn of
   breakage. Never plan DB image bumps (PostgreSQL, Redis, TimescaleDB).
+- **Hexagonal core & tiered models (ADR-0011, ADR-0012, GLOSSARY.md):** Put new pure
+  logic in `marble/city/assets/marble_core/domain/` (zero I/O imports, enforced by
+  `test_hex_boundaries.py`) and I/O in `marble_core/adapters/`. Use `OmniRouteInferenceAdapter`
+  tiers (`fast` Groq / `medium` Cohere+Cloudflare / `full` `marble-free`) for auxiliary LLM calls.
 - **No manual deploy:** Never push, deploy, or restart unless the step explicitly asks;
   pass scripts handle deploy and verification.
 - **Plain, natural English for Tao:** Load both `simple-english` (Plain mode) and `humanizer` before writing request

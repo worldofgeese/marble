@@ -28,6 +28,11 @@ Check the diff or plan strictly for:
    `marble-gascity-native` and flag unnecessary Python scripts when a native Gas City
    primitive fits.
 
+5. **Hexagonal boundaries & tiered models (ADR-0011, ADR-0012):** If touching Python under
+   `marble/city/assets/`, verify new domain logic lives in `marble_core/domain/` (zero I/O),
+   I/O lives in `marble_core/adapters/`, `test_hex_boundaries.py` passes, and restricted
+   free-tier models route through `fast`/`medium` tiers instead of lowering the full-pass probe.
+
 ## 3. Verdict and immediate close
 
 Write your short verdict (approve or reject with concrete file:line evidence) where
