@@ -3,6 +3,6 @@
 description = "Daily Marble capability scorecard and silent Telegram proof-of-life digest"
 trigger = "cooldown"
 interval = "24h"
-exec = "assets/capability-scorecard.py --notify"
+exec = "assets/capability-scorecard.py"
 timeout = "90s"
 schema = 1

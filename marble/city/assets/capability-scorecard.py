@@ -23,6 +23,10 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workflows import deadline  # noqa: E402
+
+ORDER_TIMEOUT = 90
 
 CITY_DIR = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 STATE_DIR = Path("/srv/marble/state")
@@ -310,7 +314,7 @@ def build_scorecard(window_days: int = 7, city_dir: Path = CITY_DIR, state_dir: 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Marble Capability Scorecard")
     ap.add_argument("--window-days", type=int, default=7)
-    ap.add_argument("--notify", action="store_true", help="Send silent Telegram digest")
+    ap.add_argument("--no-notify", action="store_true", help="Skip silent Telegram digest")
     ap.add_argument("--json", action="store_true", help="Print full JSON instead of summary text")
     args = ap.parse_args(argv)
 
@@ -322,7 +326,7 @@ def main(argv=None):
         pass
 
     text = format_report(sc)
-    if args.notify:
+    if not args.no_notify:
         send_telegram(text)
     if args.json:
         print(json.dumps(sc, indent=2))
@@ -332,4 +336,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)
     raise SystemExit(main())
