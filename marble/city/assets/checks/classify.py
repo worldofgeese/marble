@@ -97,6 +97,13 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+_ASSETS_DIR = str(Path(__file__).resolve().parents[1])
+if _ASSETS_DIR not in sys.path:
+    sys.path.insert(0, _ASSETS_DIR)
+from marble_core.domain import changes as _domain_changes
+from marble_core.domain.changes import (
+    clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
@@ -236,25 +243,7 @@ def repo_dir(repo):
     return repo.repo if isinstance(repo, Main) else repo
 
 
-def clip(text, limit=200):
-    text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[:limit].rpartition(" ")[0] + " ..."
-
-
-def plan_digest(raw):
-    """The digest of classify.json's bytes that a verdict is for (plan.py compares)."""
-    return hashlib.sha256(raw).hexdigest()
-
-
-def clean_path(path):
-    """A path as the change names it, without a leading `./`; None when it is
-    not inside the repository (absolute, empty, or climbing out with `..`)."""
-    path = str(path).strip()
-    while path.startswith("./"):
-        path = path[2:]
-    if not path or path.startswith("/") or ".." in Path(path).parts:
-        return None
-    return path
+# clip, plan_digest, clean_path imported from marble_core.domain.changes
 
 
 def read_claims(pass_dir):
@@ -347,17 +336,11 @@ def unit_of(name, units):
 
 
 def is_database(facts):
-    image = str((facts or {}).get("image") or "").lower()
-    return any(name in image for name in DATABASES)
+    return _domain_changes.is_database(facts, DATABASES)
 
 
 def floating(tag):
-    # Named floating tags (latest, stable, ...) plus single-integer major floating tags (e.g. 13).
-    return tag in FLOATING or "{" in tag or "$" in tag or bool(re.fullmatch(r"\d+", str(tag or "")))
-
-
-def text_of(change):
-    return "\n".join(str(change.get(k) or "") for k in ("title", "plan", "check"))
+    return _domain_changes.floating(tag, FLOATING)
 
 
 def hold_missing(change):

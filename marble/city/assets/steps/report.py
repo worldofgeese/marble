@@ -37,6 +37,11 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+_ASSETS_DIR = str(Path(__file__).resolve().parents[1])
+if _ASSETS_DIR not in sys.path:
+    sys.path.insert(0, _ASSETS_DIR)
+from marble_core.domain import reports as _domain_reports
+from marble_core.domain.reports import cause_key, causes, failing_notice_due
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, host, sentences  # noqa: E402
@@ -241,20 +246,7 @@ def undo_notice(cid, title, note):
          key=f"marble-undo-broken-{PASS}-{cid}")
 
 
-def cause_key(fail):
-    """A failure line without what changes from pass to pass (pass and bead
-    ids, commit hashes, numbers), so the same cause in two passes compares
-    equal and a new cause does not."""
-    text = " ".join(str(fail).lower().split())
-    text = re.sub(r"(?<![\w-])ma-[a-z0-9.]+", "ma-*", text)
-    text = re.sub(r"\b[0-9a-f]{7,40}\b", "#", text)
-    text = re.sub(r"\d+", "#", text)
-    return clip(text, 120)
-
-
-def causes(fails):
-    """The pass's failure causes, as a sorted list of cause keys."""
-    return sorted({cause_key(f) for f in fails})
+# cause_key, causes imported from marble_core.domain.reports
 
 
 def previous_failed():
@@ -285,12 +277,7 @@ def previous_verdict():
     return (last.get("gc.outcome") == "fail" and last.get("marble.failure") not in QUIET_FAILURES), recorded
 
 
-def failing_notice_due(fails, was_failing, previous_causes):
-    """Whether this pass sends the loud failing Notice: when failures start, and
-    when a failing pass follows one whose causes differ or are unknown."""
-    if not fails:
-        return False
-    return not was_failing or previous_causes != causes(fails)
+# failing_notice_due imported from marble_core.domain.reports
 
 
 def answer_request(number, lines, fails, bd=None):
@@ -359,11 +346,7 @@ def self_filed_line(pass_id, lister=None):
 
 
 def is_guard_file(path):
-    """Whether a repository path is one of the factory's guard files."""
-    if path in GUARD_FILES or path.startswith(GUARD_DIRS):
-        return True
-    return any(path.startswith(prefix) and "/" not in path[len(prefix):] and path.endswith(suffix)
-               for prefix, suffix in GUARD_GLOBS)
+    return _domain_reports.is_guard_file(path, guard_files=GUARD_FILES, guard_dirs=GUARD_DIRS, guard_globs=GUARD_GLOBS)
 
 
 def pass_paths(pass_id, repo=None):

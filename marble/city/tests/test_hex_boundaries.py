@@ -284,5 +284,34 @@ class TestFakesAndSecrets(unittest.TestCase):
         self.assertEqual(excluded, ["m-02877"])
 
 
+
+    def test_phase3_domain_extractions_pure(self):
+        from marble_core.domain.changes import clean_path, floating, image_base, image_tag
+        from marble_core.domain.backup import age_text, restore_problem_for
+        from marble_core.domain.reports import cause_key, failing_notice_due
+
+        self.assertEqual(clean_path("./marble/foo.py"), "marble/foo.py")
+        self.assertIsNone(clean_path("../escape"))
+        self.assertEqual(image_base("ghcr.io/foo/bar:1.2@sha256:abc"), "ghcr.io/foo/bar")
+        self.assertEqual(image_tag("ghcr.io/foo/bar:1.2@sha256:abc"), "1.2")
+        self.assertTrue(floating("16", {"latest"}))
+
+        self.assertEqual(age_text(7200), "2 h")
+        self.assertIsNone(
+            restore_problem_for(
+                "immich",
+                {"receipt_databases": ["immich"]},
+                {"found": True, "created": 1700000000, "age": 60, "databases": ["immich"], "failed": ["other"]},
+            )
+        )
+
+        self.assertEqual(
+            cause_key("Step ma-abc12 failed on commit deadbeef1234 at 42s"),
+            cause_key("Step ma-zzz99 failed on commit 0123456789ab at 99s"),
+        )
+        self.assertTrue(failing_notice_due(["boom"], False, None))
+        self.assertFalse(failing_notice_due(["boom 1"], True, [cause_key("boom 2")]))
+
+
 if __name__ == "__main__":
     unittest.main()

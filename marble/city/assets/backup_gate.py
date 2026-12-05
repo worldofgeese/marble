@@ -116,6 +116,11 @@ import sys
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
+_ASSETS_DIR = str(Path(__file__).resolve().parent)
+if _ASSETS_DIR not in sys.path:
+    sys.path.insert(0, _ASSETS_DIR)
+from marble_core.domain import backup as _domain_backup
+from marble_core.domain.backup import age_text, flat, seconds, utc
 
 import zerobyte
 from exitcodes import EX_CONFIG
@@ -476,20 +481,7 @@ def summarize(receipt, now=None):
 
 
 def restore_line(entry):
-    """One sentence for a person: what the receipt proves."""
-    if entry["problem"]:
-        return f"Restore test: {entry['problem']}."
-    return (f"Restore test: ok, {len(entry['databases'])} dumps restored on {utc(entry['created'])} "
-            f"({age_text(entry['age'])} old; the limit is {age_text(RESTORE_MAX_AGE)}).")
-
-
-def age_text(secs):
-    secs = max(int(secs), 0)
-    if secs >= 2 * 86400:
-        return f"{secs // 86400} d"
-    if secs >= 3600:
-        return f"{secs // 3600} h"
-    return f"{secs // 60} min"
+    return _domain_backup.restore_line(entry, max_age=RESTORE_MAX_AGE)
 
 
 def restore_problem_for(unit, row, restore):
