@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 """OmniRoute tiered inference adapter — uses Groq, Cohere, and Cloudflare within their caps."""
+from datetime import datetime, timezone
 import json
 import time
 import urllib.error
@@ -44,6 +45,7 @@ class OmniRouteInferenceAdapter:
         secret_name: str = "factory_omniroute_api_key",
         timeout: int = 45,
         transport: Optional[Callable[[str, Dict[str, str], Dict, int], Dict]] = None,
+        ledger_path: Optional[Path] = None,
     ):
         self._secrets = secrets
         self._models = list(candidate_models)
@@ -52,6 +54,18 @@ class OmniRouteInferenceAdapter:
         self._secret_name = secret_name
         self._timeout = timeout
         self._post = transport or _default_http_post
+        self._ledger_path = Path(ledger_path) if ledger_path is not None else None
+
+    def _record_usage(self, entry: Dict) -> None:
+        if self._ledger_path is None:
+            return
+        try:
+            self._ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **entry}
+            with self._ledger_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+        except OSError:
+            pass
 
     def complete(self, request: CompletionRequest) -> CompletionResponse:
         prompt_tokens = estimate_tokens(request.system) + estimate_tokens(request.prompt)
@@ -96,18 +110,36 @@ class OmniRouteInferenceAdapter:
                         continue
                     text = ((choices[0].get("message") or {}).get("content") or "").strip()
                     latency_ms = int((time.monotonic() - t0) * 1000)
-                    return CompletionResponse(
+                    resp = CompletionResponse(
                         text=text,
                         tier_used=tier,
                         model_served=data.get("model") or gateway_model,
                         latency_ms=latency_ms,
                         escalated=escalated or (tier != effective_tier),
                     )
+                    self._record_usage({
+                        "ok": True,
+                        "tier_requested": request.preferred_tier,
+                        "tier_used": resp.tier_used,
+                        "model": resp.model_served,
+                        "latency_ms": resp.latency_ms,
+                        "escalated": resp.escalated,
+                        "prompt_tokens": prompt_tokens,
+                    })
+                    return resp
                 except (urllib.error.HTTPError, urllib.error.URLError, OSError, ValueError, RuntimeError) as exc:
                     errors.append(f"{gateway_model}: {exc}")
                     continue
 
-        raise InferenceExhaustedError("; ".join(errors) or "no eligible free models available")
+        err_msg = "; ".join(errors) or "no eligible free models available"
+        self._record_usage({
+            "ok": False,
+            "tier_requested": request.preferred_tier,
+            "tier_used": effective_tier,
+            "error": err_msg[:300],
+            "prompt_tokens": prompt_tokens,
+        })
+        raise InferenceExhaustedError(err_msg)
 
     @classmethod
     def from_city_config(
@@ -117,6 +149,7 @@ class OmniRouteInferenceAdapter:
         secrets: SecretStorePort | None = None,
         base_url: str | None = None,
         timeout_s: float = 30.0,
+        ledger_path: str | Path | None = None,
     ) -> "OmniRouteInferenceAdapter | None":
         """Construct an adapter from Marble's opencode.json + model-rank.json."""
         from .secrets_fs import FsSecretStore
@@ -143,12 +176,18 @@ class OmniRouteInferenceAdapter:
                 or oc.get("provider", {}).get("omniroute", {}).get("options", {}).get("baseURL")
                 or "http://omniroute:20129/v1"
             )
+            resolved_ledger = (
+                Path(ledger_path)
+                if ledger_path is not None
+                else (Path("/srv/marble/state/tiered-usage.jsonl") if Path("/srv/marble/state").is_dir() else None)
+            )
             return cls(
                 secrets=store,
                 candidate_models=models,
                 limits=limits,
                 base_url=resolved_url,
                 timeout=timeout_s,
+                ledger_path=resolved_ledger,
             )
         except (OSError, json.JSONDecodeError, KeyError, ValueError):
             return None
