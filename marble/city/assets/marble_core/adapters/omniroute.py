@@ -111,7 +111,7 @@ class OmniRouteInferenceAdapter:
         cls,
         city_dir: str | Path = "/srv/marble/city",
         *,
-        secrets: SecretStore | None = None,
+        secrets: SecretStorePort | None = None,
         base_url: str | None = None,
         timeout_s: float = 30.0,
     ) -> "OmniRouteInferenceAdapter | None":
@@ -133,7 +133,7 @@ class OmniRouteInferenceAdapter:
                 rank = json.loads(rank_path.read_text())
                 limits = (rank.get("limits") or {}).get("models") or {}
             store = secrets or FsSecretStore()
-            if not store.get("factory_omniroute_api_key", "OMNIROUTE_API_KEY"):
+            if not store.get("factory_omniroute_api_key", env_var="OMNIROUTE_API_KEY"):
                 return None
             return cls(
                 secrets=store,

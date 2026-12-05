@@ -6,6 +6,14 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+_ASSETS_DIR = str(Path(__file__).resolve().parents[1])
+if _ASSETS_DIR not in sys.path:
+    sys.path.insert(0, _ASSETS_DIR)
+from marble_core.domain.fleet import (
+    filter_discoverable_peers,
+    parse_tailscale_status,
+)
+from marble_core.adapters.ssh_peer import AdbPeerAdapter
 FLEET_FILE = Path(__file__).resolve().parents[1] / "tailnet-fleet.json"
 
 
@@ -13,47 +21,25 @@ def load_fleet(path=FLEET_FILE):
     return json.loads(Path(path).read_text())
 
 
-def parse_tailscale_status(raw_json):
-    data = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
-    online = {}
-    self_node = data.get("Self") or {}
-    if self_node.get("HostName"):
-        online[self_node["HostName"].lower()] = {
-            "online": True, "os": self_node.get("OS", "linux"), "self": True,
-        }
-    for peer in (data.get("Peer") or {}).values():
-        name = (peer.get("HostName") or "").lower()
-        if name:
-            online[name] = {
-                "online": bool(peer.get("Online")),
-                "os": peer.get("OS", "linux"),
-                "dns": peer.get("DNSName", ""),
-            }
-    return online
-
-
 def discover_peers(fleet=None, ts_status=None, ssh_probe=None):
     fleet = fleet or load_fleet()
-    excluded = {h.lower() for h in (fleet.get("exclude_hosts") or [])}
     ts_map = parse_tailscale_status(ts_status) if ts_status is not None else {}
-
+    eligible, excluded = filter_discoverable_peers(fleet, ts_map)
     results = []
-    for peer in fleet.get("peers") or []:
-        host = peer["host"]
-        if host.lower() in excluded:
-            continue
-        ts_info = ts_map.get(host.lower(), {})
-        is_online = ts_info.get("online", True) if ts_map else True
-        entry = dict(peer, online=is_online, reachable=False)
-        if is_online and ssh_probe is not None:
-            entry["reachable"] = bool(ssh_probe(peer))
-        elif is_online:
+    for entry in eligible:
+        entry = dict(entry, reachable=False)
+        if entry["online"] and ssh_probe is not None:
+            entry["reachable"] = bool(ssh_probe(entry))
+        elif entry["online"]:
             entry["reachable"] = True
         results.append(entry)
-    return {"peers": results, "excluded": sorted(excluded)}
+    return {"peers": results, "excluded": excluded}
 
 
 def default_ssh_probe(peer):
+    if peer.get('transport') == 'adb' or peer.get('os') == 'android':
+        serial = peer.get('adb_serial') or peer['host']
+        return AdbPeerAdapter().run(serial, 'getprop ro.product.model', timeout_s=8.0).ok
     target = f"{peer['user']}@{peer['host']}" if peer.get("user") else peer["host"]
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
     if peer.get("port"):

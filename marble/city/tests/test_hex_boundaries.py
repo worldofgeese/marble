@@ -227,5 +227,62 @@ class TestFakesAndSecrets(unittest.TestCase):
         self.assertEqual(out["intent"]["target"], "oracle")
 
 
+
+    def test_phase2_porkbun_adapter_enforces_guardrails(self):
+        from marble_core.adapters.porkbun import PorkbunAdapter
+        from marble_core.domain.domains import GuardrailBlocked, domains_expiring_within
+        from datetime import datetime, timezone
+
+        secrets = FakeSecretStore({
+            "factory_porkbun_api_key": "pk_test",
+            "factory_porkbun_secret_api_key": "sk_test",
+        })
+        seen = []
+        adapter = PorkbunAdapter(
+            secrets,
+            transport=lambda url, body: (seen.append((url, body)) or {"status": "SUCCESS", "domains": []}),
+        )
+        with self.assertRaises(GuardrailBlocked):
+            adapter.call("domain/create", dry_run=False, owner_confirmed=False)
+        res = adapter.call("domain/create", dry_run=True)
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertTrue(seen[-1][1]["dryRun"])
+        self.assertEqual(seen[-1][1]["apikey"], "pk_test")
+
+        exp = domains_expiring_within(
+            [
+                {"domain": "soon.dev", "expireDate": "2026-05-01 00:00:00"},
+                {"domain": "later.dev", "expireDate": "2027-05-01 00:00:00"},
+            ],
+            warn_days=30,
+            now=datetime(2026, 4, 20, tzinfo=timezone.utc),
+        )
+        self.assertEqual([d["domain"] for d in exp], ["soon.dev"])
+
+    def test_phase2_fleet_discovery_excludes_m02877(self):
+        from marble_core.domain.fleet import filter_discoverable_peers, parse_tailscale_status
+        ts = parse_tailscale_status({
+            "Self": {"HostName": "loving-kypris", "OS": "linux"},
+            "Peer": {
+                "1": {"HostName": "mahakala", "Online": True, "OS": "linux"},
+                "2": {"HostName": "m-02877", "Online": True, "OS": "darwin"},
+                "3": {"HostName": "pixel-fold", "Online": True, "OS": "android"},
+            },
+        })
+        eligible, excluded = filter_discoverable_peers(
+            {
+                "exclude_hosts": ["m-02877"],
+                "peers": [
+                    {"host": "mahakala", "os": "linux"},
+                    {"host": "m-02877", "os": "darwin"},
+                    {"host": "pixel-fold", "os": "android", "transport": "adb"},
+                ],
+            },
+            ts,
+        )
+        self.assertEqual([p["host"] for p in eligible], ["mahakala", "pixel-fold"])
+        self.assertEqual(excluded, ["m-02877"])
+
+
 if __name__ == "__main__":
     unittest.main()
