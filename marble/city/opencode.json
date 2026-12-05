@@ -1,16 +1,114 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
-  "share": "disabled",
+  "mcp": {
+    "cloudflare": {
+      "enabled": true,
+      "type": "remote",
+      "url": "https://mcp.cloudflare.com/mcp"
+    }
+  },
   "model": "{file:/srv/marble/model}",
-  "small_model": "{file:/srv/marble/model}",
   "provider": {
     "omniroute": {
-      "npm": "@ai-sdk/openai-compatible",
+      "models": {
+        "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Llama 3.3 70B (Cloudflare Workers AI free allocation) through OmniRoute"
+        },
+        "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Qwen 2.5 Coder 32B (Cloudflare Workers AI free allocation) through OmniRoute"
+        },
+        "cohere/command-a-03-2025": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Command A (Cohere trial tier) through OmniRoute"
+        },
+        "cohere/command-r-plus-08-2024": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Command R Plus (Cohere trial tier) through OmniRoute"
+        },
+        "gemini/gemini-3-flash-preview": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Gemini 3 Flash Preview (AI Studio free tier) through OmniRoute"
+        },
+        "gemini/gemini-3.1-flash-lite": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Gemini 3.1 Flash Lite (AI Studio free tier) through OmniRoute"
+        },
+        "groq/openai/gpt-oss-120b": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "GPT-OSS 120B (Groq free tier) through OmniRoute"
+        },
+        "groq/qwen/qwen3.8-27b": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Qwen3.8 27B (Groq free tier) through OmniRoute"
+        },
+        "kilo-gateway/kilo-auto/free": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Kilo Auto Free (Kilo Gateway free tier) through OmniRoute"
+        },
+        "kilo-gateway/nvidia/nemotron-3.5-lightning:free": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Nemotron 3.5 Lightning (Kilo Gateway free tier) through OmniRoute"
+        },
+        "marble-free": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Marble free combo (NVIDIA, Groq, Google AI Studio, Cohere, Kilo and Cloudflare free tiers, free)"
+        },
+        "nvidia/minimaxai/minimax-m3.1-flash": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "MiniMax M3.1 Flash (NVIDIA API catalog) through OmniRoute"
+        },
+        "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
+          "cost": {
+            "input": 0,
+            "output": 0
+          },
+          "name": "Nemotron 3 Ultra 550B (NVIDIA API catalog) through OmniRoute"
+        }
+      },
       "name": "OmniRoute",
+      "npm": "@ai-sdk/openai-compatible",
       "options": {
-        "baseURL": "http://omniroute:20129/v1",
-        "apiKey": "{file:/run/secrets/factory_omniroute_api_key}"
+        "apiKey": "{file:/run/secrets/factory_omniroute_api_key}",
+        "baseURL": "http://omniroute:20129/v1"
       },
       "whitelist": [
         "marble-free",
@@ -26,22 +124,9 @@
         "kilo-gateway/nvidia/nemotron-3.5-lightning:free",
         "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"
-      ],
-      "models": {
-        "marble-free": {"name": "Marble free combo (NVIDIA, Groq, Google AI Studio, Cohere, Kilo and Cloudflare free tiers, free)", "cost": {"input": 0, "output": 0}},
-        "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {"name": "Nemotron 3 Ultra 550B (NVIDIA API catalog) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "nvidia/minimaxai/minimax-m3.1-flash": {"name": "MiniMax M3.1 Flash (NVIDIA API catalog) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "groq/openai/gpt-oss-120b": {"name": "GPT-OSS 120B (Groq free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "groq/qwen/qwen3.8-27b": {"name": "Qwen3.8 27B (Groq free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "gemini/gemini-3-flash-preview": {"name": "Gemini 3 Flash Preview (AI Studio free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "gemini/gemini-3.1-flash-lite": {"name": "Gemini 3.1 Flash Lite (AI Studio free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "cohere/command-a-03-2025": {"name": "Command A (Cohere trial tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "cohere/command-r-plus-08-2024": {"name": "Command R Plus (Cohere trial tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "kilo-gateway/kilo-auto/free": {"name": "Kilo Auto Free (Kilo Gateway free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "kilo-gateway/nvidia/nemotron-3.5-lightning:free": {"name": "Nemotron 3.5 Lightning (Kilo Gateway free tier) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast": {"name": "Llama 3.3 70B (Cloudflare Workers AI free allocation) through OmniRoute", "cost": {"input": 0, "output": 0}},
-        "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct": {"name": "Qwen 2.5 Coder 32B (Cloudflare Workers AI free allocation) through OmniRoute", "cost": {"input": 0, "output": 0}}
-      }
+      ]
     }
-  }
+  },
+  "share": "disabled",
+  "small_model": "{file:/srv/marble/model}"
 }
