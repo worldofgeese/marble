@@ -40,7 +40,7 @@ BUNDLE = "openclaw.quadlets"
 REPO_NAME = "localhost/marble"
 # The files the image copies in; city config is applied, not built in.
 IMAGE_FILES = [CONTAINERFILE, "marble/entrypoint.sh", "marble/supervisor.toml", "marble/known_hosts",
-               "marble/ssh_config", "marble/gh"]
+               "marble/ssh_config", "marble/gh", "marble/sharp-search-mcp"]
 BUILD_TIMEOUT = 240
 
 

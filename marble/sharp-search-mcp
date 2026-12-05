@@ -1,2 +1,2 @@
 #!/bin/sh
-exec ssh -o BatchMode=yes -o ConnectTimeout=10 host podman run -i --rm ghcr.io/belluxx/sharp-search-mcp "$@"
+exec ssh -o BatchMode=yes -o ConnectTimeout=10 host podman run -i --rm --pull=newer ghcr.io/belluxx/sharp-search-mcp "$@"
