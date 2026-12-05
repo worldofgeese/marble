@@ -94,7 +94,7 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, baselines_path=BASELINE
         if p.get("port"):
             cmd += ["-p", str(p["port"])]
         if os_kind == "windows":
-            cmd += [target, 'powershell -NoProfile -Command "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name,CPU,WorkingSet64 | ConvertTo-Json"']
+            cmd += [target, 'powershell -NoProfile -Command "$cores=(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors; Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object {$_.Name -notin @(\"_Total\",\"Idle\")} | Sort-Object PercentProcessorTime -Descending | Select-Object -First 10 @{N=\"Name\";E={$_.Name}},@{N=\"CPU\";E={[math]::Round($_.PercentProcessorTime/$cores,1)}},@{N=\"WorkingSet64\";E={$_.WorkingSetPrivate}} | ConvertTo-Json"']
         else:
             cmd += [target, "ps -eo comm,%cpu,%mem --sort=-%cpu | head -n 11"]
         try:

@@ -70,6 +70,34 @@ def check_tls_expiries(certs, now=None, warn_days=21):
     return alerts
 
 
+PSEUDO_FS = {"overlay", "composefs", "squashfs", "tmpfs", "devtmpfs"}
+
+
+def parse_df_warning(host, df_output, threshold=85):
+    """Parse `df -PT / /var` output, preferring writable /var over read-only ostree/composefs /."""
+    candidates = []
+    for line in (df_output or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 7:
+            continue
+        fs_type = parts[1].lower()
+        if fs_type in PSEUDO_FS:
+            continue
+        try:
+            pct = int(parts[5].rstrip("%"))
+        except ValueError:
+            continue
+        mount = parts[6]
+        candidates.append((mount, pct))
+    if not candidates:
+        return None
+    # Prefer /var if present (ostree/Silverblue/Bazzite), else highest usage mount
+    mount, pct = max(candidates, key=lambda item: (item[0] == "/var", item[1]))
+    if pct >= threshold:
+        return {"host": host, "mount": mount, "used_pct": pct}
+    return None
+
+
 STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
 STATE_OUT = Path("/srv/marble/state/dominion-whisper.json")
 
@@ -91,14 +119,13 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT):
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
         if p.get("port"):
             cmd += ["-p", str(p["port"])]
-        cmd += [target, "df -P / | tail -n 1"]
+        cmd += [target, "df -PT / /var 2>/dev/null || df -PT /"]
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            parts = res.stdout.strip().split()
-            if res.returncode == 0 and len(parts) >= 5:
-                pct = int(parts[4].rstrip("%"))
-                if pct >= 85:
-                    disk_warnings.append({"host": p["host"], "mount": "/", "used_pct": pct})
+            if res.returncode == 0:
+                warning = parse_df_warning(p["host"], res.stdout)
+                if warning:
+                    disk_warnings.append(warning)
         except (subprocess.SubprocessError, OSError, ValueError):
             continue
 

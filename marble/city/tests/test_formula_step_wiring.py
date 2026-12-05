@@ -118,5 +118,22 @@ class TestFormulaStepWiring(unittest.TestCase):
         self.assertEqual(found[0]["model_id"], "foo/bar:free")
 
 
+    def test_dominion_whisper_skips_composefs_root(self):
+        dw = _load(STEPS_DIR / "dominion-whisper.py", "dominion_whisper_df_test")
+        df_ok = (
+            "Filesystem     Type    1024-blocks      Used Available Capacity Mounted on\n"
+            "composefs      overlay        6800      6800         0     100% /\n"
+            "/dev/nvme0n1p4 xfs       243554268 113279392 130274876      47% /var\n"
+        )
+        self.assertIsNone(dw.parse_df_warning("loving-kypris", df_ok))
+        df_warn = (
+            "Filesystem     Type    1024-blocks      Used Available Capacity Mounted on\n"
+            "composefs      overlay        6800      6800         0     100% /\n"
+            "/dev/nvme0n1p4 xfs       243554268 220000000  23554268      91% /var\n"
+        )
+        w = dw.parse_df_warning("loving-kypris", df_warn)
+        self.assertEqual(w, {"host": "loving-kypris", "mount": "/var", "used_pct": 91})
+
+
 if __name__ == "__main__":
     unittest.main()
