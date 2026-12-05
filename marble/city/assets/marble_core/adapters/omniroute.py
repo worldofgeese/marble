@@ -138,12 +138,17 @@ class OmniRouteInferenceAdapter:
             store = secrets or FsSecretStore()
             if not store.get("factory_omniroute_api_key", env_var="OMNIROUTE_API_KEY"):
                 return None
+            resolved_url = (
+                base_url
+                or oc.get("provider", {}).get("omniroute", {}).get("options", {}).get("baseURL")
+                or "http://omniroute:20129/v1"
+            )
             return cls(
                 secrets=store,
                 candidate_models=models,
                 limits=limits,
-                base_url=base_url,
-                timeout_s=timeout_s,
+                base_url=resolved_url,
+                timeout=timeout_s,
             )
-        except Exception:
+        except (OSError, json.JSONDecodeError, KeyError, ValueError):
             return None

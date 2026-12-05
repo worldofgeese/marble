@@ -52,8 +52,9 @@ _CODE_TOKEN_RE = re.compile(
 
 
 def gc(*args):
+    cwd = None if os.environ.get("GC_CITY") else ("/srv/marble/city" if Path("/srv/marble/city").is_dir() else None)
     return subprocess.run(["gc", *args], check=True, capture_output=True, text=True,
-                          timeout=budget(GC_TIMEOUT)).stdout
+                          cwd=cwd, timeout=budget(GC_TIMEOUT)).stdout
 
 
 def failure(e):

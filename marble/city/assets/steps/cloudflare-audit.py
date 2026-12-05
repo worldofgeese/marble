@@ -52,4 +52,11 @@ def has_cf_cli():
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit_zones(), indent=2))
+    if not read_token():
+        print(json.dumps({
+            "ok": False,
+            "status": "no_token",
+            "detail": "No factory_cloudflare_api_token secret mounted; use cloudflare MCP or mount secret for REST zone audit.",
+        }, indent=2))
+    else:
+        print(json.dumps(audit_zones(), indent=2))

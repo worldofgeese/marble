@@ -153,5 +153,41 @@ class TestFormulaStepWiring(unittest.TestCase):
         self.assertEqual(failures, [], f"marble_core import failures: {failures}")
 
 
+
+    def test_omniroute_from_city_config_constructs_adapter(self):
+        """from_city_config() must construct an adapter (guards against kwarg/import regressions)."""
+        import sys
+        import tempfile
+        if str(CITY_DIR / "assets") not in sys.path:
+            sys.path.insert(0, str(CITY_DIR / "assets"))
+        from marble_core.adapters.omniroute import OmniRouteInferenceAdapter
+
+        class _FakeSecrets:
+            def get(self, name, *, env_var=None):
+                return "test-key" if name == "factory_omniroute_api_key" else None
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "opencode.json").write_text(json.dumps({
+                "provider": {
+                    "omniroute": {
+                        "whitelist": ["marble-free", "groq/openai/gpt-oss-120b"],
+                    }
+                }
+            }))
+            (root / "assets").mkdir()
+            (root / "assets" / "model-rank.json").write_text(json.dumps({
+                "limits": {"models": {"groq/openai/gpt-oss-120b": {"max_input": 131072}}}
+            }))
+            adapter = OmniRouteInferenceAdapter.from_city_config(
+                city_dir=root,
+                secrets=_FakeSecrets(),
+                timeout_s=15.0,
+            )
+            self.assertIsNotNone(adapter)
+            self.assertEqual(adapter._timeout, 15.0)
+            self.assertEqual(adapter._models, ["groq/openai/gpt-oss-120b"])
+            self.assertEqual(adapter._base_url, "http://omniroute:20129/v1")
+
 if __name__ == "__main__":
     unittest.main()
