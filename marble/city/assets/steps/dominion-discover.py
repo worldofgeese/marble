@@ -39,7 +39,7 @@ def discover_peers(fleet=None, ts_status=None, ssh_probe=None):
 def default_ssh_probe(peer):
     if peer.get('transport') == 'adb' or peer.get('os') == 'android':
         serial = peer.get('adb_serial') or peer['host']
-        return AdbPeerAdapter().run(serial, 'getprop ro.product.model', timeout_s=8.0).ok
+        return AdbPeerAdapter().run(serial, 'getprop ro.product.model', timeout=8.0).ok
     target = f"{peer['user']}@{peer['host']}" if peer.get("user") else peer["host"]
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
     if peer.get("port"):
@@ -66,6 +66,34 @@ def fetch_tailscale_status():
     return "{}"
 
 
+STATE_FILE = Path("/srv/marble/state/dominion-peers.json")
+
+
+def run_step(ts_status=None, ssh_probe=default_ssh_probe, state_file=STATE_FILE):
+    ts_out = fetch_tailscale_status() if ts_status is None else ts_status
+    data = discover_peers(ts_status=ts_out, ssh_probe=ssh_probe)
+    try:
+        Path(state_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(state_file).write_text(json.dumps(data, indent=2) + "\n")
+    except OSError:
+        pass
+    peers = data.get("peers") or []
+    online = [p["host"] for p in peers if p.get("online")]
+    reachable = [p["host"] for p in peers if p.get("reachable")]
+    summary = (
+        f"Discovered {len(peers)} personal peers ({len(online)} online, "
+        f"{len(reachable)} reachable: {', '.join(reachable) or 'none'})."
+    )
+    return {
+        "outcome": "pass",
+        "summary": summary,
+        "metadata": {
+            "marble.dominion_online": str(len(online)),
+            "marble.dominion_reachable": ",".join(reachable),
+        },
+        "root_metadata": {},
+    }
+
+
 if __name__ == "__main__":
-    ts_out = fetch_tailscale_status()
-    print(json.dumps(discover_peers(ts_status=ts_out, ssh_probe=default_ssh_probe), indent=2))
+    print(json.dumps(run_step()))

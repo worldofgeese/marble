@@ -1,5 +1,6 @@
 [order]
 description = "Daily Tailnet Dominion Patrol (native Gas City formula dispatch)"
-gate = "cooldown"
+trigger = "cooldown"
 interval = "24h"
 formula = "marble-dominion-patrol"
+schema = 1

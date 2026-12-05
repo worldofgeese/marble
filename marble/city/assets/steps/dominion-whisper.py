@@ -2,6 +2,8 @@
 """Predictive Failure Whisperer: SMART/NVMe wear, disk linear regression, TLS expiry (Phase 14)."""
 import json
 import sys
+import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
@@ -66,3 +68,75 @@ def check_tls_expiries(certs, now=None, warn_days=21):
         if days <= warn_days:
             alerts.append({"host": c.get("host"), "days_left": days, "not_after": exp})
     return alerts
+
+
+STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
+STATE_OUT = Path("/srv/marble/state/dominion-whisper.json")
+
+
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT):
+    import importlib.util
+    import subprocess
+
+    peers = []
+    try:
+        peers = (json.loads(Path(peers_file).read_text()).get("peers") or [])
+    except (OSError, ValueError):
+        pass
+    disk_warnings = []
+    for p in peers:
+        if not p.get("reachable") or p.get("os") not in ("linux", "synology-dsm"):
+            continue
+        target = f"{p['user']}@{p['host']}" if p.get("user") else p["host"]
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+        if p.get("port"):
+            cmd += ["-p", str(p["port"])]
+        cmd += [target, "df -P / | tail -n 1"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            parts = res.stdout.strip().split()
+            if res.returncode == 0 and len(parts) >= 5:
+                pct = int(parts[4].rstrip("%"))
+                if pct >= 85:
+                    disk_warnings.append({"host": p["host"], "mount": "/", "used_pct": pct})
+        except (subprocess.SubprocessError, OSError, ValueError):
+            continue
+
+    renewal_alerts = []
+    try:
+        pb_path = Path(__file__).resolve().parent / "porkbun.py"
+        spec = importlib.util.spec_from_file_location("porkbun", pb_path)
+        pb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pb)
+        res = pb.call_api("domain/listAll", dry_run=False)
+        if res.get("status") == "SUCCESS":
+            renewal_alerts = pb.check_renewals(res.get("domains") or [])
+    except Exception:
+        pass
+
+    report = {
+        "disk_warnings": disk_warnings,
+        "renewal_alerts": renewal_alerts,
+    }
+    try:
+        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_file).write_text(json.dumps(report, indent=2) + "\n")
+    except OSError:
+        pass
+    summary = (
+        f"Predictive whisper: {len(disk_warnings)} disk warning(s), "
+        f"{len(renewal_alerts)} domain renewal alert(s)."
+    )
+    return {
+        "outcome": "pass",
+        "summary": summary,
+        "metadata": {
+            "marble.whisper_disk_warnings": str(len(disk_warnings)),
+            "marble.whisper_renewal_alerts": str(len(renewal_alerts)),
+        },
+        "root_metadata": {},
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_step()))

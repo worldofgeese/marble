@@ -1,5 +1,6 @@
 [order]
 description = "Weekly patrol for new Gas City features to nativemaxx Marble and retire brittle scripts"
-gate = "cron"
+trigger = "cron"
 schedule = "0 6 * * 1"
 formula = "marble-gascity-nativemaxx"
+schema = 1

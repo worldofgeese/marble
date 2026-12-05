@@ -1,0 +1,122 @@
+"""Mechanical fitness guards for formula marble.step wiring, dominion-discover ADB probe, porkbun CLI, and dolt log trim."""
+import importlib.util
+import io
+import json
+import re
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+CITY_DIR = Path(__file__).resolve().parents[1]
+FORMULAS_DIR = CITY_DIR / "formulas"
+STEPS_DIR = CITY_DIR / "assets" / "steps"
+ASSETS_DIR = CITY_DIR / "assets"
+
+
+def _load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestFormulaStepWiring(unittest.TestCase):
+    def test_every_formula_marble_step_exists_and_is_executable(self):
+        missing = []
+        no_main = []
+        for toml in sorted(FORMULAS_DIR.glob("*.toml")):
+            for m in re.finditer(r'"marble\.step"\s*=\s*"([^"]+)"', toml.read_text()):
+                step = m.group(1)
+                script = STEPS_DIR / f"{step}.py"
+                if not script.is_file():
+                    missing.append(f"{toml.name} -> {step}")
+                elif '__name__ == "__main__"' not in script.read_text() and "__name__ == '__main__'" not in script.read_text():
+                    no_main.append(f"{toml.name} -> {step}.py")
+        self.assertEqual(missing, [], f"Formula marble.step scripts missing: {missing}")
+        self.assertEqual(no_main, [], f"Formula marble.step scripts missing __main__: {no_main}")
+
+    def test_dominion_discover_adb_probe_uses_timeout_kwarg(self):
+        dd = _load(STEPS_DIR / "dominion-discover.py", "dominion_discover_test")
+        seen = {}
+
+        class FakeAdapter:
+            def run(self, serial, command, *, timeout=15.0):
+                seen["serial"] = serial
+                seen["timeout"] = timeout
+                return type("R", (), {"ok": True})()
+
+        with mock.patch.object(dd, "AdbPeerAdapter", return_value=FakeAdapter()):
+            ok = dd.default_ssh_probe({"host": "pixel-fold", "os": "android", "transport": "adb", "adb_serial": "100.73.45.32:5555"})
+        self.assertTrue(ok)
+        self.assertEqual(seen["serial"], "100.73.45.32:5555")
+        self.assertEqual(seen["timeout"], 8.0)
+
+    def test_porkbun_skips_long_expired_or_inactive_domains(self):
+        pb = _load(STEPS_DIR / "porkbun.py", "porkbun_test")
+        now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        alerts = pb.check_renewals([
+            {"domain": "old.party", "expireDate": "2022-07-30 10:41:53", "autoRenew": "0"},
+            {"domain": "inactive.dev", "status": "EXPIRED", "expireDate": "2026-12-10 00:00:00", "autoRenew": "0"},
+            {"domain": "soon.dev", "status": "ACTIVE", "expireDate": "2026-12-20 00:00:00", "autoRenew": "0"},
+        ], now=now)
+        self.assertEqual([a["domain"] for a in alerts], ["soon.dev"])
+
+    def test_porkbun_cli_renewals_outputs_json(self):
+        pb = _load(STEPS_DIR / "porkbun.py", "porkbun_cli_test")
+        fake = {"status": "SUCCESS", "domains": [{"domain": "a.dev", "expireDate": "2027-06-01 00:00:00", "autoRenew": "1"}]}
+        buf = io.StringIO()
+        with mock.patch.object(pb, "call_api", return_value=fake), redirect_stdout(buf):
+            rc = pb.main(["renewals"])
+        self.assertEqual(rc, 0)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["status"], "SUCCESS")
+        self.assertEqual(out["alerts"], [])
+
+    def test_dominion_report_builds_summary(self):
+        dr = _load(STEPS_DIR / "dominion-report.py", "dominion_report_test")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "dominion-peers.json").write_text(json.dumps({"peers": [{"host": "mahakala", "reachable": True}]}))
+            (p / "dominion-whisper.json").write_text(json.dumps({"disk_warnings": [], "renewal_alerts": []}))
+            (p / "dominion-topgrade.json").write_text(json.dumps({"results": [{"host": "mahakala", "status": "upgraded"}]}))
+            (p / "dominion-profile.json").write_text(json.dumps({"sampled": ["mahakala"], "anomalies": []}))
+            text, notable = dr.build_summary(state_dir=p)
+            self.assertTrue(notable)
+            self.assertIn("mahakala", text)
+
+    def test_dolt_log_trim_truncates_oversized_and_cleans_stale(self):
+        dlt = _load(ASSETS_DIR / "dolt-log-trim.py", "dolt_log_trim_test")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "proxy.log").write_bytes(b"x" * 200)
+            (p / "server.log").write_bytes(b"y" * 50)
+            (p / "proxy-child.pid.stale-123").write_text("123")
+            res = dlt.trim_dolt_logs(dolt_dir=p, max_bytes=100)
+            self.assertEqual(res["truncated"], ["proxy.log"])
+            self.assertEqual(res["removed_stale"], 1)
+            self.assertEqual((p / "proxy.log").stat().st_size, 0)
+            self.assertEqual((p / "server.log").stat().st_size, 50)
+
+    def test_free_tier_scout_openrouter_fallback(self):
+        fts = _load(ASSETS_DIR / "free-tier-scout.py", "free_tier_scout_test")
+        payload = json.dumps({"data": [
+            {"id": "foo/bar:free", "name": "Foo Bar", "context_length": 131072},
+            {"id": "small/model:free", "name": "Small", "context_length": 8192},
+            {"id": "paid/model", "name": "Paid", "context_length": 200000},
+        ]}).encode()
+
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return payload
+
+        found = fts.fetch_openrouter_free_models(opener=lambda req, timeout=15: FakeResp())
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["model_id"], "foo/bar:free")
+
+
+if __name__ == "__main__":
+    unittest.main()

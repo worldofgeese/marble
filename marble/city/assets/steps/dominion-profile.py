@@ -66,3 +66,65 @@ def save_baselines(data, path=BASELINES_FILE):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, indent=2) + "\n")
+
+
+STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
+STATE_OUT = Path("/srv/marble/state/dominion-profile.json")
+
+
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, baselines_path=BASELINES_FILE):
+    import subprocess
+
+    peers = []
+    try:
+        peers = json.loads(Path(peers_file).read_text()).get("peers") or []
+    except (OSError, ValueError):
+        pass
+    baselines = load_baselines(baselines_path)
+    all_anomalies = []
+    sampled = []
+    for p in peers:
+        if not p.get("reachable"):
+            continue
+        os_kind = p.get("os", "linux")
+        if os_kind not in ("linux", "synology-dsm", "windows"):
+            continue
+        target = f"{p['user']}@{p['host']}" if p.get("user") else p["host"]
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+        if p.get("port"):
+            cmd += ["-p", str(p["port"])]
+        if os_kind == "windows":
+            cmd += [target, 'powershell -NoProfile -Command "Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name,CPU,WorkingSet64 | ConvertTo-Json"']
+        else:
+            cmd += [target, "ps -eo comm,%cpu,%mem --sort=-%cpu | head -n 11"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if res.returncode != 0:
+                continue
+            procs = parse_windows_procs(res.stdout) if os_kind == "windows" else parse_linux_ps(res.stdout)
+            anomalies, new_base = detect_anomalies(p["host"], procs, baselines)
+            baselines[p["host"]] = new_base
+            all_anomalies.extend(anomalies)
+            sampled.append(p["host"])
+        except (subprocess.SubprocessError, OSError):
+            continue
+    try:
+        save_baselines(baselines, baselines_path)
+        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_file).write_text(json.dumps({"sampled": sampled, "anomalies": all_anomalies}, indent=2) + "\n")
+    except OSError:
+        pass
+    summary = f"Profiled {len(sampled)} peer(s) ({', '.join(sampled) or 'none'}); {len(all_anomalies)} CPU anomalies."
+    return {
+        "outcome": "pass",
+        "summary": summary,
+        "metadata": {
+            "marble.profile_sampled": ",".join(sampled),
+            "marble.profile_anomalies": str(len(all_anomalies)),
+        },
+        "root_metadata": {},
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(run_step()))

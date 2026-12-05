@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,6 +76,40 @@ def run_ketch_search(query, runner=subprocess.run):
         return []
 
 
+
+def fetch_openrouter_free_models(opener=urllib.request.urlopen):
+    """Fallback zero-dependency probe of OpenRouter's public :free catalog."""
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/models",
+            headers={"User-Agent": "marble-free-tier-scout/1.0"},
+        )
+        with opener(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    found = []
+    for m in data.get("data") or []:
+        mid = str(m.get("id") or "")
+        if not mid.endswith(":free"):
+            continue
+        ctx = int(m.get("context_length") or 0)
+        if ctx < MIN_CONTEXT:
+            continue
+        found.append({
+            "title": f"{m.get('name') or mid} ({ctx // 1000}k ctx)",
+            "source": "openrouter-catalog",
+            "urls": [f"https://openrouter.ai/{mid}"],
+            "model_id": mid,
+            "context_length": ctx,
+            "found_at": now_iso,
+            "zero_spend_verified": True,
+        })
+    found.sort(key=lambda c: c.get("context_length", 0), reverse=True)
+    return found[:25]
+
+
 def main():
     tools = detect_tools()
     posts = []
@@ -83,6 +118,8 @@ def main():
             posts.extend(run_ketch_search(f"site:reddit.com/r/{sub} free openai compatible api"))
         posts.extend(run_ketch_search("free openai compatible llm api no credit card 2026"))
     candidates = extract_candidates(posts)
+    if not candidates:
+        candidates.extend(fetch_openrouter_free_models())
     report = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "tools_available": tools,

@@ -65,6 +65,41 @@ def run_shepherd(peers, runner=None):
     return {"results": results, "all_ok": all(r.get("ok") for r in results)}
 
 
+STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
+STATE_OUT = Path("/srv/marble/state/dominion-topgrade.json")
+
+
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, runner=None):
+    peers = []
+    try:
+        peers = json.loads(Path(peers_file).read_text()).get("peers") or []
+    except (OSError, ValueError):
+        fleet = json.loads((Path(__file__).resolve().parents[1] / "tailnet-fleet.json").read_text())
+        peers = fleet.get("peers") or []
+    # Only attempt topgrade on peers verified reachable during discover
+    eligible = [p for p in peers if p.get("reachable", True)]
+    res = run_shepherd(eligible, runner=runner)
+    try:
+        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_file).write_text(json.dumps(res, indent=2) + "\n")
+    except OSError:
+        pass
+    upgraded = [r["host"] for r in res["results"] if r.get("status") == "upgraded"]
+    failed = [r["host"] for r in res["results"] if r.get("status") == "failed"]
+    summary = (
+        f"Topgrade shepherd: {len(upgraded)} upgraded ({', '.join(upgraded) or 'none'}), "
+        f"{len(failed)} failed ({', '.join(failed) or 'none'})."
+    )
+    return {
+        "outcome": "pass" if res["all_ok"] else "fail",
+        "summary": summary,
+        "metadata": {
+            "marble.topgrade_upgraded": ",".join(upgraded),
+            "marble.topgrade_failed": ",".join(failed),
+        },
+        "root_metadata": {},
+    }
+
+
 if __name__ == "__main__":
-    fleet = json.loads((Path(__file__).resolve().parents[1] / "tailnet-fleet.json").read_text())
-    print(json.dumps(run_shepherd(fleet.get("peers") or []), indent=2))
+    print(json.dumps(run_step()))
