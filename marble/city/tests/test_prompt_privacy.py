@@ -60,6 +60,8 @@ def prompt_files():
     files += list(CITY.glob("agents/*/agent.toml"))
     files += list(CITY.glob("formulas/*.toml"))
     files.append(REPO / "AGENTS.md")
+    files.append(REPO / "docs" / "ARCHITECTURE.md")
+    files += list((REPO / "docs" / "runbooks").glob("*.md"))
     return sorted(path for path in files if path.is_file())
 
 

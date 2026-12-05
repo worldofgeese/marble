@@ -135,8 +135,8 @@ through the migration workflow, which is not built yet. Before the nightly updat
 (pre-update), prefer holds, backups and reading what the updates bring. Start no migration or
 deletion after 23:15 UTC.
 
-For each change, find the files in `/srv/marble/openclaw-config` that hold it (grep
-`AGENTS.md` and `openclaw.quadlets`), and write its check: one shell command that runs on
+For each change, find the files in `/srv/marble/openclaw-config` that hold it (check
+`AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/runbooks/`, and `openclaw.quadlets`), and write its check: one shell command that runs on
 loving-kypris and exits 0 only when the change works, and that tests behaviour, not whether a
 unit is running (the deploy step tests that). For example
 `test "$(podman logs --since 10m foo 2>&1 | grep -c 'the pattern')" -eq 0` or

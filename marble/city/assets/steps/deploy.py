@@ -84,7 +84,7 @@ CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 try:
     from checks.classify import ALWAYS_ALLOWED  # noqa: E402
 except Exception:
-    ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
+    ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
 
 
 def worktree_identity():

@@ -103,7 +103,7 @@
       "evidence": [
         {
           "kind": "repo-note",
-          "path": "AGENTS.md",
+          "path": "docs/runbooks/joshu.md",
           "quote": "If a release requires a data migration, migrate the volume before restarting."
         }
       ],

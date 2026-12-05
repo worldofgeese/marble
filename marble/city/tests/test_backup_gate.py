@@ -404,6 +404,10 @@ class DeployWiringTest(unittest.TestCase):
         self.after = self.before.replace("RUN_MIGRATIONS=1", "RUN_MIGRATIONS=0")
         (self.worktree / "openclaw.quadlets").write_text(self.after)
         (self.worktree / "AGENTS.md").write_text((REPO / "AGENTS.md").read_text())
+        (self.worktree / "docs" / "runbooks").mkdir(parents=True, exist_ok=True)
+        (self.worktree / "docs" / "runbooks" / "joshu.md").write_text(
+            (REPO / "docs" / "runbooks" / "joshu.md").read_text()
+        )
         self.starts = {}
         self.history = added(SINCE, self.before)
         self.patches = [mock.patch.object(deploy, "WORKTREE", str(self.worktree)),

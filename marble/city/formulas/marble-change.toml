@@ -54,14 +54,15 @@ write that text into the files word for word. The exact text wins over the plan.
 Files: {files}. Units: {units}. After this step, the pass deploys the change and runs
 its check on loving-kypris: `{check}`
 
-1. Read the `AGENTS.md` sections the change needs (`grep -n` in
-   `/srv/marble/openclaw-config/AGENTS.md`).
+1. Read `/srv/marble/openclaw-config/AGENTS.md` (invariants + doc map) and open
+   only the relevant `docs/ARCHITECTURE.md` or `docs/runbooks/<service>.md`.
 2. Find the worktree path in the prepare step's `marble.worktree_path` metadata.
    If the prepare step did not close with `gc.outcome=pass`, or has no
    `marble.worktree_path`, stop: make no commit anywhere and close this bead with
    `gc.outcome=skipped` and the reason. Never use a worktree another pass left.
-   Make the change there, in the files above. Update `AGENTS.md` when the change
-   alters what it says. Never edit the shared clone for this change.
+   Make the change there, in the files above. Update `AGENTS.md`, `docs/ARCHITECTURE.md`,
+   or the matching `docs/runbooks/<service>.md` when the change alters what it says.
+   Never edit the shared clone for this change.
 3. Commit it there as one commit: `git -C <worktree path> add <files>` and
    `git -C <worktree path> commit -m '<type>(<scope>): <what changed>' -m '<the plan>' -m 'Marble-Change: {pass}/{change_id}'`.
    Each `-m` is its own paragraph, so the plan reaches the commit body and the

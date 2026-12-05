@@ -130,7 +130,7 @@ BACKUP_GATE = ASSETS / "backup_gate.py"
 # backup gate gets less: a gate that does not answer in time refuses nothing here.
 GATE_TIMEOUT = 35
 # Shared files every change may touch even while another agent claims them.
-ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md"}
+ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
 PASSES = Path(os.environ.get("MARBLE_PASSES") or "/srv/marble/passes")
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 REPO = Path(os.environ.get("MARBLE_REPO") or "/srv/marble/openclaw-config")
