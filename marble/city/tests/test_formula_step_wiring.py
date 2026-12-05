@@ -135,5 +135,23 @@ class TestFormulaStepWiring(unittest.TestCase):
         self.assertEqual(w, {"host": "loving-kypris", "mount": "/var", "used_pct": 91})
 
 
+    def test_all_marble_core_modules_import_cleanly(self):
+        import importlib
+        import sys
+        if str(ASSETS_DIR) not in sys.path:
+            sys.path.insert(0, str(ASSETS_DIR))
+        core_root = ASSETS_DIR / "marble_core"
+        failures = []
+        for py in sorted(core_root.rglob("*.py")):
+            if py.name == "__init__.py":
+                continue
+            mod = ".".join(py.relative_to(ASSETS_DIR).with_suffix("").parts)
+            try:
+                importlib.import_module(mod)
+            except Exception as exc:
+                failures.append(f"{mod}: {type(exc).__name__}: {exc}")
+        self.assertEqual(failures, [], f"marble_core import failures: {failures}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -54,13 +54,17 @@ def run_step(state_dir=STATE_DIR):
     sent = False
     if notable or os.environ.get("MARBLE_FORCE_REPORT") == "1":
         try:
-            assets_dir = str(Path(__file__).resolve().parents[1])
-            if assets_dir not in sys.path:
-                sys.path.insert(0, assets_dir)
-            import telegram_send  # type: ignore
-            if hasattr(telegram_send, "send"):
-                telegram_send.send(text)
-                sent = True
+            import importlib.util
+            relay_path = Path(__file__).resolve().parents[1] / "telegram-relay.py"
+            token_path = Path("/run/secrets/factory_telegram_bot_token")
+            if relay_path.is_file() and token_path.is_file():
+                spec = importlib.util.spec_from_file_location("telegram_relay", relay_path)
+                relay = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(relay)
+                token = token_path.read_text().strip()
+                if token and hasattr(relay, "send"):
+                    relay.send(token, text, silent=True)
+                    sent = True
         except Exception:
             pass
     return {

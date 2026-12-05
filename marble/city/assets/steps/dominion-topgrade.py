@@ -34,6 +34,9 @@ def parse_topgrade_output(returncode, stdout, stderr=""):
         s = line.strip()
         if s.endswith(": FAILED") or "FAILED:" in s:
             failed_steps.append(s)
+    low = combined.lower()
+    if returncode in (127, 9009) or "command not found" in low or "is not recognized" in low:
+        return {"ok": True, "status": "skipped", "failures": [], "reason": "topgrade not installed"}
     if returncode == 0 and not failed_steps:
         return {"ok": True, "status": "upgraded", "failures": []}
     return {

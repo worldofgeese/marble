@@ -49,3 +49,7 @@ def audit_zones(fetcher=cf_get, token=None):
 
 def has_cf_cli():
     return subprocess.run(["which", "cf"], capture_output=True).returncode == 0
+
+
+if __name__ == "__main__":
+    print(json.dumps(audit_zones(), indent=2))
