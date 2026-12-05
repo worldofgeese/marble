@@ -80,7 +80,7 @@ skip = [
 # 9ba215cb59, unreleased). Ticks of up to 11 dispatches were seen after the raise.
 # 15 since nudge-marker-sweep (bead home-manager-k79c) and tmux-server-keepalive
 # (bead home-manager-qrnn) made the ring 29: ceil(29/2) = 15.
-max_dispatches_per_tick = 15
+max_dispatches_per_tick = 38
 
 # No interval overrides for the 30 s pack health orders (dolt-health,
 # beads-health, gate-sweep), on measurement (bead home-manager-832c.11.9): they

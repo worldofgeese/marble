@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Weekly Free-Tier LLM Scavenger using sharp-search, ketch, and agent-browser (Phase 13)."""
+"""Weekly Free-Tier LLM Scavenger powered by ketch, sharp-search-mcp, and agent-browser (Phase 13)."""
 import json
-import os
 import re
 import subprocess
 import sys
@@ -19,7 +18,7 @@ MIN_OUTPUT = 32000
 SUBREDDITS = ("LocalLLaMA", "opencode", "AI_Agents")
 PAID_KEYWORDS = ("credit card required", "billing required", "paid only", "deposit required", "no free tier")
 FREE_SIGNALS = ("free tier", "free api", "openai-compatible", "openai compatible", "0/m", "free inference", "free models")
-URL_RE = re.compile(r"https?://[^\s)\"'>]+")
+URL_RE = re.compile(r"https?://[^\s)\"'>\]]+")
 
 
 def is_zero_spend_candidate(text):
@@ -37,7 +36,7 @@ def extract_candidates(posts):
     seen = set()
     candidates = []
     for p in posts or []:
-        blob = f"{p.get('title', '')}\n{p.get('body', '')}\n{p.get('url', '')}"
+        blob = f"{p.get('title', '')}\n{p.get('body', '')}\n{p.get('snippet', '')}\n{p.get('url', '')}"
         if not is_zero_spend_candidate(blob):
             continue
         urls = [u.rstrip(".,;:") for u in URL_RE.findall(blob)]
@@ -47,7 +46,7 @@ def extract_candidates(posts):
         seen.add(key)
         candidates.append({
             "title": p.get("title", "")[:160],
-            "source": p.get("subreddit") or p.get("source") or "web",
+            "source": p.get("subreddit") or p.get("source") or "ketch",
             "urls": urls[:5],
             "found_at": datetime.now(timezone.utc).isoformat(),
             "zero_spend_verified": True,
@@ -57,14 +56,14 @@ def extract_candidates(posts):
 
 def detect_tools():
     tools = {}
-    for name in ("sharp-search", "ketch", "agent-browser"):
+    for name in ("ketch", "sharp-search-mcp", "agent-browser"):
         tools[name] = subprocess.run(["which", name], capture_output=True).returncode == 0
     return tools
 
 
-def run_sharp_search(query, runner=subprocess.run):
+def run_ketch_search(query, runner=subprocess.run):
     res = runner(
-        ["sharp-search", "--json", query],
+        ["ketch", "search", "--json", query],
         capture_output=True, text=True, timeout=30, check=False,
     )
     if res.returncode != 0 or not res.stdout.strip():
@@ -79,22 +78,23 @@ def run_sharp_search(query, runner=subprocess.run):
 def main():
     tools = detect_tools()
     posts = []
-    if tools.get("sharp-search"):
+    if tools.get("ketch"):
         for sub in SUBREDDITS:
-            posts.extend(run_sharp_search(f"site:reddit.com/r/{sub} free openai compatible api"))
+            posts.extend(run_ketch_search(f"site:reddit.com/r/{sub} free openai compatible api"))
+        posts.extend(run_ketch_search("free openai compatible llm api no credit card 2026"))
     candidates = extract_candidates(posts)
     report = {
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "tools_available": tools,
         "candidate_count": len(candidates),
-        "candidates": candidates,
+        "candidates": candidates[:50],
     }
     try:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(json.dumps(report, indent=2) + "\n")
     except OSError:
         pass
-    print(json.dumps(report))
+    print(json.dumps({"tools_available": tools, "candidate_count": len(candidates)}))
     return 0
 
 

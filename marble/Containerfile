@@ -11,7 +11,7 @@ FROM docker.io/library/debian:trixie-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq lsof openssh-client procps python3 tmux util-linux \
+      ca-certificates chromium curl git jq lsof openssh-client procps python3 tmux util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 # Upstream release archives, each checked against its SHA-256 (the GitHub
@@ -41,6 +41,10 @@ ARG FJ_EX_VERSION=0.1.12
 ARG FJ_EX_SHA256=9c3c65f722bbc5c8ca0837d59c1b8563520d31acec6bdaa6d836e84f8d5f2185
 ARG GH_VERSION=2.106.1
 ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG KETCH_VERSION=0.22.0
+ARG KETCH_SHA256=ce1f7e2959aa2c43ade46a34b531f8701381d882c7255f430e71ebc3cb14e503
+ARG AGENT_BROWSER_VERSION=0.45.0
+ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
 
 RUN set -eu; cd /tmp; \
     fetch() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }; \
@@ -51,13 +55,16 @@ RUN set -eu; cd /tmp; \
     fetch fj.tgz "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v${FJ_VERSION}/forgejo-cli-x86_64-linux.tar.gz" "$FJ_SHA256"; \
     fetch fj-ex.tgz "https://github.com/JKamsker/forgejo-cli-ex/releases/download/v${FJ_EX_VERSION}/fj-ex-linux-x86_64.tar.gz" "$FJ_EX_SHA256"; \
     fetch gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256"; \
+    fetch ketch.tgz "https://github.com/1broseidon/ketch/releases/download/v${KETCH_VERSION}/ketch_${KETCH_VERSION}_linux_x86_64.tar.gz" "$KETCH_SHA256"; \
+    fetch agent-browser "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64" "$AGENT_BROWSER_SHA256"; \
     tar -xzf gc.tgz gc; tar -xzf bd.tgz bd; tar -xzf dolt.tgz dolt-linux-amd64/bin/dolt; \
     tar -xzf opencode.tgz opencode; tar -xzf fj.tgz fj; tar -xzf fj-ex.tgz fj-ex; \
     tar -xzf gh.tgz "gh_${GH_VERSION}_linux_amd64/bin/gh"; \
-    install -m 0755 gc bd dolt-linux-amd64/bin/dolt opencode fj fj-ex /usr/local/bin/; \
+    tar -xzf ketch.tgz ketch; \
+    install -m 0755 gc bd dolt-linux-amd64/bin/dolt opencode fj fj-ex ketch agent-browser /usr/local/bin/; \
     install -D -m 0755 "gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/libexec/gh; \
     rm -rf /tmp/*; \
-    gc version; bd --version; dolt version; opencode --version; fj version; fj-ex --version; /usr/local/libexec/gh --version
+    gc version; bd --version; dolt version; opencode --version; fj version; fj-ex --version; /usr/local/libexec/gh --version; ketch --version; agent-browser --version
 
 # A real account: the supervisor, Dolt and OpenCode resolve HOME through passwd.
 # The two named volumes copy up these directories' ownership when created.
@@ -70,6 +77,7 @@ COPY ssh_config /etc/ssh/ssh_config.d/50-marble.conf
 # Executable bits come from git.
 COPY entrypoint.sh /usr/local/bin/marble-entrypoint
 COPY gh /usr/local/bin/gh
+COPY sharp-search-mcp /usr/local/bin/sharp-search-mcp
 
 LABEL org.marble.gascity.commit="${GC_COMMIT}"
 ENV LANG=C.UTF-8 GC_SUPERVISOR_LOG_TEE=0

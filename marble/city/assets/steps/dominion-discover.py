@@ -66,9 +66,20 @@ def default_ssh_probe(peer):
         return False
 
 
+def fetch_tailscale_status():
+    for cmd in (
+        ["tailscale", "status", "--json"],
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "host", "tailscale status --json"],
+    ):
+        try:
+            out = subprocess.check_output(cmd, text=True, timeout=15)
+            if out.strip().startswith("{"):
+                return out
+        except (subprocess.SubprocessError, OSError):
+            continue
+    return "{}"
+
+
 if __name__ == "__main__":
-    try:
-        ts_out = subprocess.check_output(["tailscale", "status", "--json"], text=True, timeout=10)
-    except (subprocess.SubprocessError, OSError):
-        ts_out = "{}"
+    ts_out = fetch_tailscale_status()
     print(json.dumps(discover_peers(ts_status=ts_out, ssh_probe=default_ssh_probe), indent=2))
