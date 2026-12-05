@@ -35,8 +35,15 @@ def call_api(endpoint, payload=None, *, api_key=None, secret_key=None,
             raise GuardrailBlocked(f"{ep} is billable/destructive: run dryRun=True or obtain Tao's chat confirmation first")
 
     body = dict(payload or {})
-    body["apikey"] = api_key or os.environ.get("PORKBUN_API_KEY", "")
-    body["secretapikey"] = secret_key or os.environ.get("PORKBUN_SECRET_API_KEY", "")
+    def _secret(env_name, path):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+        sp = Path(path)
+        return sp.read_text(encoding="utf-8").strip() if sp.exists() else ""
+
+    body["apikey"] = api_key or _secret("PORKBUN_API_KEY", "/run/secrets/factory_porkbun_api_key")
+    body["secretapikey"] = secret_key or _secret("PORKBUN_SECRET_API_KEY", "/run/secrets/factory_porkbun_secret_api_key")
     if ep in BILLABLE_OR_DESTRUCTIVE and dry_run:
         body["dryRun"] = True
 

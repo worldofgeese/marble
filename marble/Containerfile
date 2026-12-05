@@ -11,7 +11,7 @@ FROM docker.io/library/debian:trixie-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates chromium curl git jq lsof openssh-client procps python3 tmux util-linux \
+      adb ca-certificates chromium curl git jq lsof openssh-client procps python3 tmux util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 # Upstream release archives, each checked against its SHA-256 (the GitHub
