@@ -20,6 +20,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflows import budget, deadline  # noqa: E402
+from marble_core.adapters.telegram import TelegramHttpAdapter  # noqa: E402
+from marble_core.ports.telegram import TelegramTransientError  # noqa: E402
 
 CHAT_ID = "488228716"
 TOKEN_FILE = "/run/secrets/factory_telegram_bot_token"

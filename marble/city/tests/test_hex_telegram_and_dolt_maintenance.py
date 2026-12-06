@@ -57,6 +57,23 @@ class TestTelegramHttpAdapter(unittest.TestCase):
             adapter.call("getUpdates", {"offset": 1})
 
 
+
+    def test_telegram_inbox_exits_zero_on_transient_error(self):
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("telegram_inbox_hex_test", ASSETS / "telegram-inbox.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with (
+            mock.patch.object(mod, "deadline"),
+            mock.patch.object(mod, "_read_secret", return_value="fake-token"),
+            mock.patch.object(mod, "load_offset", return_value=0),
+            mock.patch.object(mod, "tg_call", side_effect=TelegramTransientError("reset")),
+        ):
+            self.assertEqual(mod.main(), 0)
+
+
 class TestDoltMaintenance(unittest.TestCase):
     def test_parse_compact_preview(self):
         sample = (
