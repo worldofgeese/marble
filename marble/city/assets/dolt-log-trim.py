@@ -20,8 +20,11 @@ MAX_LOG_BYTES = 50 * 1024 * 1024  # 50 MiB
 
 class _LocalPeer:
     def run(self, target, command, *, timeout=60, user=None, port=None):
-        p = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
-        return CommandResult(rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
+        try:
+            p = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
+            return CommandResult(rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
+        except subprocess.TimeoutExpired:
+            return CommandResult(rc=124, stdout="", stderr=f"timed out after {timeout}s")
 
 
 def trim_dolt_logs(dolt_dir=DOLT_DIR, max_bytes=MAX_LOG_BYTES):

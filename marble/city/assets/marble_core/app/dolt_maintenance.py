@@ -19,7 +19,7 @@ def run_dolt_compaction(
     peer: RemotePeerPort,
     *,
     city_dir: str = "/srv/marble/city",
-    days: int = 7,
+    days: int = 1,
     min_old_commits: int = 500,
 ) -> CompactionResult:
     """Check `bd compact --dry-run` and compact when old commits exceed threshold."""
