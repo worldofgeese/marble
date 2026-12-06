@@ -25,6 +25,7 @@ import html
 import json
 import os
 import re
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -469,7 +470,8 @@ def _rich_generic(subject, body):
 
 def text_of(mail):
     subject = (mail.get("subject") or mail.get("title") or "").strip()
-    body = (mail.get("body") or mail.get("message") or "").strip()
+    raw_body = (mail.get("body") or mail.get("message") or "").strip()
+    body, _ = extract_photo_paths(raw_body)
     silent = subject.startswith(SILENT)
     if silent:
         subject = subject[len(SILENT):].strip()
@@ -500,6 +502,60 @@ def rich_of(mail):
     return rich, plain, silent, effect
 
 
+PHOTO_DIRECTIVE_RE = re.compile(r"^\[photo:\s*([^\]]+)\]\s*$", re.IGNORECASE)
+ALLOWED_PHOTO_ROOT = Path("/srv/marble/state")
+ALLOWED_PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def extract_photo_paths(body, allowed_root: Path = ALLOWED_PHOTO_ROOT):
+    """Strip [photo: <path>] lines from mail body and return (cleaned_body, valid_paths)."""
+    cleaned = []
+    photos = []
+    root = Path(allowed_root).resolve()
+    for line in (body or "").splitlines():
+        m = PHOTO_DIRECTIVE_RE.match(line.strip())
+        if not m:
+            cleaned.append(line)
+            continue
+        raw = m.group(1).strip()
+        try:
+            p = Path(raw).resolve()
+            if p.suffix.lower() in ALLOWED_PHOTO_EXTS and (p == root or root in p.parents):
+                photos.append(p)
+        except OSError:
+            pass
+    return "\n".join(cleaned).strip(), photos
+
+
+def _post_telegram_photo(token, photo_path: Path, caption: str = "", silent: bool = False):
+    boundary = "----MarblePhotoBoundary7f9a2c"
+    parts = []
+    fields = {"chat_id": CHAT_ID, "disable_notification": "true" if silent else "false"}
+    if caption:
+        fields["caption"] = caption[:1024]
+    for k, v in fields.items():
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+        )
+    data_bytes = Path(photo_path).read_bytes()
+    ctype = "image/png" if photo_path.suffix.lower() == ".png" else "image/jpeg"
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{photo_path.name}\"\r\n"
+        f"Content-Type: {ctype}\r\n\r\n".encode("utf-8")
+        + data_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(parts)
+    request = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendPhoto",
+        data=payload,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(request, timeout=budget(SEND_TIMEOUT)) as response:
+        return json.load(response).get("ok") is True
+
+
 def _post_telegram(token, method, body_dict):
     payload = json.dumps(body_dict).encode()
     request = urllib.request.Request(
@@ -511,7 +567,7 @@ def _post_telegram(token, method, body_dict):
         return json.load(response).get("ok") is True
 
 
-def send(token, text, silent, rich_html=None, effect_id=None):
+def send(token, text, silent, rich_html=None, effect_id=None, photo_paths=None):
     if rich_html:
         req = {
             "chat_id": CHAT_ID,
@@ -520,17 +576,33 @@ def send(token, text, silent, rich_html=None, effect_id=None):
         }
         if effect_id:
             req["message_effect_id"] = effect_id
+        sent = False
         try:
-            if _post_telegram(token, "sendRichMessage", req):
-                return True
+            sent = _post_telegram(token, "sendRichMessage", req)
         except urllib.error.HTTPError:
-            pass  # fall back cleanly to sendMessage so mail is never lost
-    return _post_telegram(token, "sendMessage", {
-        "chat_id": CHAT_ID,
-        "text": text,
-        "disable_notification": silent,
-        "link_preview_options": {"is_disabled": True},
-    })
+            sent = False  # fall back cleanly to sendMessage so mail is never lost
+        if not sent:
+            sent = _post_telegram(token, "sendMessage", {
+                "chat_id": CHAT_ID,
+                "text": text,
+                "disable_notification": silent,
+                "link_preview_options": {"is_disabled": True},
+            })
+    else:
+        sent = _post_telegram(token, "sendMessage", {
+            "chat_id": CHAT_ID,
+            "text": text,
+            "disable_notification": silent,
+            "link_preview_options": {"is_disabled": True},
+        })
+    if sent and photo_paths:
+        for p in photo_paths:
+            if Path(p).is_file():
+                try:
+                    _post_telegram_photo(token, Path(p), silent=silent)
+                except (urllib.error.URLError, OSError, ValueError):
+                    pass
+    return sent
 
 
 _DEFAULT_SEND = send
@@ -542,6 +614,7 @@ def main():
     failed = 0
     for mail in unread_human_mail():
         mail_id = mail.get("id")
+        _, photo_paths = extract_photo_paths((mail.get("body") or mail.get("message") or "").strip())
         rich_html, text, silent, effect_id = rich_of(mail)
         try:
             gc("mail", "mark-read", mail_id)
@@ -551,7 +624,7 @@ def main():
             failed += 1
             continue
         try:
-            ok = (send(token, text, silent, rich_html=rich_html, effect_id=effect_id)
+            ok = (send(token, text, silent, rich_html=rich_html, effect_id=effect_id, photo_paths=photo_paths)
                   if send is _DEFAULT_SEND else send(token, text, silent))
             reason = "refused by Telegram"
         except (urllib.error.URLError, OSError, ValueError) as e:  # TimeoutError is an OSError

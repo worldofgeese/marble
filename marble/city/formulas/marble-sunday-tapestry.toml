@@ -1,5 +1,5 @@
 formula = "marble-sunday-tapestry"
-description = "Sunday night Living Tapestry: gather native `gc analyze` / `gc costs` telemetry, render SVG Homelab Weather Map, and send Tao a warm conversational weekly zine."
+description = "Sunday night Living Tapestry: gather native `gc analyze` / `gc costs` telemetry, render SVG+PNG Homelab Weather Map, and send Tao a warm conversational weekly zine with the attached image."
 [requires]
 formula_compiler = ">=2.0.0"
 
@@ -16,11 +16,13 @@ passes, fixes, chaos drills, free-tier discoveries, and per-host weather status.
 [[steps]]
 id = "render-weather-map"
 metadata = { "gc.run_target" = "scout" }
-title = "Render the Living Tapestry SVG Homelab Weather Map"
+title = "Render the Living Tapestry SVG + PNG Homelab Weather Map"
 needs = ["gather-weekly-telemetry"]
 description = """
-Run `assets/steps/render-tapestry.py` with the gathered peer statuses and weekly counters
-to generate the Sunday Homelab Weather Map SVG (and PNG if `rsvg-convert`/`magick` is present).
+Run `python3 /srv/marble/city/assets/steps/render-tapestry.py --write --passes <N> --fixes <N> --drills <N>`
+(passing `--peers-json` with the gathered peer statuses) to generate BOTH
+`/srv/marble/state/homelab-weather-map.svg` and `/srv/marble/state/homelab-weather-map.png`.
+Verify the PNG file exists and is non-empty before closing this step.
 """
 
 [[steps]]
@@ -30,6 +32,8 @@ title = "Write conversational Sunday Zine (humanizer + simple-english) and send 
 needs = ["render-weather-map"]
 description = """
 Write a warm, plain-English, humanized Sunday evening zine for Tao summarizing what Marble
-protected, improved, predicted, and learned this week, and deliver it via Telegram alongside
-the rendered Homelab Weather Map.
+protected, improved, predicted, and learned this week, and send it via `gc mail send human`.
+Include `[photo: /srv/marble/state/homelab-weather-map.png]` on its own line in the mail body
+so `telegram-relay.py` attaches the rendered Homelab Weather Map image inline in Telegram.
+Do NOT mention raw `/srv/marble/state/...` filesystem paths in the prose.
 """

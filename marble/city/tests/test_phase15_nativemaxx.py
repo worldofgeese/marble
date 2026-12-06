@@ -51,5 +51,19 @@ class Phase15NativemaxxTest(unittest.TestCase):
         self.assertIn("Passes: 14", svg)
 
 
+
+    def test_telegram_relay_extracts_safe_state_photo_paths(self):
+        import importlib.util, tempfile
+        spec = importlib.util.spec_from_file_location("telegram_relay", CITY / "assets" / "telegram-relay.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            body = f"Good evening Tao.\n[photo: {root}/homelab-weather-map.png]\n[photo: /etc/passwd]\nDone."
+            cleaned, photos = mod.extract_photo_paths(body, allowed_root=root)
+            self.assertNotIn("[photo:", cleaned)
+            self.assertIn("Good evening Tao.", cleaned)
+            self.assertEqual(photos, [(root / "homelab-weather-map.png").resolve()])
+
 if __name__ == "__main__":
     unittest.main()
