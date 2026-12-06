@@ -4,5 +4,5 @@ description = "Truncate oversized Dolt logs (>50 MiB) and remove stale proxy-chi
 trigger = "cooldown"
 interval = "24h"
 exec = "assets/dolt-log-trim.py"
-timeout = "30s"
+timeout = "120s"
 schema = 1

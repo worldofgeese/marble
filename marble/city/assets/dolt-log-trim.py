@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Keep Dolt proxy.log / server.log bounded and remove stale proxy pid files."""
+"""Keep Dolt proxy.log / server.log bounded, clean stale pids, and compact old commits."""
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflows import deadline  # noqa: E402
+from marble_core.app.dolt_maintenance import run_dolt_compaction  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
-ORDER_TIMEOUT = 30
-DOLT_DIR = Path("/srv/marble/city/.beads/dolt")
+ORDER_TIMEOUT = 120
+CITY_DIR = Path("/srv/marble/city")
+DOLT_DIR = CITY_DIR / ".beads" / "dolt"
 MAX_LOG_BYTES = 50 * 1024 * 1024  # 50 MiB
+
+
+class _LocalPeer:
+    def run(self, target, command, *, timeout=60, user=None, port=None):
+        p = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=timeout)
+        return CommandResult(rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
 
 
 def trim_dolt_logs(dolt_dir=DOLT_DIR, max_bytes=MAX_LOG_BYTES):
@@ -39,4 +49,12 @@ def trim_dolt_logs(dolt_dir=DOLT_DIR, max_bytes=MAX_LOG_BYTES):
 
 if __name__ == "__main__":
     deadline(ORDER_TIMEOUT)
-    print(json.dumps(trim_dolt_logs()))
+    out = trim_dolt_logs()
+    comp = run_dolt_compaction(_LocalPeer(), city_dir=str(CITY_DIR))
+    out["compaction"] = {
+        "compacted": comp.compacted,
+        "total_commits": comp.total_commits,
+        "old_commits": comp.old_commits,
+        "detail": comp.detail,
+    }
+    print(json.dumps(out))

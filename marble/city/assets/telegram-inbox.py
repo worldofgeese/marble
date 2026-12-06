@@ -63,14 +63,8 @@ def save_offset(offset, path=STATE_FILE):
 
 
 def tg_call(token, method, payload=None):
-    url = f"https://api.telegram.org/bot{token}/{method}"
-    data = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(
-        url, data=data,
-        headers={"Content-Type": "application/json"} if data is not None else {},
-    )
-    with urllib.request.urlopen(req, timeout=budget(API_TIMEOUT)) as res:
-        return json.loads(res.read().decode())
+    adapter = TelegramHttpAdapter(token, timeout_fn=lambda: budget(API_TIMEOUT))
+    return adapter.call(method, payload)
 
 
 def download_telegram_file(token, file_id):
@@ -236,7 +230,11 @@ def main():
         print("telegram-inbox: no bot token configured; skipping")
         return 0
     offset = load_offset()
-    res = tg_call(token, "getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
+    try:
+        res = tg_call(token, "getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": ["message"]})
+    except TelegramTransientError as exc:
+        print(f"telegram-inbox: transient network error ({exc}); retrying next tick", file=sys.stderr)
+        return 0
     updates = res.get("result") or []
     handled = 0
     new_offset = offset

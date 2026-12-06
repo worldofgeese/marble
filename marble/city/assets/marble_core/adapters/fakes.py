@@ -48,3 +48,25 @@ class FakeNotification:
     def send(self, text: str, *, parse_mode: str = "HTML") -> MessageReceipt:
         self.sent.append((text, parse_mode))
         return MessageReceipt(ok=True, message_id=str(len(self.sent)))
+
+
+class FakeTelegramGateway:
+    """In-memory TelegramGateway fake for unit tests."""
+
+    def __init__(self, responses=None, error=None):
+        self.responses = dict(responses or {})
+        self.error = error
+        self.calls = []
+        self.photos = []
+
+    def call(self, method, payload=None):
+        self.calls.append((method, payload))
+        if self.error is not None:
+            raise self.error
+        return self.responses.get(method, {"ok": True, "result": []})
+
+    def send_photo(self, chat_id, photo_path, caption="", silent=False):
+        self.photos.append((chat_id, str(photo_path), caption, silent))
+        if self.error is not None:
+            raise self.error
+        return True
