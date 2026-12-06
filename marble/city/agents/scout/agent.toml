@@ -3,7 +3,7 @@
 # (container crashloop, OOM, disk pressure, host unreachable).
 scope = "city"
 nudge = "Check your hook for a scout reflex."
-idle_timeout = "10m"
+idle_timeout = "2m"
 min_active_sessions = 0
 max_active_sessions = 1
 install_agent_hooks = ["opencode"]
