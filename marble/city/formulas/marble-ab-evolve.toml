@@ -1,6 +1,7 @@
 formula = "marble-ab-evolve"
 description = "Bounded A/B homelab performance evolution loop designed to run under native `gc converge` with automatic rollback."
-version = 2
+[requires]
+formula_compiler = ">=2.0.0"
 
 [vars]
 target_service = { description = "Target service or container to benchmark and tune", required = false, default = "omniroute" }

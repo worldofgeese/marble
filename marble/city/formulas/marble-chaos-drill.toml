@@ -1,6 +1,7 @@
 formula = "marble-chaos-drill"
 description = "Scheduled ephemeral micro-chaos drill verifying Marble recovery SLA and emitting native gc events."
-version = 2
+[requires]
+formula_compiler = ">=2.0.0"
 
 [vars]
 pass_id = { description = "Run identifier for this chaos drill", required = false, default = "chaos-auto" }

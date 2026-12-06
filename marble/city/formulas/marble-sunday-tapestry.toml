@@ -1,6 +1,7 @@
 formula = "marble-sunday-tapestry"
 description = "Sunday night Living Tapestry: gather native `gc analyze` / `gc costs` telemetry, render SVG Homelab Weather Map, and send Tao a warm conversational weekly zine."
-version = 2
+[requires]
+formula_compiler = ">=2.0.0"
 
 [[steps]]
 id = "gather-weekly-telemetry"

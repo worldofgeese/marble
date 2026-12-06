@@ -248,6 +248,46 @@ def summarize_opencode_tools(db_path: Path = OPENCODE_DB, window_days: int = 7, 
     return {"available": True, "window_days": window_days, "sessions": int(sessions), "tools": tools, "mcp": mcp}
 
 
+def find_stalled_wisps(open_beads, max_age_minutes: int = 30, now=None):
+    """Detect open order-run molecules/workflows older than max_age_minutes."""
+    now = now or datetime.now(timezone.utc)
+    stalled = []
+    for b in open_beads or []:
+        if b.get("status") != "open":
+            continue
+        labels = b.get("labels") or []
+        order_labels = [l for l in labels if isinstance(l, str) and l.startswith("order-run:")]
+        if not order_labels:
+            continue
+        dt = _parse_iso(b.get("created_at", ""))
+        age_m = int((now - dt).total_seconds() // 60) if dt else None
+        if age_m is not None and age_m >= max_age_minutes:
+            stalled.append({
+                "id": b.get("id"),
+                "order": order_labels[0].split(":", 1)[1],
+                "age_minutes": age_m,
+                "type": b.get("issue_type"),
+            })
+    return stalled
+
+
+def _list_open_beads(city_dir: Path = CITY_DIR):
+    try:
+        proc = subprocess.run(
+            ["bd", "list", "--status", "open", "--json"],
+            cwd=str(city_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            return data if isinstance(data, list) else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return []
+
+
 def format_report(scorecard: dict) -> str:
     """Format a compact, scannable Telegram/CLI summary."""
     o = scorecard["orders"]
@@ -256,7 +296,13 @@ def format_report(scorecard: dict) -> str:
     m = scorecard["opencode"]
 
     lines = [f"Marble Capability Scorecard ({scorecard['generated_at'][:16]}Z)"]
-    order_status = "all SLAs met" if not o["stale"] else f"STALE: {', '.join(o['stale'])}"
+    stalled = scorecard.get("stalled_wisps") or []
+    parts = []
+    if o["stale"]:
+        parts.append(f"STALE: {', '.join(o['stale'])}")
+    if stalled:
+        parts.append("STALLED: " + ", ".join(f"{w['order']}({w['id']},{w['age_minutes']}m)" for w in stalled))
+    order_status = "all SLAs met" if not parts else " | ".join(parts)
     lines.append(f"• Orders ({o['total']}): {order_status}" + (f" | pending: {', '.join(o['never_run'])}" if o["never_run"] else ""))
 
     if t["total_calls"]:
@@ -305,6 +351,7 @@ def build_scorecard(window_days: int = 7, city_dir: Path = CITY_DIR, state_dir: 
     return {
         "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "orders": check_orders(orders, _hist, now=now),
+        "stalled_wisps": find_stalled_wisps(_list_open_beads(city_dir=city_dir), now=now),
         "tiered_usage": summarize_tiered_usage(state_dir / "tiered-usage.jsonl", window_days=window_days, now=now),
         "artifacts": check_artifacts(state_dir=state_dir, now=now),
         "opencode": summarize_opencode_tools(db_path=opencode_db, window_days=window_days, now=now),

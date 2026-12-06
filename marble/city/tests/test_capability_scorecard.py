@@ -135,5 +135,19 @@ class TestCapabilityScorecard(unittest.TestCase):
             self.assertIn("ketch=1", txt)
 
 
+
+    def test_find_stalled_wisps_flags_old_order_run_molecules(self):
+        sc = _load_scorecard()
+        now = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+        beads = [
+            {"id": "ma-old", "status": "open", "issue_type": "molecule", "labels": ["order-run:dominion-patrol"], "created_at": "2026-12-05T17:13:57Z"},
+            {"id": "ma-fresh", "status": "open", "issue_type": "molecule", "labels": ["order-run:dominion-patrol"], "created_at": "2026-12-06T11:55:00Z"},
+            {"id": "ma-task", "status": "open", "issue_type": "task", "labels": [], "created_at": "2026-12-01T00:00:00Z"},
+        ]
+        stalled = sc.find_stalled_wisps(beads, max_age_minutes=30, now=now)
+        self.assertEqual(len(stalled), 1)
+        self.assertEqual(stalled[0]["id"], "ma-old")
+        self.assertEqual(stalled[0]["order"], "dominion-patrol")
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 formula = "marble-dominion-patrol"
 description = "Phased Tailnet Praetorian & Predictive Failure Whisperer patrol across personal Tailnet peers (Linux, Windows, NAS, Android; excludes work Mac m-02877)."
-version = 2
+[requires]
+formula_compiler = ">=2.0.0"
 
 [[steps]]
 id = "discover-peers"

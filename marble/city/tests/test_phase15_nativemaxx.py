@@ -19,7 +19,7 @@ class Phase15NativemaxxTest(unittest.TestCase):
             "marble-gascity-nativemaxx.toml",
         ):
             data = tomllib.loads((CITY / "formulas" / name).read_text())
-            self.assertEqual(data.get("version"), 2, f"{name} must be formula version 2")
+            self.assertEqual((data.get("requires") or {}).get("formula_compiler"), ">=2.0.0", f"{name} must declare [requires] formula_compiler >=2.0.0")
             self.assertTrue(data.get("steps"), f"{name} must define steps")
             for step in data["steps"]:
                 rt = (step.get("metadata") or {}).get("gc.run_target")

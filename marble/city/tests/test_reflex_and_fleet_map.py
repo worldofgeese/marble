@@ -23,7 +23,7 @@ class HomelabReflexTest(unittest.TestCase):
 
         formula = tomllib.loads((CITY / "formulas" / "homelab-reflex.toml").read_text())
         self.assertEqual(formula["formula"], "homelab-reflex")
-        self.assertEqual(formula["version"], 2)
+        self.assertEqual((formula.get("requires") or {}).get("formula_compiler"), ">=2.0.0")
         steps = formula["steps"]
         self.assertEqual(len(steps), 1)
         self.assertEqual(steps[0]["metadata"]["gc.run_target"], "scout")

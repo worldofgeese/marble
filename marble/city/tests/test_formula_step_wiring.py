@@ -189,5 +189,20 @@ class TestFormulaStepWiring(unittest.TestCase):
             self.assertEqual(adapter._models, ["groq/openai/gpt-oss-120b"])
             self.assertEqual(adapter._base_url, "http://omniroute:20129/v1")
 
+
+    def test_all_formulas_use_graph_v2_not_legacy_version_2(self):
+        """Every formula must use [requires] formula_compiler >= 2.0.0 (or extends=), never legacy version = 2."""
+        import tomllib
+        bad = []
+        for path in sorted((CITY_DIR / "formulas").glob("*.toml")):
+            data = tomllib.loads(path.read_text())
+            if data.get("version") == 2:
+                bad.append(f"{path.name}: uses legacy version = 2")
+            elif not data.get("extends"):
+                req = (data.get("requires") or {}).get("formula_compiler")
+                if not req:
+                    bad.append(f"{path.name}: missing [requires] formula_compiler")
+        self.assertEqual(bad, [], f"Non-graph.v2 formulas found: {bad}")
+
 if __name__ == "__main__":
     unittest.main()
