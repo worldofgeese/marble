@@ -121,5 +121,25 @@ class StallWatchBudgetTest(unittest.TestCase):
         self.assertNotIn("--force", close_calls[0])
 
 
+
+    def test_end_model_work_handles_workflow_without_pass_dir(self):
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            return ""
+
+        step = {"id": "gcg-116829", "title": "audit", "metadata": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(watch, "PASSES", Path(tmp)),                  patch.object(watch, "run", side_effect=fake_run),                  patch.object(watch, "skip_model_steps") as mock_skip:
+                note = watch.end_model_work(
+                    step, "gcg-116825", "audit", NOW,
+                    reason="exceeded wall-clock budget",
+                )
+        self.assertIn("no pass directory existed for this workflow", note)
+        self.assertTrue(any(c[:4] == ("gc", "bd", "close", "gcg-116829") for c in calls))
+        mock_skip.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

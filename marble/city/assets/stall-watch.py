@@ -240,11 +240,14 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
                     "no file was removed and the pass still needs human review")
     else:
         pass_dir = PASSES / root
-        classify = pass_dir / "classify.json"
-        if classify.exists():
-            classify.replace(pass_dir / "classify.stalled.json")
-        classify.write_text('{"changes": []}\n')
-        undo = "classify.json now plans no change (the model's file is classify.stalled.json)"
+        if pass_dir.is_dir():
+            classify = pass_dir / "classify.json"
+            if classify.exists():
+                classify.replace(pass_dir / "classify.stalled.json")
+            classify.write_text('{"changes": []}\n')
+            undo = "classify.json now plans no change (the model's file is classify.stalled.json)"
+        else:
+            undo = "no pass directory existed for this workflow"
     why = reason or f"the model stopped answering in {stalled or name}"
     gave = "" if (stalled or reason) else f" It gave no answer for {MINUTES} minutes after {NUDGES} nudges."
     note = f"{now:%H:%M} UTC: {why}.{gave} {undo}. The pass does no more model work."
