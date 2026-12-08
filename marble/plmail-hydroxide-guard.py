@@ -5,13 +5,14 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
 
 
 SHA256 = "5fca3a2e36d8385de71f15a5ac9996e45a8ea34433615a571261f8b6588df3f0"
-ACCOUNT_STATUS = b"1 logged in user(s):\n- taosabella@protonmail.com\n"
+AUTHORIZED = frozenset({"taosabella@protonmail.com", "worldofgeese@proton.me"})
 
 
 class Unsafe(ValueError):
@@ -34,6 +35,25 @@ def require_absent(path):
     except FileNotFoundError:
         return
     raise Unsafe("destination already exists")
+
+
+def authorized(output):
+    """Accept only the exact status shape naming authorized accounts."""
+    try:
+        text = output.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    lines = text.splitlines()
+    header = re.fullmatch(r"(\d+) logged in user\(s\):", lines[0]) if lines else None
+    if header is None:
+        return False
+    accounts = []
+    for line in lines[1:]:
+        if not line.startswith("- "):
+            return False
+        accounts.append(line[2:])
+    return (bool(accounts) and int(header.group(1)) == len(accounts)
+            and set(accounts) <= AUTHORIZED and len(set(accounts)) == len(accounts))
 
 
 def check(home, action):
@@ -67,8 +87,17 @@ def check(home, action):
     state = source / "hydroxide"
     directory = require_path(state, stat.S_IFDIR, "Hydroxide state directory", 0o700)
     auth = require_path(state / "auth.json", stat.S_IFREG, "auth file", 0o600)
-    if not auth.st_size or {entry.name for entry in state.iterdir()} != {"auth.json"}:
+    if not auth.st_size:
         raise Unsafe("empty or unexpected Hydroxide state")
+    # Hydroxide keeps one message cache per account beside auth.json.
+    for entry in state.iterdir():
+        if entry.name == "auth.json":
+            continue
+        if not entry.name.endswith(".db"):
+            raise Unsafe("empty or unexpected Hydroxide state")
+        info = require_path(entry, stat.S_IFREG, "message cache")
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise Unsafe("unsafe message cache type, owner, group or mode")
 
     if action != "start":
         if directory.st_dev != target.stat().st_dev:
@@ -77,8 +106,8 @@ def check(home, action):
             [str(binary), "status"], env={"XDG_CONFIG_HOME": str(source)},
             stdin=subprocess.DEVNULL, capture_output=True, timeout=10,
         )
-        if status.returncode or status.stderr or status.stdout != ACCOUNT_STATUS:
-            raise Unsafe("local status did not confirm the sole authorized account")
+        if status.returncode or status.stderr or not authorized(status.stdout):
+            raise Unsafe("local status did not confirm only authorized accounts")
 
 
 def main():
