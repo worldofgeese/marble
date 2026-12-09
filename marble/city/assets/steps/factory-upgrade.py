@@ -306,6 +306,10 @@ def main():
                           text=True, timeout=120)
     if push.returncode != 0:
         fail_attempt(state, f"the push failed: {push.stderr.strip()[-200:]}", "push_failed")
+    try:
+        wt.cleanup(worktree_bead, receipt=receipt, repo=deploy.CLONE)
+    except Exception:
+        pass
     link = f"{FORGEJO_WEB}/{REPO}/commit/{commit}"
     meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}

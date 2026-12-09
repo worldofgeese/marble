@@ -26,10 +26,13 @@ ORDER_TIMEOUT = 180  # orders/model-bench.toml timeout: every call below shares 
 OUT_FILE = Path("/srv/marble/model-bench.json")
 CITY = Path("/srv/marble/city")
 DEFAULT_MODELS = [
+    "omniroute/marble-free",
     "opencode/deepseek-v4.1-flash-free",
-    "opencode/minimax-m2.5-free",
-    "opencode/trinity-large-preview-free",
+    "opencode/seaglass-alpha-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/nemotron-3.5-lightning-free",
 ]
+MAX_BENCH_MODELS = 5
 
 BENCH_PROMPT = (
     "Return ONLY a valid JSON object with no markdown fences and no extra text. "
@@ -117,6 +120,37 @@ def probe_model(model: str, timeout: int = 45) -> dict:
         }
 
 
+def discover_models(limit: int = MAX_BENCH_MODELS, runner=None) -> list[str]:
+    """Discover live free models from `opencode models`, preferring DEFAULT_MODELS order."""
+    try:
+        if runner is not None:
+            rc, out = runner()
+        else:
+            proc = subprocess.run(
+                ["opencode", "models"],
+                cwd=str(CITY) if CITY.exists() else None,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            rc, out = proc.returncode, proc.stdout
+        if rc != 0:
+            return list(DEFAULT_MODELS[:limit])
+        available = [line.strip() for line in (out or "").splitlines() if line.strip()]
+    except (subprocess.SubprocessError, OSError):
+        return list(DEFAULT_MODELS[:limit])
+
+    avail_set = set(available)
+    chosen: list[str] = [m for m in DEFAULT_MODELS if m in avail_set]
+    for m in available:
+        if len(chosen) >= limit:
+            break
+        if m not in chosen and m.startswith("opencode/") and m.endswith("-free"):
+            chosen.append(m)
+    return chosen[:limit] if chosen else list(DEFAULT_MODELS[:limit])
+
+
 def rank_results(results: list[dict]) -> list[dict]:
     """Sort passing models first (fastest first), then failing models."""
     return sorted(results, key=lambda r: (0 if r.get("json_ok") else 1, float(r.get("latency_s", 999.0))))
@@ -126,10 +160,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", default="", help="Comma-separated OpenCode model IDs to probe")
     parser.add_argument("--out", default=str(OUT_FILE), help="Output JSON path")
-    parser.add_argument("--timeout", type=int, default=45, help="Per-model probe timeout in seconds")
+    parser.add_argument("--timeout", type=int, default=30, help="Per-model probe timeout in seconds")
     args = parser.parse_args()
 
-    models = [m.strip() for m in args.models.split(",") if m.strip()] or list(DEFAULT_MODELS)
+    models = [m.strip() for m in args.models.split(",") if m.strip()] or discover_models()
     results = rank_results([probe_model(m, timeout=args.timeout) for m in models])
     payload = {
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

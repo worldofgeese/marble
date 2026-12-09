@@ -88,9 +88,26 @@ def active_tombstones(path=None, now: datetime | None = None) -> list[dict]:
     return out
 
 
+def _normalize_str_list(items) -> list[str]:
+    """Normalize a path/unit collection without splitting a bare string into chars."""
+    if not items:
+        return []
+    if isinstance(items, str):
+        raw = [part.strip() for part in items.split(",")]
+        return sorted({p for p in raw if p})
+    out = set()
+    for item in items:
+        if isinstance(item, str):
+            for part in item.split(","):
+                part = part.strip()
+                if part:
+                    out.add(part)
+    return sorted(out)
+
+
 def _fingerprint(title: str, files: list[str], units: list[str]) -> str:
     norm_title = re.sub(r"\s+", " ", (title or "").strip().lower())
-    return "|".join([norm_title, ",".join(sorted(set(files))), ",".join(sorted(set(units)))])
+    return "|".join([norm_title, ",".join(_normalize_str_list(files)), ",".join(_normalize_str_list(units))])
 
 
 def record_tombstone(
@@ -117,8 +134,8 @@ def record_tombstone(
         "pass": pass_id,
         "change": change_id,
         "title": title,
-        "files": sorted(set(files)),
-        "units": sorted(set(units)),
+        "files": _normalize_str_list(files),
+        "units": _normalize_str_list(units),
         "reason": (reason or "").strip()[:400],
         "revert_sha": revert_sha,
         "attempts": count,

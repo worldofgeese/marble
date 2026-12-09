@@ -224,5 +224,15 @@ class SynologyRouterTest(unittest.TestCase):
         self.assertIn("_sid", text)
 
 
+    def test_tombstone_string_files_not_split_into_characters(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tombstones.json"
+            entry = tombstones.record_tombstone(
+                "p1", "c1", "fix survey", "marble/city/assets/steps/survey.py, marble/city/a.py",
+                "openclaw-gateway.service", "reverted", path=p,
+            )
+            self.assertEqual(entry["files"], ["marble/city/a.py", "marble/city/assets/steps/survey.py"])
+            self.assertEqual(entry["units"], ["openclaw-gateway.service"])
+
 if __name__ == "__main__":
     unittest.main()

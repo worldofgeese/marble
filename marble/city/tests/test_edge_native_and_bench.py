@@ -87,5 +87,23 @@ class EdgeNativeAndBenchTests(unittest.TestCase):
             self.assertIn(cmd, text)
 
 
+    def test_model_bench_discover_models_prefers_live_free_models(self):
+        mb = load_module("model_bench_discover", CITY_DIR / "assets" / "model-bench.py")
+        fake_out = "\n".join([
+            "omniroute/marble-free",
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/iceman-free",
+            "opencode/seaglass-alpha-free",
+            "anthropic/claude-opus-4",
+        ])
+        picked = mb.discover_models(limit=3, runner=lambda: (0, fake_out))
+        self.assertEqual(picked, [
+            "omniroute/marble-free",
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/seaglass-alpha-free",
+        ])
+        fallback = mb.discover_models(limit=2, runner=lambda: (1, ""))
+        self.assertEqual(fallback, mb.DEFAULT_MODELS[:2])
+
 if __name__ == "__main__":
     unittest.main()
