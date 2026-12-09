@@ -105,5 +105,26 @@ class EdgeNativeAndBenchTests(unittest.TestCase):
         fallback = mb.discover_models(limit=2, runner=lambda: (1, ""))
         self.assertEqual(fallback, mb.DEFAULT_MODELS[:2])
 
+    def test_model_bench_rotates_pinned_model_only_when_failed(self):
+        mb = load_module("model_bench_rotate", CITY_DIR / "assets" / "model-bench.py")
+        with tempfile.TemporaryDirectory() as td:
+            mf = Path(td) / "model"
+            mf.write_text("omniroute/marble-free\n", encoding="utf-8")
+            results = [
+                {"model": "opencode/mimo-v2.6-flash-free", "json_ok": True, "latency_s": 7.5},
+                {"model": "omniroute/marble-free", "json_ok": False, "latency_s": 30.0},
+            ]
+            rotated = mb.rotate_pinned_model_if_failed(results, model_file=mf)
+            self.assertEqual(rotated, "opencode/mimo-v2.6-flash-free")
+            self.assertEqual(mf.read_text(encoding="utf-8").strip(), "opencode/mimo-v2.6-flash-free")
+
+            # Now pinned model passes -> must not churn
+            results_ok = [
+                {"model": "opencode/fast-other", "json_ok": True, "latency_s": 2.0},
+                {"model": "opencode/mimo-v2.6-flash-free", "json_ok": True, "latency_s": 7.5},
+            ]
+            self.assertIsNone(mb.rotate_pinned_model_if_failed(results_ok, model_file=mf))
+            self.assertEqual(mf.read_text(encoding="utf-8").strip(), "opencode/mimo-v2.6-flash-free")
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from workflows import deadline  # noqa: E402
 ORDER_TIMEOUT = 180  # orders/model-bench.toml timeout: every call below shares it
 
 OUT_FILE = Path("/srv/marble/model-bench.json")
+MODEL_FILE = Path("/srv/marble/model")
 CITY = Path("/srv/marble/city")
 DEFAULT_MODELS = [
     "omniroute/marble-free",
@@ -156,6 +157,31 @@ def rank_results(results: list[dict]) -> list[dict]:
     return sorted(results, key=lambda r: (0 if r.get("json_ok") else 1, float(r.get("latency_s", 999.0))))
 
 
+def rotate_pinned_model_if_failed(results: list[dict], model_file: Path = MODEL_FILE) -> str | None:
+    """Switch /srv/marble/model to the fastest passing model if the pinned model failed its probe."""
+    by_id = {r.get("model"): r for r in results if r.get("model")}
+    best = next((r["model"] for r in rank_results(results) if r.get("json_ok")), None)
+    if not best:
+        return None
+    try:
+        current = model_file.read_text(encoding="utf-8").strip() if model_file.exists() else ""
+    except OSError:
+        return None
+    cur_rec = by_id.get(current)
+    if current and (cur_rec is None or cur_rec.get("json_ok")):
+        return None
+    if best == current:
+        return None
+    try:
+        model_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = model_file.with_name(model_file.name + ".tmp")
+        tmp.write_text(best + "\n", encoding="utf-8")
+        tmp.replace(model_file)
+        return best
+    except OSError:
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", default="", help="Comma-separated OpenCode model IDs to probe")
@@ -174,8 +200,10 @@ def main() -> int:
     tmp = out_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     tmp.replace(out_path)
+    rotated = rotate_pinned_model_if_failed(results) if out_path == OUT_FILE else None
     passed = sum(1 for r in results if r["json_ok"])
-    print(f"model-bench: {passed}/{len(results)} passed -> {out_path}")
+    extra = f" (rotated {MODEL_FILE} -> {rotated})" if rotated else ""
+    print(f"model-bench: {passed}/{len(results)} passed -> {out_path}{extra}")
     return 0
 
 
