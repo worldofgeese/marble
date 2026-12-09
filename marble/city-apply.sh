@@ -84,6 +84,20 @@ for rel in "${tracked[@]}"; do
     chmod "$(stat -c %a "$src_file")" "$merged"
     src_file="$merged"
   fi
+  # Gas City projects mcp/*.toml into live opencode.json and writes it mode 0600
+  # on `gc reload`, so compare opencode.json ignoring the runtime-managed `mcp` key.
+  if [ "$rel" = "opencode.json" ] && [ -f "$city/$rel" ]; then
+    if python3 -c '
+import json, sys
+a = json.load(open(sys.argv[1], encoding="utf-8"))
+b = json.load(open(sys.argv[2], encoding="utf-8"))
+a.pop("mcp", None)
+b.pop("mcp", None)
+sys.exit(0 if a == b else 1)
+' "$src_file" "$city/$rel" 2>/dev/null; then
+      continue
+    fi
+  fi
   # A file differs in its content or its mode (an exec order needs its x bit).
   cmp -s "$src_file" "$city/$rel" && [ "$(stat -c %a "$src_file")" = "$(stat -c %a "$city/$rel")" ] && continue
   changed=1

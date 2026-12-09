@@ -159,9 +159,10 @@ def iso_seconds(stamp):
 
 
 def split_ref(image):
-    name, _, tag = image.rpartition(":")
+    base, _, _digest = image.partition("@")
+    name, _, tag = base.rpartition(":")
     if not name or "/" in tag:
-        return image, "latest"
+        return base, "latest"
     return name, tag
 
 

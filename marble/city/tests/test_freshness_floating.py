@@ -585,5 +585,20 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(len(report["pending_digests"]), len(units))
 
 
+    def test_digest_pinned_image_not_treated_as_exact_tag(self):
+        """A digest-pinned image (repo@sha256:...) has no version tag and must not
+        be passed to skopeo list-tags with '@sha256' in the repo name."""
+        ref = "docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b"
+        self.assertEqual(freshness.split_ref(ref), ("docker.io/library/alpine", "latest"))
+        self.assertEqual(freshness.split_ref("docker.io/library/alpine:3.20@sha256:abcd"),
+                         ("docker.io/library/alpine", "3.20"))
+        self.assertIsNone(freshness.version_of({}, ref))
+        self.containers = [{"Names": ["plmail-hydroxide"], "Image": ref, "ImageID": "id-alpine"}]
+        self.images = {"id-alpine": {"Id": "id-alpine", "Config": {"Labels": {}}}}
+        self.autoupdate = [{"Unit": "app.service", "ContainerName": "app", "Updated": "false", "Policy": "registry", "Image": "ghcr.io/ex/app:latest"}]
+        report = self.run_step()
+        self.assertEqual(report["exact_tags"], [])
+        self.assertEqual(report["errors"], [])
+
 if __name__ == "__main__":
     unittest.main()

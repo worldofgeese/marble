@@ -228,5 +228,30 @@ class CityApplyTest(unittest.TestCase):
         self.assertIn("no drift", check.stdout)
 
 
+    def test_opencode_json_ignores_runtime_mcp_projection_and_mode(self):
+        """gc reload merges pack mcp/*.toml into opencode.json and chmods it 0600;
+        city-apply --check must not flag that as drift, while real config drift still fails."""
+        write(self.r.newer / "marble/city/opencode.json",
+              '{"model": "{file:/srv/marble/model}", "mcp": {"cloudflare": {"enabled": true}}}\n')
+        self.r.commit(self.r.newer, "v3")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # Simulate gc reload projecting ketch MCP and setting mode 0600.
+        live = self.city / "opencode.json"
+        live.write_text(
+            '{"mcp": {"cloudflare": {"enabled": true}, "ketch": {"enabled": true}}, '
+            '"model": "{file:/srv/marble/model}"}\n',
+            encoding="utf-8",
+        )
+        live.chmod(0o600)
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("no drift", check.stdout)
+        # Changing a non-mcp key must still be caught as drift.
+        live.write_text('{"model": "tampered", "mcp": {}}\n', encoding="utf-8")
+        drift = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(drift.returncode, 1)
+        self.assertIn("DRIFT    opencode.json", drift.stdout)
+
 if __name__ == "__main__":
     unittest.main()
