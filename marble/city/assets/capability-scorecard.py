@@ -339,6 +339,29 @@ def send_telegram(text: str) -> bool:
     return False
 
 
+
+def check_dag(city_dir: Path = CITY_DIR):
+    """Detect orphan formulas not referenced by any order or asset script."""
+    formulas_dir = city_dir / "formulas"
+    orders_dir = city_dir / "orders"
+    assets_dir = city_dir / "assets"
+    if not formulas_dir.is_dir():
+        return {"formula_count": 0, "orphan_formulas": []}
+    corpus_parts = []
+    for d in (orders_dir, assets_dir):
+        if d.is_dir():
+            for p in d.rglob("*"):
+                if p.is_file() and p.suffix in (".toml", ".py", ".sh"):
+                    try:
+                        corpus_parts.append(p.read_text(errors="ignore"))
+                    except OSError:
+                        pass
+    corpus = "\n".join(corpus_parts)
+    formulas = sorted(p.stem for p in formulas_dir.glob("*.toml"))
+    orphans = [name for name in formulas if name not in corpus]
+    return {"formula_count": len(formulas), "orphan_formulas": orphans}
+
+
 def build_scorecard(window_days: int = 7, city_dir: Path = CITY_DIR, state_dir: Path = STATE_DIR, opencode_db: Path = OPENCODE_DB):
     now = datetime.now(timezone.utc)
     rc, out, _ = _run_gc("order", "list", city_dir=city_dir)
@@ -355,6 +378,7 @@ def build_scorecard(window_days: int = 7, city_dir: Path = CITY_DIR, state_dir: 
         "tiered_usage": summarize_tiered_usage(state_dir / "tiered-usage.jsonl", window_days=window_days, now=now),
         "artifacts": check_artifacts(state_dir=state_dir, now=now),
         "opencode": summarize_opencode_tools(db_path=opencode_db, window_days=window_days, now=now),
+        "dag": check_dag(city_dir=city_dir),
     }
 
 

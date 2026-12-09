@@ -69,6 +69,12 @@
           },
           "name": "Gemini 3.1 Flash Lite (AI Studio free tier) through OmniRoute"
         },
+        "gemini/gemini-3.5-flash-lite": {
+          "name": "Gemini 3.5 Flash Lite (AI Studio free)"
+        },
+        "gemini/gemma-4-31b-it": {
+          "name": "Gemma 4 31B IT (AI Studio free)"
+        },
         "groq/openai/gpt-oss-120b": {
           "cost": {
             "input": 0,
@@ -90,12 +96,21 @@
           },
           "name": "Kilo Auto Free (Kilo Gateway free tier) through OmniRoute"
         },
+        "kilo-gateway/nvidia/nemotron-3-ultra-550b-a55b:free": {
+          "name": "Nemotron 3 Ultra 550B (Kilo free)"
+        },
         "kilo-gateway/nvidia/nemotron-3.5-lightning:free": {
           "cost": {
             "input": 0,
             "output": 0
           },
           "name": "Nemotron 3.5 Lightning (Kilo Gateway free tier) through OmniRoute"
+        },
+        "kilo-gateway/nvidia/nemotron-3.5-super-vl:free": {
+          "name": "Nemotron 3.5 Super VL (Kilo free)"
+        },
+        "kilo-gateway/particle-ai/particle-1:free": {
+          "name": "Particle 1 (Kilo free)"
         },
         "marble-free": {
           "cost": {
@@ -117,6 +132,15 @@
             "output": 0
           },
           "name": "Nemotron 3 Ultra 550B (NVIDIA API catalog) through OmniRoute"
+        },
+        "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {
+          "name": "Nemotron 3.5 Lightning 30B (NVIDIA free)"
+        },
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": {
+          "name": "Nemotron 3.5 Super VL 120B (NVIDIA free)"
+        },
+        "nvidia/poolside/laguna-xs-2.1": {
+          "name": "Laguna XS 2.1 (NVIDIA free)"
         }
       },
       "name": "OmniRoute",
@@ -129,14 +153,22 @@
         "marble-free",
         "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
         "nvidia/minimaxai/minimax-m3.1-flash",
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia/poolside/laguna-xs-2.1",
         "groq/openai/gpt-oss-120b",
         "groq/qwen/qwen3.8-27b",
         "gemini/gemini-3-flash-preview",
         "gemini/gemini-3.1-flash-lite",
+        "gemini/gemini-3.5-flash-lite",
+        "gemini/gemma-4-31b-it",
         "cohere/command-a-03-2025",
         "cohere/command-r-plus-08-2024",
         "kilo-gateway/kilo-auto/free",
         "kilo-gateway/nvidia/nemotron-3.5-lightning:free",
+        "kilo-gateway/nvidia/nemotron-3-ultra-550b-a55b:free",
+        "kilo-gateway/nvidia/nemotron-3.5-super-vl:free",
+        "kilo-gateway/particle-ai/particle-1:free",
         "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct"
       ]

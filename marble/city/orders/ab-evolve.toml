@@ -1,0 +1,8 @@
+# Weekly bounded A/B performance evolution loop (wires formulas/marble-ab-evolve.toml into the city DAG).
+[order]
+description = "Weekly bounded A/B homelab performance evolution loop with automatic rollback"
+formula = "marble-ab-evolve"
+trigger = "cron"
+schedule = "0 9 * * 3"
+timezone = "UTC"
+schema = 1

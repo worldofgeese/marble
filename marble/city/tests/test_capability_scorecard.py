@@ -151,3 +151,18 @@ class TestCapabilityScorecard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDagCheck(unittest.TestCase):
+    def test_check_dag_detects_orphan_formulas(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "formulas").mkdir()
+            (root / "orders").mkdir()
+            (root / "assets").mkdir()
+            (root / "formulas" / "wired-one.toml").write_text('formula = "wired-one"\n')
+            (root / "formulas" / "orphan-one.toml").write_text('formula = "orphan-one"\n')
+            (root / "orders" / "wired.toml").write_text('formula = "wired-one"\n')
+            res = _load_scorecard().check_dag(city_dir=root)
+            self.assertEqual(res["formula_count"], 2)
+            self.assertEqual(res["orphan_formulas"], ["orphan-one"])

@@ -111,6 +111,26 @@ def main():
             adoption_gaps = json.loads(fleet_map_path.read_text()).get("adoption_gaps") or []
         except (OSError, ValueError):
             adoption_gaps = []
+    free_tier_candidates = []
+    ftc_path = Path("/srv/marble/state/free-tier-candidates.json")
+    if ftc_path.is_file():
+        try:
+            free_tier_candidates = [
+                {"title": c.get("title", ""), "urls": c.get("urls") or []}
+                for c in (json.loads(ftc_path.read_text()).get("candidates") or [])[:10]
+            ]
+        except (OSError, ValueError):
+            free_tier_candidates = []
+    unadmitted_models = []
+    rank_path = Path("/srv/marble/state/models/model-ranking.json")
+    if rank_path.is_file():
+        try:
+            unadmitted_models = [
+                m.get("ref") for m in (json.loads(rank_path.read_text()).get("not_admitted") or [])
+                if isinstance(m, dict) and m.get("ref")
+            ]
+        except (OSError, ValueError):
+            unadmitted_models = []
     context = {
         "claims": {"files": claimed_files, "units": drifted},
         "failed_units": got["failed"],
@@ -118,6 +138,8 @@ def main():
         "open_pattern_issues": sorted(issues, key=lambda i: i["number"]),
         "tombstones": active_tombs,
         "adoption_gaps": adoption_gaps,
+        "free_tier_candidates": free_tier_candidates,
+        "unadmitted_models": unadmitted_models,
         "backup_guard": False,
     }
     PASS_DIR.mkdir(parents=True, exist_ok=True)

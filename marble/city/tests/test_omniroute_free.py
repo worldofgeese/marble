@@ -638,7 +638,8 @@ class ProviderFallback(unittest.TestCase):
 
     def test_gemini_models_join_the_combo_after_groq(self):
         self.assertEqual(self.models_of("gemini"),
-                         ["gemini/gemini-3-flash-preview", "gemini/gemini-3.1-flash-lite"])
+                         ["gemini/gemini-3-flash-preview", "gemini/gemini-3.1-flash-lite",
+                          "gemini/gemini-3.5-flash-lite", "gemini/gemma-4-31b-it"])
         self.assert_after("gemini", "groq")
 
     def test_cohere_models_join_the_combo_after_gemini(self):
@@ -649,7 +650,10 @@ class ProviderFallback(unittest.TestCase):
     def test_kilo_models_join_the_combo_after_cohere(self):
         self.assertEqual(self.models_of("kilo-gateway"),
                          ["kilo-gateway/kilo-auto/free",
-                          "kilo-gateway/nvidia/nemotron-3.5-lightning:free"])
+                          "kilo-gateway/nvidia/nemotron-3.5-lightning:free",
+                          "kilo-gateway/nvidia/nemotron-3-ultra-550b-a55b:free",
+                          "kilo-gateway/nvidia/nemotron-3.5-super-vl:free",
+                          "kilo-gateway/particle-ai/particle-1:free"])
         self.assert_after("kilo-gateway", "cohere")
 
     def test_the_new_connections_read_their_own_secret(self):
@@ -1209,7 +1213,10 @@ class CatalogMembers(unittest.TestCase):
     def test_apply_drops_the_unlisted_member_and_records_why(self):
         chosen = list(self.allow)
         self.ranking(chosen)
-        listings = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b"]}
+        listings = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b",
+                               "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                               "nvidia/nemotron-3.5-lightning-30b-a3b",
+                               "poolside/laguna-xs-2.1"]}
         self.catalogs = lambda api, defs: (None, self.upstream(listings)[0])
         gateway = FakeGateway(live_state(load_defs()))
         code, result = self.run_main(["--apply"], gateway)
