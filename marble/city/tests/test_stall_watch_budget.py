@@ -141,5 +141,91 @@ class StallWatchBudgetTest(unittest.TestCase):
         mock_skip.assert_called_once()
 
 
+    def test_classify_gets_one_wrap_up_nudge_at_40_minutes(self):
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("gc", "ready") and "--status" in args:
+                if "gc.run_target=maintainer" in args:
+                    return json.dumps([{
+                        "id": "ma-cls40",
+                        "title": "classify",
+                        "started_at": (NOW - timedelta(minutes=41)).isoformat(),
+                        "metadata": {"gc.root_bead_id": "ma-root40"},
+                    }])
+                return "[]"
+            if args[:2] == ("gc", "ready"):
+                return "[]"
+            if args[:3] == ("gc", "bd", "show"):
+                return json.dumps({"id": "ma-root40", "status": "open", "metadata": {}})
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            passes = Path(tmp)
+            (passes / "ma-root40").mkdir()
+            with patch.object(watch, "PASSES", passes), \
+                 patch.object(watch, "datetime") as mock_dt, \
+                 patch.object(watch, "finish_interrupted_closes", return_value=[]), \
+                 patch.object(watch, "sessions", return_value=["ma-wisp-40"]), \
+                 patch.object(watch, "run", side_effect=fake_run), \
+                 patch.object(watch, "last_write", return_value=NOW - timedelta(seconds=20)):
+                mock_dt.now.return_value = NOW
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                watch.main()
+            self.assertFalse((passes / "ma-root40" / "classify.json").exists())
+
+        submits = [c for c in calls if c[:3] == ("gc", "session", "submit")]
+        self.assertEqual(len(submits), 1)
+        self.assertEqual(submits[0][3], "ma-wisp-40")
+        self.assertIn("--intent", submits[0])
+        self.assertIn("follow_up", submits[0])
+        self.assertIn("/srv/marble/passes/ma-root40/classify.json", submits[0][4])
+        self.assertTrue(any(
+            c[:4] == ("gc", "bd", "update", "ma-cls40")
+            and any(a.startswith("marble.wrap_up_nudged_at=") for a in c)
+            for c in calls
+        ))
+        self.assertFalse(any(c[:3] == ("gc", "session", "close") for c in calls))
+
+    def test_classify_wrap_up_nudge_does_not_repeat_once_stamped(self):
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("gc", "ready") and "--status" in args:
+                if "gc.run_target=maintainer" in args:
+                    return json.dumps([{
+                        "id": "ma-cls45",
+                        "title": "classify",
+                        "started_at": (NOW - timedelta(minutes=45)).isoformat(),
+                        "metadata": {
+                            "gc.root_bead_id": "ma-root45",
+                            "marble.wrap_up_nudged_at": (NOW - timedelta(minutes=4)).isoformat(),
+                        },
+                    }])
+                return "[]"
+            if args[:2] == ("gc", "ready"):
+                return "[]"
+            if args[:3] == ("gc", "bd", "show"):
+                return json.dumps({"id": "ma-root45", "status": "open", "metadata": {}})
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            passes = Path(tmp)
+            (passes / "ma-root45").mkdir()
+            with patch.object(watch, "PASSES", passes), \
+                 patch.object(watch, "datetime") as mock_dt, \
+                 patch.object(watch, "finish_interrupted_closes", return_value=[]), \
+                 patch.object(watch, "sessions", return_value=["ma-wisp-45"]), \
+                 patch.object(watch, "run", side_effect=fake_run), \
+                 patch.object(watch, "last_write", return_value=NOW - timedelta(seconds=20)):
+                mock_dt.now.return_value = NOW
+                mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+                watch.main()
+
+        self.assertFalse(any(c[:3] == ("gc", "session", "submit") for c in calls))
+        self.assertFalse(any(c[:3] == ("gc", "session", "close") for c in calls))
+
 if __name__ == "__main__":
     unittest.main()

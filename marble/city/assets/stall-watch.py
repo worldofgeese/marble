@@ -82,6 +82,18 @@ QUIET = timedelta(minutes=MINUTES)
 # a pass for 8+ hours and block the next scheduled window.
 MAX_STEP_MINUTES = 60
 MAX_STEP = timedelta(minutes=MAX_STEP_MINUTES)
+# One-time steering nudge before MAX_STEP so an active classify session that is
+# over-investigating has 20 minutes to write classify.json instead of getting
+# killed at 60m with {"changes": []}.
+WRAP_UP_MINUTES = 40
+WRAP_UP = timedelta(minutes=WRAP_UP_MINUTES)
+WRAP_UP_META_KEY = "marble.wrap_up_nudged_at"
+WRAP_UP_NUDGE = (
+    "Time check: you have used {elapsed} of {budget} minutes on {bead}. "
+    "Stop investigating new issues, write /srv/marble/passes/{root}/classify.json "
+    "with the 1-2 best verified changes you already have (or {{\"changes\": []}}), "
+    "and close {bead} with gc.outcome=pass before the {budget}-minute cap."
+)
 NUDGES = 2
 OPENCODE_DB = Path.home() / ".local/share/opencode/opencode.db"
 PASSES = Path("/srv/marble/passes")
@@ -167,6 +179,22 @@ def nudge(step, count, now):
     run("gc", "bd", "update", step["id"], "--set-metadata", f"marble.nudges={count}",
         "--set-metadata", f"marble.nudged_at={now.isoformat(timespec='seconds')}",
         "--set-metadata", f"marble.notes={now:%H:%M} UTC: the model was quiet for {MINUTES} minutes. {sent}.")
+    return sent
+
+
+def wrap_up_nudge(step, root, now, elapsed):
+    """Send one non-interrupting follow_up nudge when classify nears MAX_STEP."""
+    elapsed_m = int(elapsed.total_seconds() // 60)
+    text = WRAP_UP_NUDGE.format(elapsed=elapsed_m, budget=MAX_STEP_MINUTES, bead=step["id"], root=root)
+    target = (sessions() or ["maintainer"])[0]
+    try:
+        run("gc", "session", "submit", target, text, "--intent", "follow_up")
+        sent = f"Wrap-up nudge sent to {target} at {elapsed_m}m"
+    except subprocess.CalledProcessError as e:
+        sent = f"Wrap-up nudge not sent to {target} at {elapsed_m}m: {(e.stderr or '').strip()[-200:]}"
+    run("gc", "bd", "update", step["id"],
+        "--set-metadata", f"{WRAP_UP_META_KEY}={now.isoformat(timespec='seconds')}",
+        "--set-metadata", f"marble.notes={now:%H:%M} UTC: {sent}.")
     return sent
 
 
@@ -526,6 +554,9 @@ def main():
             acted.append(f"{step['id']}: " + end_model_work(
                 step, root, name, now,
                 reason=f"exceeded the {MAX_STEP_MINUTES}-minute wall-clock budget in {name}"))
+        elif (is_classify and elapsed >= WRAP_UP and not meta.get(WRAP_UP_META_KEY)
+              and (PASSES / root).is_dir()):
+            acted.append(f"{step['id']} ({name} of {root}): " + wrap_up_nudge(step, root, now, elapsed))
         elif quiet < QUOTA_QUIET:
             continue
         else:

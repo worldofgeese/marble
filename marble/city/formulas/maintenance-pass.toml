@@ -117,7 +117,7 @@ Before you save it, run the skill's self-check on the answer, each title and eac
 sentence over 20 words (split it), no `etc.` or `e.g.`, no semicolon, no contraction.
 
 If the focus isn't empty, plan exactly that change and nothing else. Otherwise pick at most
-3 changes that are safe to make, the most useful first: a log-noise fix at the owning layer
+2 concrete changes that are safe to make, the most useful first: a log-noise fix at the owning layer
 for an open log-pattern issue, a restart of a failed unit, a hold where the release notes
 show a break, a config or docs fix, or a move from an exact image tag to a floating one.
 Plan no version bump of an image tag: `version-bump` is a retired class. Every image that is not
@@ -166,6 +166,11 @@ succeeds, so never test it with `is-active`: test its result,
 `test "$(systemctl --user show -P Result foo-build.service)" = success`, or the image it built
 (`podman image exists localhost/foo:latest`). After the check, the deploy step tests each of
 the change's units itself: each must be active, or, for a oneshot unit, must have succeeded. Keep each `check` single-shot and fast (<30s, never a `sleep`/polling loop — settle already retries up to 5 times).
+
+Keep investigation tight: inspect at most 1–2 concrete candidate issues (roughly 15–20 tool
+calls total), then write `classify.json` and close this bead. Do not audit the entire open
+log-pattern backlog in one pass; shipping 1–2 verified fixes beats hitting the 60-minute cap
+with an empty plan.
 
 Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
 
