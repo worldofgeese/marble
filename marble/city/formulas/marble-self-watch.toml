@@ -1,0 +1,33 @@
+formula = "marble-self-watch"
+description = "Watch-the-watchers: simple 2-step nondeterministic patrol that spots silent stop-ups, stalls, or gaps in Marble itself and unscrews at most one concrete issue per run."
+[requires]
+formula_compiler = ">=2.0.0"
+
+[[steps]]
+id = "inspect"
+metadata = { "gc.run_target" = "scout" }
+title = "Inspect Marble vital signs for silent stop-ups, stalls, or gaps"
+description = """
+Read-only vital-signs check over the last 48 hours (cap at ~15 tool calls total; do not edit files):
+1. Pass yield: inspect the last 6 directories in `/srv/marble/passes/gcg-*` and their `classify.json` / bead metadata. Are passes repeatedly stalling, timing out with 0 changes, or failing verify/push?
+2. City health & drift: run `gc doctor` and `/srv/marble/openclaw-config/marble/city-apply.sh --check /srv/marble/openclaw-config`. Look for new errors, drift, or actionable warnings.
+3. State & model health: glance at `/srv/marble/state/capability-scorecard.json`, `/srv/marble/state/tombstones.json`, `/srv/marble/state/model-outcomes.json`, and `/srv/marble/model-bench.json` for stale/corrupt JSON, failing model probes, or leaked test fixtures.
+4. Orders & worktrees: check `gc order history --limit 100` for failing/stuck orders and `git -C /srv/marble/openclaw-config worktree list` for accumulated stale worktrees.
+
+Pick AT MOST ONE concrete, high-impact stop-up or gap (the single most actionable one) with exact file paths and evidence. If everything is healthy, state `healthy — nothing to unscrew` and close cleanly.
+"""
+
+[[steps]]
+id = "unscrew"
+metadata = { "gc.run_target" = "maintainer" }
+title = "Unscrew the single highest-impact stop-up found by inspect, or escalate"
+needs = ["inspect"]
+description = """
+Read the `inspect` step's finding:
+- If `inspect` reported `healthy — nothing to unscrew`, close this step cleanly and do nothing.
+- Otherwise, fix ONLY that one concrete stop-up surgically in `/srv/marble/openclaw-config`:
+  - NEVER edit `marble-self-watch.toml` or `orders/self-watch.toml` (the watcher must not modify itself).
+  - Keep the diff minimal, add a focused regression test if code changed, and run the targeted `python3 -m unittest` suite plus `gc doctor`.
+  - If tests and checks pass: commit and push to `origin main`, run `./marble/host-pin.sh HEAD` on the host if reachable, pull & apply via `city-apply.sh` inside the city, verify `city-apply.sh --check` reports `no drift`, and record a clear one-paragraph summary.
+  - If the fix is risky, ambiguous, or fails verification: revert any uncommitted changes, file a prioritized bead via `gc bd create` with the exact evidence, and close with a short summary so Tao sees it.
+"""

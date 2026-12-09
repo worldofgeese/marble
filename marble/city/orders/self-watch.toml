@@ -1,0 +1,8 @@
+# Watch-the-watchers: daily nondeterministic check-in for silent stop-ups,
+# stalls, or gaps across Marble's own passes, orders, state, and doctor checks.
+[order]
+description = "Daily self-watch patrol to find and unscrew Marble stalls, gaps, or broken loops"
+trigger = "cron"
+schedule = "0 14 * * *"
+formula = "marble-self-watch"
+schema = 1
