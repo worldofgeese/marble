@@ -599,16 +599,24 @@ def plan_changes(defs, models, state, broken=(), allowed=None):
     extra = sorted(provider for provider in live if provider not in declared)
     name = defs["combo"]["name"]
     strategy = defs["combo"].get("strategy") or "priority"
+    config = dict(defs["combo"].get("config") or {})
     combo = state.get("combo")
     if combo is None:
         combo_change = {"action": "create", "name": name, "models": list(models),
                         "strategy": strategy}
-    elif combo_model_refs(combo) != list(models) or (combo.get("strategy") or "priority") != strategy:
-        combo_change = {"action": "update", "id": combo.get("id") or name, "name": name,
-                        "models": list(models), "strategy": strategy}
     else:
-        combo_change = {"action": "unchanged", "id": combo.get("id") or name,
-                        "name": name, "models": list(models), "strategy": strategy}
+        live_config = combo.get("config") or {}
+        config_drift = any(live_config.get(k) != v for k, v in config.items())
+        if (combo_model_refs(combo) != list(models)
+                or (combo.get("strategy") or "priority") != strategy
+                or config_drift):
+            combo_change = {"action": "update", "id": combo.get("id") or name, "name": name,
+                            "models": list(models), "strategy": strategy}
+        else:
+            combo_change = {"action": "unchanged", "id": combo.get("id") or name,
+                            "name": name, "models": list(models), "strategy": strategy}
+    if config:
+        combo_change["config"] = config
     plan = {"create": create, "update": update, "unchanged": unchanged,
             "extra": extra, "combo": combo_change,
             "deferred": defs.get("deferred") or {}}
@@ -710,6 +718,8 @@ def apply_changes(plan, defs, call, secret=read_secret):
                         "reason": "no connection the gateway holds"})
         return {"changes": changes, "failed": failed, "models": models}
     body = {"models": models, "strategy": combo["strategy"]}
+    if combo.get("config"):
+        body["config"] = combo["config"]
     if combo["action"] == "create":
         call("POST", "/api/combos", dict(body, name=combo["name"]))
         changes.append({"action": "created", "combo": combo["name"]})
@@ -792,7 +802,8 @@ def read_state(api, defs):
     if combo is not None:
         live["combo"] = {"id": combo.get("id"), "name": combo.get("name"),
                          "strategy": combo.get("strategy"),
-                         "models": combo_model_refs(combo)}
+                         "models": combo_model_refs(combo),
+                         "config": combo.get("config") or {}}
     name = (defs.get("key") or {}).get("name")
     if name:
         listing = api.call("GET", "/api/keys")

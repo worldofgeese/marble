@@ -5,7 +5,12 @@
   "gateway_provider": "omniroute",
   "combo": {
     "name": "marble-free",
-    "strategy": "priority"
+    "strategy": "priority",
+    "config": {
+      "maxRetries": 0,
+      "retryDelayMs": 500,
+      "fallbackDelayMs": 0
+    }
   },
   "key": {
     "name": "marble",

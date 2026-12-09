@@ -90,10 +90,12 @@ class FakeGateway:
         elif method == "POST" and path == "/api/combos":
             self.state["combo"] = {"id": body["name"], "name": body["name"],
                                    "strategy": body.get("strategy"),
-                                   "models": [{"model": ref} for ref in body["models"]]}
+                                   "models": [{"model": ref} for ref in body["models"]],
+                                   "config": dict(body.get("config") or {})}
         elif method == "PUT" and path.startswith("/api/combos/"):
             self.state["combo"].update(models=[{"model": ref} for ref in body["models"]],
-                                       strategy=body.get("strategy"))
+                                       strategy=body.get("strategy"),
+                                       config=dict(body.get("config") or {}))
         return {}
 
 
@@ -385,7 +387,8 @@ class RefusedConnection(unittest.TestCase):
                                   "url": "https://integrate.api.nvidia.com/v1"}],
                  "combo": {"id": "marble-free", "name": "marble-free",
                            "strategy": "priority",
-                           "models": [{"model": ref} for ref in self.models]}}
+                           "models": [{"model": ref} for ref in self.models],
+                           "config": dict(self.defs["combo"].get("config") or {})}}
         plan = omniroute_free.plan_changes(self.defs, self.models, state)
         self.assertEqual(plan["combo"]["action"], "unchanged")
         gateway = FakeGateway(state)
@@ -1224,3 +1227,32 @@ class CatalogMembers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ComboConfigTests(unittest.TestCase):
+    def test_combo_config_drift_triggers_update_and_pushes_config(self):
+        defs = {
+            "connections": [{"provider": "nvidia", "name": "NVIDIA", "url": "https://integrate.api.nvidia.com/v1", "secret": "k"}],
+            "combo": {"name": "marble-free", "strategy": "priority", "config": {"maxRetries": 0, "fallbackDelayMs": 0}},
+        }
+        models = ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"]
+        state = {
+            "connections": [{"id": "c1", "provider": "nvidia", "name": "NVIDIA", "url": "https://integrate.api.nvidia.com/v1"}],
+            "combo": {"id": "cb1", "name": "marble-free", "strategy": "priority", "models": models, "config": {}},
+        }
+        plan = omniroute_free.plan_changes(defs, models, state)
+        self.assertEqual(plan["combo"]["action"], "update")
+        self.assertEqual(plan["combo"]["config"], {"maxRetries": 0, "fallbackDelayMs": 0})
+
+        calls = []
+        omniroute_free.apply_changes(plan, defs, lambda m, p, b=None: calls.append((m, p, b)))
+        self.assertEqual(calls, [("PUT", "/api/combos/cb1", {
+            "models": models,
+            "strategy": "priority",
+            "config": {"maxRetries": 0, "fallbackDelayMs": 0},
+        })])
+
+        # Once live matches declared keys (even with extra gateway keys), no drift.
+        state["combo"]["config"] = {"maxRetries": 0, "fallbackDelayMs": 0, "extraDefault": True}
+        plan2 = omniroute_free.plan_changes(defs, models, state)
+        self.assertEqual(plan2["combo"]["action"], "unchanged")
