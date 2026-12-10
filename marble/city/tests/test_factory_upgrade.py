@@ -803,3 +803,9 @@ class PostPushFailureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRehearsalDoctorFilter(unittest.TestCase):
+    def test_rehearsal_script_excludes_order_firing_current(self):
+        script = Path("marble/city/assets/steps/factory-upgrade.py").read_text()
+        self.assertIn('awk \'$0 != "order-firing-current"\'', script)

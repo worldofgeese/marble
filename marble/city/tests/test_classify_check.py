@@ -32,7 +32,7 @@ classify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(classify)
 
 UNITS = {
-    "calendar.service": {"image": "localhost/calendar:latest", "files": ["calendar.env"]},
+    "calendar.service": {"image": "docker.io/example/calendar:latest", "files": ["calendar.env"]},
     "radicale.service": {"image": "docker.io/tomsquest/radicale:latest", "files": []},
     "db.service": {"image": "docker.io/library/postgres:16", "files": []},
 }
@@ -513,3 +513,18 @@ class FormulaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLocalAutoUpdateClassifyGuard(unittest.TestCase):
+    def test_rejects_autoupdate_registry_on_localhost_image(self):
+        units = {"marble.service": {"image": "localhost/marble:edge-20261209", "auto_update": None}}
+        change = {
+            "class": "config",
+            "title": "Make marble.service float via AutoUpdate registry",
+            "plan": "Add AutoUpdate=registry to marble.service in openclaw.quadlets",
+            "files": ["openclaw.quadlets"],
+            "units": ["marble.service"],
+            "check": "podman healthcheck run marble",
+        }
+        problems = classify.change_problems("c1", change, units, repo=Path("."))
+        self.assertTrue(any("AutoUpdate=registry" in p and "localhost/marble" in p for p in problems), problems)

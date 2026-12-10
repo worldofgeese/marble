@@ -168,7 +168,10 @@ done
 doctor "$c" new 120 || exit 0
 wait "$doctor_pid" || exit 0
 doctor_pid=
-new_errors=$(comm -13 "$doctor_dir/live" "$doctor_dir/new" | paste -sd, -) \
+# order-firing-current is a live-clock check; an offline (--network none)
+# snapshot container ages ~90s during copy_volumes + bd migrate, so short-interval
+# orders can cross their staleness window without any regression in the image.
+new_errors=$(comm -13 "$doctor_dir/live" "$doctor_dir/new" | awk '$0 != "order-firing-current"' | paste -sd, -) \
   || { echo "fail cannot compare gc doctor results"; exit 0; }
 [ -z "$new_errors" ] && echo "ok gc doctor fails no check that passes live" || echo "fail gc doctor: $new_errors"
 podman stop -t 120 $c >/dev/null; podman rm $c >/dev/null

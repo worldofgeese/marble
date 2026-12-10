@@ -976,6 +976,17 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
                         "`# marble-hold:` comment that gives the reason, the lift condition and "
                         "an issue URL.")
 
+    if AUTOUPDATE.search(text) and re.search(r"\bregistry\b", text, re.I) and not REMOVE.search(text):
+        named_units = change.get("units") if isinstance(change.get("units"), list) else []
+        for u in named_units:
+            img = str((units.get(u) or {}).get("image") or "").strip()
+            first = img.split("/", 1)[0] if img else ""
+            if img and (first == "localhost" or "/" not in img or ("." not in first and ":" not in first)):
+                problems.append(
+                    f"{label}: proposes `AutoUpdate=registry` on local image `{img}` ({u}). "
+                    "Locally built images have no remote registry and break podman-auto-update.service."
+                )
+
     if AUTOUPDATE.search(text) and REMOVE.search(text) and cls != "hold":
         problems.append(f"{label}: it removes `AutoUpdate=` outside a hold. Only class hold "
                         "removes it, and it writes a `# marble-hold:` comment with the reason, "

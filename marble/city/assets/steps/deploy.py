@@ -167,6 +167,31 @@ def _health_cmds(text):
     return counts
 
 
+
+def _is_local_image(image):
+    img = (image or "").strip()
+    if not img:
+        return False
+    first = img.split("/", 1)[0]
+    return first == "localhost" or "/" not in img or ("." not in first and ":" not in first)
+
+
+def _local_autoupdate_violations(path, text):
+    """Refuse AutoUpdate=registry on locally-built (localhost/* or unqualified) images."""
+    blocks = re.split(r"(?m)^(?=#\s*FileName=)", text) if path == "openclaw.quadlets" else [text]
+    hits = []
+    for block in blocks:
+        if "[Container]" not in block:
+            continue
+        auto = _directive(block, "AutoUpdate")
+        img = _directive(block, "Image")
+        if auto and auto.strip().lower() == "registry" and _is_local_image(img):
+            m = re.search(r"(?m)^#\s*FileName=(\S+)", block)
+            unit = m.group(1) if m else path
+            hits.append(f"sets AutoUpdate=registry on local image `{img}` in {unit}")
+    return hits
+
+
 def guard_violations(diff_range, files):
     """Why the change must not deploy, or [] (ADR-0006 invariant 1).
 
@@ -229,6 +254,12 @@ def guard_violations(diff_range, files):
         over = sorted(u for u, n in now.items() if n > 1 and n > was.get(u, 0))
         if over:
             problems.append(f"overrides a health check in {path} ({', '.join(u or path for u in over)})")
+    for line in changed:
+        status, path = line.split("\t", 1)
+        path = path.split("\t")[-1]
+        if status.startswith("D") or not _unit_file(path):
+            continue
+        problems.extend(_local_autoupdate_violations(path, git("show", f"{head}:{path}", check=False)))
     return problems
 
 

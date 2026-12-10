@@ -1,8 +1,8 @@
 # Bound Dolt proxy.log / server.log growth and clean stale proxy pid files.
 [order]
-description = "Truncate oversized Dolt logs (>50 MiB) and remove stale proxy-child pid files"
+description = "Truncate oversized Dolt logs (>10 MiB) and remove stale proxy-child pid files"
 trigger = "cooldown"
-interval = "24h"
+interval = "6h"
 exec = "assets/dolt-log-trim.py"
 timeout = "120s"
 schema = 1

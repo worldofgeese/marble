@@ -745,3 +745,25 @@ class LiveClaimsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLocalAutoUpdateGuard(unittest.TestCase):
+    def test_local_autoupdate_registry_blocked(self):
+        bundle = (
+            "# FileName=marble.container\n"
+            "[Container]\n"
+            "AutoUpdate=registry\n"
+            "Image=localhost/marble:edge-20261210\n"
+        )
+        hits = deploy._local_autoupdate_violations("openclaw.quadlets", bundle)
+        self.assertEqual(len(hits), 1)
+        self.assertIn("localhost/marble:edge-20261210", hits[0])
+
+    def test_remote_autoupdate_registry_allowed(self):
+        bundle = (
+            "# FileName=forgejo-runner.container\n"
+            "[Container]\n"
+            "AutoUpdate=registry\n"
+            "Image=data.forgejo.org/forgejo/runner:13\n"
+        )
+        self.assertEqual(deploy._local_autoupdate_violations("openclaw.quadlets", bundle), [])

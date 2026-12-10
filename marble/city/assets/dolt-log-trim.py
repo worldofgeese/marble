@@ -15,7 +15,7 @@ from marble_core.ports.shell import CommandResult  # noqa: E402
 ORDER_TIMEOUT = 120
 CITY_DIR = Path("/srv/marble/city")
 DOLT_DIR = CITY_DIR / ".beads" / "dolt"
-MAX_LOG_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_LOG_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 
 class _LocalPeer:
