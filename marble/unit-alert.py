@@ -26,6 +26,15 @@ bot token from the Podman secret, the way marble-watchdog.py does. When
 neither takes the message it exits 1, so fleet-alert@<unit> fails and shows up
 in `systemctl --user list-units --failed`.
 
+A slow Podman makes it try again (bead home-manager-832c.17). On 2026-12-11 at
+00:30 UTC storage stalled Podman for minutes: the relay's `podman exec` timed
+out after gc had queued the mail, the direct send could not read its token, and
+fleet-alert@ failed although Tao got the alert. A timed-out relay may have
+delivered, so the next round asks the relay again with the same --dedup key
+and goes straight to Telegram only when the factory is down or on the last
+round. gc suppresses a send while a mail with that key is not archived, and
+the telegram-relay order only marks mail read, so the retry sends no copy.
+
 Why a script and not a systemd primitive: OnFailure= only starts a unit;
 systemd cannot read a journal or send a Telegram message.
 Usage: unit-alert.py UNIT
@@ -51,6 +60,12 @@ UNTAGGED_LINES = 10
 LIMIT = 3000  # characters of journal text; Telegram takes 4096 per message
 FLUSH_WAIT = 2  # seconds between journal reads while the tagged line is not there yet
 FLUSH_TRIES = 3
+SEND_TRIES = 3  # rounds of relay, else Telegram
+SEND_PAUSE = 30  # seconds between rounds
+SEND_BUDGET = 540  # seconds from the start; fleet-alert@.service allows 10 minutes
+# A round at worst: the relay's 60 s, the token's 60 s, and Telegram's 30 s for
+# each of connect, TLS and read.
+ROUND_COST = 210
 
 
 def run(*args, timeout=60):
@@ -120,14 +135,18 @@ def message(unit, state, lines, host):
 
 
 def relay(subject, body, dedup):
-    """Send through Marble's relay; False when the factory does not answer."""
+    """Send through Marble's relay: "sent", "timeout" (Podman did not answer in
+    time, and the mail may have gone out) or "down"."""
     try:
         run("podman", "exec", "-w", CITY, CONTAINER, "gc", "mail", "send", "human",
             "-s", f"Marble: {subject}", "-m", body, "--dedup", dedup, timeout=60)
-        return True
+        return "sent"
+    except subprocess.TimeoutExpired as e:
+        print(f"unit-alert: the relay did not answer in time ({e})", file=sys.stderr)
+        return "timeout"
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         print(f"unit-alert: the relay did not take the alert ({e})", file=sys.stderr)
-        return False
+        return "down"
 
 
 def direct(subject, body):
@@ -147,7 +166,28 @@ def direct(subject, body):
         return False
 
 
+def deliver(subject, body, dedup, start):
+    """Whether the relay or Telegram took the alert, in up to SEND_TRIES rounds
+    that all end within SEND_BUDGET seconds of start."""
+    def no_time_for(seconds):
+        return time.monotonic() - start + seconds > SEND_BUDGET
+    for attempt in range(1, SEND_TRIES + 1):
+        state = relay(subject, body, dedup)
+        if state == "sent":
+            return True
+        # The last round: Telegram now, whatever the relay said.
+        last = attempt == SEND_TRIES or no_time_for(SEND_PAUSE + ROUND_COST)
+        if (state == "down" or last) and direct(subject, body):
+            return True
+        if last or no_time_for(SEND_PAUSE + ROUND_COST):
+            return False
+        print(f"unit-alert: trying again in {SEND_PAUSE} s", file=sys.stderr)
+        time.sleep(SEND_PAUSE)
+    return False
+
+
 def main(argv):
+    start = time.monotonic()
     if len(argv) != 2:
         print("usage: unit-alert.py UNIT", file=sys.stderr)
         return 2
@@ -162,7 +202,7 @@ def main(argv):
     subject, body = message(unit, state, lines, host)
     run_id = state["invocation"][:12] or str(int(time.time()))
     dedup = re.sub(r"[^a-z0-9]+", "-", f"fleet-alert-{unit}-{run_id}".lower())
-    if relay(subject, body, dedup) or direct(subject, body):
+    if deliver(subject, body, dedup, start):
         print(f"unit-alert: sent the alert for {unit}")
         return 0
     return 1

@@ -11,6 +11,10 @@ from typing import Any, Callable
 from marble_core.ports.telegram import TelegramTransientError
 
 
+# Bot API methods that change nothing, so a retry cannot send anything twice.
+READ_METHODS = frozenset({"getUpdates", "getFile", "getMe"})
+
+
 class TelegramHttpAdapter:
     """Telegram Bot API adapter with bounded retry on transient socket/TLS resets."""
 
@@ -41,12 +45,22 @@ class TelegramHttpAdapter:
             try:
                 with self._opener(req, timeout=self._timeout_fn()) as res:
                     return json.loads(res.read().decode("utf-8"))
-            except urllib.error.HTTPError:
-                raise
+            except urllib.error.HTTPError as exc:
+                # A 5xx or a 429 is Telegram's own trouble and passes: a 502 on
+                # 2026-12-11 failed the telegram-inbox order (bead
+                # home-manager-832c.17). Any other HTTP error is this request's
+                # fault (a bad token, a bad payload) and stays loud. Only a read
+                # is sent again: a 502 can come after Telegram took a message.
+                if exc.code < 500 and exc.code != 429:
+                    raise
+                exc.close()
+                last_err = exc
+                if method not in READ_METHODS:
+                    break
             except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError) as exc:
                 last_err = exc
-                if attempt < self._max_attempts and self._retry_delay_s > 0:
-                    self._sleep(self._retry_delay_s)
+            if attempt < self._max_attempts and self._retry_delay_s > 0:
+                self._sleep(self._retry_delay_s)
         raise TelegramTransientError(
             f"Telegram {method} failed after {self._max_attempts} attempt(s): {last_err}"
         ) from last_err

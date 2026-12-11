@@ -76,6 +76,11 @@ form, docs/adr/0003 "free inference only"):
 - the unit a hold names is a key in units.json;
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value;
+- a change a pass deployed and undid (an active tombstone, ADR-0009) is not
+  planned again, even under a reworded title, while the tombstone lasts. It may
+  come back once if its `plan` names the revert commit and the new approach; a
+  second failure refuses it until the tombstone expires (bead
+  home-manager-832c.17);
 - a change that has the deploy create a unit in assets/migrating-units.json
   again (it names the unit and touches the bundle or its systemd file) is
   refused while `backup_gate.py check` refuses that unit, so the model drops it
@@ -110,6 +115,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 import holds as holdlib  # noqa: E402
 import floating_updates  # noqa: E402
+import tombstones as tomblib  # noqa: E402
 
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 MAX_CHANGES = 3
@@ -1081,9 +1087,37 @@ def backup_problems(changes, gate, migrating=None):
     return problems
 
 
-def plan_problems(plan, units, repo, claims=(set(), set()), gate=None):
+def tombstone_problems(n, change, tombs):
+    """A change that a pass deployed and undid stays out of plans while its
+    tombstone lasts (ADR-0009). The prompt said so, but nothing refused it: pass
+    gcg-182551 planned the seekarr health check that gcg-174659 had undone,
+    under a reworded title (bead home-manager-832c.17). A plan may try it again
+    once, when it names the revert commit and says what is different; after a
+    second failure the tombstone refuses it until it expires."""
+    row = tomblib.repeat_of(change.get("title") or "", change.get("files"), change.get("units"), tombs)
+    if row is None:
+        return []
+    sha = str(row.get("revert_sha") or "").strip()
+    # The plan names the revert commit, or the undone pass when no sha was kept.
+    ref = sha[:7] if len(sha) >= 7 else str(row.get("pass") or "").strip()
+    attempts = tomblib.attempts_of(row)
+    if ref and attempts < 2 and ref in str(change.get("plan") or ""):
+        return []
+    until = str(row.get("expires_at") or "")[:10] or "it expires"
+    said = (f"item {n} ({clip(change.get('title'), 80)}): pass {row.get('pass') or '?'} made this "
+            f"change and undid it on {str(row.get('recorded_at') or '')[:10] or '?'} "
+            f"({clip(row.get('reason') or 'its check failed', 160)}; revert {sha[:9] or 'unknown'})")
+    if attempts >= 2 or not ref:
+        why = f"It has failed {attempts} times" if attempts >= 2 else "Its tombstone names no revert"
+        return [f"{said}. {why}, so no plan makes it again before {until}: drop this item."]
+    return [f"{said}. Drop this item, or keep it only with a new approach: name `{ref}` in its "
+            f"`plan` and say what is different this time. The tombstone lasts until {until}."]
+
+
+def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=None):
     """Every problem in the plan, in a stable order. gate: units -> the backup
-    gate's report (live_gate in the city); None asks no gate."""
+    gate's report (live_gate in the city); None asks no gate. tombs: the active
+    tombstones (tombstones.active_tombstones in the city); None reads none."""
     if not isinstance(plan, dict):
         return ["the plan is not an object with a `changes` list"]
     changes = plan.get("changes")
@@ -1102,6 +1136,7 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None):
         problems += shape
         if not shape:
             problems += change_problems(n, change, units, repo, claims)
+            problems += tombstone_problems(n, change, tombs or [])
             shaped.append((n, change))
     if gate is not None:
         problems += backup_problems(shaped, gate)
@@ -1122,12 +1157,14 @@ def feedback_text(pass_id, problems):
               "reading no host path it cannot know; an image",
               "floats or the unit has a hold; a database moves only through the migration",
               "workflow; `marble/Containerfile` is the factory's; a change that recreates a",
-              "unit that migrates on start waits for a fresh backup; and a secret is never",
-              "written out.", ""]
+              "unit that migrates on start waits for a fresh backup; a change a pass undid",
+              "(`tombstones` in `context.json`) comes back only once, naming its revert and",
+              "its new approach; and a secret is never written out.", ""]
     return "\n".join(lines)
 
 
 GATE = live_gate
+TOMBS = tomblib.active_tombstones
 
 
 def validate_pre_update_decisions(plan, pass_dir):
@@ -1212,7 +1249,7 @@ def main():
         problems = [f"classify.json is missing or not JSON in {pass_dir}: {clip(e)}. "
                     "Write {\"changes\": [...]} there."]
     else:
-        problems = plan_problems(plan, units, repo, claims, gate=GATE)
+        problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS())
 
     checked = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:

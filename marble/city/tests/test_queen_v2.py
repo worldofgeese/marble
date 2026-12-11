@@ -224,6 +224,35 @@ class SynologyRouterTest(unittest.TestCase):
         self.assertIn("_sid", text)
 
 
+    def test_reworded_repeat_refreshes_one_tombstone(self):
+        # bead home-manager-832c.17: "... container" then "... service" is one change.
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tombstones.json"
+            t0 = datetime(2026, 12, 10, tzinfo=timezone.utc)
+            tombstones.record_tombstone("gcg-174659", "c1", "Add health check to seekarr container",
+                                        ["openclaw.quadlets"], ["seekarr.service"], "settle failed",
+                                        "91f1945", path=p, now=t0)
+            e2 = tombstones.record_tombstone("gcg-182551", "c1", "Add HealthCmd to seekarr service",
+                                             ["openclaw.quadlets"], ["seekarr.service"], "settle failed",
+                                             "abc1234", path=p, now=t0 + timedelta(hours=7))
+            rows = tombstones.active_tombstones(path=p, now=t0 + timedelta(days=1))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(e2["attempts"], 2)
+            self.assertIs(tombstones.repeat_of("Add a health check to seekarr", ["openclaw.quadlets"],
+                                               "seekarr.service", rows), rows[0])
+            self.assertIsNone(tombstones.repeat_of("Add health check to prowlarr container",
+                                                   ["openclaw.quadlets"], ["prowlarr.service"], rows))
+
+    def test_a_tombstone_without_expiry_lasts_the_ttl_from_its_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "tombstones.json"
+            p.write_text(json.dumps([{"title": "x", "recorded_at": "2026-12-01T00:00:00Z"},
+                                     {"title": "y"}, {"title": "z", "files": 5, "units": None}]))
+            now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+            self.assertEqual([r["title"] for r in tombstones.active_tombstones(path=p, now=now)], ["x"])
+            later = now + timedelta(days=10)
+            self.assertEqual(tombstones.active_tombstones(path=p, now=later), [])
+
     def test_tombstone_string_files_not_split_into_characters(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "tombstones.json"

@@ -63,3 +63,74 @@ def floating(tag: object, floating_tags: set[str] | frozenset[str] | tuple[str, 
 
 def text_of(change: dict) -> str:
     return "\n".join(str(change.get(k) or "") for k in ("title", "plan", "check"))
+
+
+
+# Words that join a title or name a unit's kind, not what a change does: "Add
+# health check to seekarr container" and "... seekarr service" are one change
+# (bead home-manager-832c.17: a reworded title slipped past a tombstone).
+TITLE_FILLER = frozenset({"a", "an", "the", "to", "for", "of", "in", "on", "and", "with",
+                          "its", "container", "service", "unit", "quadlet", "quadlets"})
+# Spellings of one idea: "HealthCmd" is a health check, and "enable" a health
+# check adds one. "remove" stays its own word: removing is another change.
+TITLE_SYNONYMS = {"healthcmd": ("health", "check"), "healthcheck": ("health", "check"),
+                  "enable": ("add",), "configure": ("add",), "introduce": ("add",),
+                  "create": ("add",)}
+
+
+def title_terms(title: object, skip: frozenset[str] = frozenset()) -> frozenset[str]:
+    """The words of a title that say what a change does: lower case, a plural
+    or third-person "s" dropped, fillers and the words in skip left out."""
+    out: set[str] = set()
+    for word in re.findall(r"[a-z0-9]+", str(title or "").lower()):
+        if word in skip:
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        if word in TITLE_FILLER or word in skip:
+            continue
+        out.update(TITLE_SYNONYMS.get(word, (word,)))
+    return frozenset(out)
+
+
+def name_set(items: object, unit: bool = False) -> frozenset[str]:
+    """Paths, or unit names without ".service", from a list or a comma-separated
+    string, lower case. Anything else (a number, a dict) names nothing."""
+    if isinstance(items, str):
+        items = [items]
+    if not isinstance(items, (list, tuple, set, frozenset)):
+        return frozenset()
+    out: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        for part in item.split(","):
+            part = part.strip().lower()
+            part = part.removeprefix("./")
+            if unit:
+                part = part.removesuffix(".service")
+            if part:
+                out.add(part)
+    return frozenset(out)
+
+
+def repeats_change(title: object, files: object, units: object, earlier: dict) -> bool:
+    """Whether a change repeats an earlier one (a tombstone's title, files and
+    units). Where both name units, one must be common, and so for files. The
+    unit names are taken out of the titles, since nearly every change names its
+    unit there; what is left must share three in five words, or four in five
+    when neither units nor files could be compared."""
+    if not isinstance(earlier, dict):
+        return False
+    now_files, old_files = name_set(files), name_set(earlier.get("files"))
+    now_units, old_units = name_set(units, unit=True), name_set(earlier.get("units"), unit=True)
+    if now_units and old_units and not now_units & old_units:
+        return False
+    if now_files and old_files and not now_files & old_files:
+        return False
+    skip = frozenset(w for u in now_units | old_units for w in re.findall(r"[a-z0-9]+", u))
+    a, b = title_terms(title, skip), title_terms(earlier.get("title"), skip)
+    if not a or not b:
+        return False
+    compared = (now_units and old_units) or (now_files and old_files)
+    return len(a & b) / len(a | b) >= (0.6 if compared else 0.8)

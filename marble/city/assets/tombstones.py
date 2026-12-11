@@ -6,7 +6,9 @@ Prevents free-tier models from repeating the same reverted change night after
 night (e.g., 4x consecutive forgejo-runner reverts). Whenever undo.py reverts
 a change, it records a tombstone with target files/units, title, failing check
 reason, and revert SHA. context.py surfaces active tombstones into context.json
-so classify reads them before proposing work.
+so classify reads them before proposing work, and checks/classify.py refuses
+a plan that repeats one (bead home-manager-832c.17): a reworded title is the
+same change when it touches the same unit and file (repeat_of).
 """
 from __future__ import annotations
 
@@ -14,9 +16,14 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:  # marble_core, when loaded by path
+    sys.path.append(str(Path(__file__).resolve().parent))
+from marble_core.domain.changes import repeats_change  # noqa: E402
 
 DEFAULT_PATH = Path("/srv/marble/state/tombstones.json")
 DEFAULT_CAPTURES = Path("/srv/marble/state/failed-passes")
@@ -83,9 +90,20 @@ def active_tombstones(path=None, now: datetime | None = None) -> list[dict]:
         if not isinstance(row, dict):
             continue
         exp = _parse_ts(str(row.get("expires_at") or ""))
-        if exp is None or exp > now:
+        if exp is None:  # a row without its expiry lasts the TTL from when it was recorded
+            seen = _parse_ts(str(row.get("recorded_at") or ""))
+            exp = seen + timedelta(days=DEFAULT_TTL_DAYS) if seen else None
+        if exp is not None and exp > now:
             out.append(row)
     return out
+
+
+def attempts_of(row: dict) -> int:
+    """How many times the change failed, 1 when the row does not say."""
+    try:
+        return max(1, int(row.get("attempts") or 1))
+    except (TypeError, ValueError):
+        return 1
 
 
 def _normalize_str_list(items) -> list[str]:
@@ -95,6 +113,8 @@ def _normalize_str_list(items) -> list[str]:
     if isinstance(items, str):
         raw = [part.strip() for part in items.split(",")]
         return sorted({p for p in raw if p})
+    if not isinstance(items, (list, tuple, set, frozenset)):
+        return []
     out = set()
     for item in items:
         if isinstance(item, str):
@@ -108,6 +128,16 @@ def _normalize_str_list(items) -> list[str]:
 def _fingerprint(title: str, files: list[str], units: list[str]) -> str:
     norm_title = re.sub(r"\s+", " ", (title or "").strip().lower())
     return "|".join([norm_title, ",".join(_normalize_str_list(files)), ",".join(_normalize_str_list(units))])
+
+
+def repeat_of(title: str, files, units, rows) -> dict | None:
+    """The tombstone this change repeats, or None: the same fingerprint, or a
+    reworded title on a common unit and file (marble_core repeats_change).
+    When several match, the one with the most failures."""
+    fp = _fingerprint(title, _normalize_str_list(files), _normalize_str_list(units))
+    hits = [row for row in rows or [] if isinstance(row, dict)
+            and (row.get("fingerprint") == fp or repeats_change(title, files, units, row))]
+    return max(hits, key=attempts_of) if hits else None
 
 
 def record_tombstone(
@@ -126,9 +156,16 @@ def record_tombstone(
     now = now or datetime.now(timezone.utc)
     rows = active_tombstones(path=path, now=now)
     fp = _fingerprint(title, files, units)
-    prev = next((r for r in rows if r.get("fingerprint") == fp), None)
-    count = (int(prev.get("attempts", 1)) + 1) if prev else 1
-    rows = [r for r in rows if r.get("fingerprint") != fp]
+    # A reworded repeat refreshes the same tombstone and counts as one more
+    # attempt. It keeps the first wording, so later repeats match the original.
+    prev = repeat_of(title, files, units, rows)
+    count = attempts_of(prev) + 1 if prev else 1
+    rows = [r for r in rows if r is not prev and r.get("fingerprint") != fp]
+    if prev:
+        title = str(prev.get("title") or title)
+        files = prev.get("files") or files
+        units = prev.get("units") or units
+        fp = str(prev.get("fingerprint") or fp)
     entry = {
         "fingerprint": fp,
         "pass": pass_id,

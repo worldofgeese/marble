@@ -75,6 +75,14 @@ its check on loving-kypris: `{check}`
    deploys only commits that carry it. Don't push, deploy or restart anything: the next
    step deploys, and the settle step after it checks that the units came up.
 
+A new or changed `HealthCmd=` must work in the running container before you commit it
+(bead home-manager-832c.17: a curl check failed in an image without curl, and the
+pass undid it). Many images ship no curl or wget. List what the image has with
+`ssh host podman exec <container> sh -c 'command -v curl wget python3 python node'`,
+build the check from a program it lists, and run that exact command with
+`ssh host podman exec <container> ...`: it must exit 0. A health check that no program
+in the image can run is a change that can't be made safely.
+
 If the change can't be made safely, make no commit and close this bead with
 `gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.
 """

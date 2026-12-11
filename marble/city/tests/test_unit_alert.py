@@ -8,6 +8,7 @@ Telegram.
 """
 import importlib.util
 import json
+import subprocess
 import re
 import sys
 import unittest
@@ -175,6 +176,54 @@ class Alert(unittest.TestCase):
             raise alert.urllib.error.URLError("down")
         with patch.object(alert.urllib.request, "urlopen", urlopen), patch("sys.stderr"):
             self.assertEqual(self.run_alert(host), 1)
+
+    def test_a_relay_that_timed_out_is_asked_again_with_the_same_key(self):
+        # bead home-manager-832c.17: Podman stalled, the exec timed out after gc had
+        # queued the mail; the next round's --dedup send finds it and succeeds.
+        host = FakeHost()
+        answers = [subprocess.TimeoutExpired("podman", 60), None]
+
+        def stalled(*args, timeout=60):
+            if args[:2] == ("podman", "exec"):
+                host.calls.append(args)
+                answer = answers.pop(0)
+                if answer:
+                    raise answer
+                return ""
+            return host(*args, timeout=timeout)
+        with patch("sys.stderr"):
+            self.assertEqual(self.run_alert(stalled), 0)
+        first, second = host.mails()
+        self.assertEqual(first[first.index("--dedup") + 1], second[second.index("--dedup") + 1])
+        self.assertFalse([c for c in host.calls if c[:3] == ("podman", "secret", "inspect")])
+
+    def test_a_relay_that_never_answers_goes_to_telegram_on_the_last_round(self):
+        host = FakeHost()
+        sent = []
+
+        def stalled(*args, timeout=60):
+            if args[:2] == ("podman", "exec"):
+                host.calls.append(args)
+                raise subprocess.TimeoutExpired("podman", 60)
+            return host(*args, timeout=timeout)
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        def urlopen(request, timeout):
+            sent.append(request.full_url)
+            return Response()
+        with patch.object(alert.urllib.request, "urlopen", urlopen), patch("sys.stderr"):
+            self.assertEqual(self.run_alert(stalled), 0)
+        self.assertEqual(len(host.mails()), alert.SEND_TRIES)
+        self.assertEqual(len(sent), 1)
 
     def test_long_output_keeps_the_end(self):
         lines = [f"line {i} " + "x" * 80 for i in range(200)]

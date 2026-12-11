@@ -58,6 +58,29 @@ class TestTelegramHttpAdapter(unittest.TestCase):
 
 
 
+    def test_a_telegram_5xx_is_transient_and_a_4xx_stays_loud(self):
+        import urllib.error
+
+        def failing(code):
+            def opener(req, timeout):
+                raise urllib.error.HTTPError(req.full_url, code, "Bad Gateway", {}, None)
+            return opener
+        adapter = TelegramHttpAdapter("tok", max_attempts=2, retry_delay_s=0.0, opener=failing(502))
+        with self.assertRaises(TelegramTransientError):
+            adapter.call("getUpdates", {})
+        adapter = TelegramHttpAdapter("tok", max_attempts=2, retry_delay_s=0.0, opener=failing(401))
+        with self.assertRaises(urllib.error.HTTPError):
+            adapter.call("getUpdates", {})
+        calls = []
+
+        def counting(req, timeout):
+            calls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, None)
+        adapter = TelegramHttpAdapter("tok", max_attempts=2, retry_delay_s=0.0, opener=counting)
+        with self.assertRaises(TelegramTransientError):
+            adapter.call("sendMessage", {"chat_id": 1, "text": "hi"})
+        self.assertEqual(len(calls), 1)  # a send is not repeated after a 502
+
     def test_telegram_inbox_exits_zero_on_transient_error(self):
         import importlib.util
         from unittest import mock

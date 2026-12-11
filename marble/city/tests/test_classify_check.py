@@ -104,7 +104,8 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
         if plan is not ABSENT:
             (pass_dir / "classify.json").write_text(
                 plan if isinstance(plan, str) else json.dumps(plan))
-        env = {"MARBLE_PASS_DIR": str(pass_dir)}
+        # No live tombstone ledger leaks in: a test that needs one names it.
+        env = {"MARBLE_PASS_DIR": str(pass_dir), "MARBLE_TOMBSTONES": str(root / "tombstones.json")}
         env.update(extra_env or {})
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, env), \
@@ -528,3 +529,79 @@ class TestLocalAutoUpdateClassifyGuard(unittest.TestCase):
         }
         problems = classify.change_problems("c1", change, units, repo=Path("."))
         self.assertTrue(any("AutoUpdate=registry" in p and "localhost/marble" in p for p in problems), problems)
+
+
+class TombstoneRuleTest(unittest.TestCase):
+    """A change a pass undid is not planned again under a reworded title (bead
+    home-manager-832c.17: gcg-182551 re-planned gcg-174659's undone seekarr
+    health check as "... service" instead of "... container")."""
+
+    REVERT = "91f19450fed809472e1714ee336cdb8e6b107229"
+
+    def tomb(self, **over):
+        row = {"attempts": 1, "change": "c1", "files": ["openclaw.quadlets"],
+               "units": ["calendar.service"], "pass": "gcg-174659",
+               "title": "Add health check to calendar container",
+               "fingerprint": "add health check to calendar container|openclaw.quadlets|calendar.service",
+               "reason": "settle check failed; reverted in 91f19450f", "revert_sha": self.REVERT,
+               "recorded_at": "2026-12-10T22:37:17Z", "expires_at": "2099-12-24T22:37:17Z"}
+        row.update(over)
+        return row
+
+    def check(self, change, *rows):
+        with tempfile.TemporaryDirectory() as d:
+            ledger = Path(d) / "tombstones.json"
+            ledger.write_text(json.dumps(list(rows)))
+            return run_check({"changes": [change]}, extra_env={"MARBLE_TOMBSTONES": str(ledger)})
+
+    def change(self, **over):
+        row = {"class": "config", "title": "Add health check to calendar service",
+               "plan": "Add HealthCmd to calendar in openclaw.quadlets",
+               "files": ["openclaw.quadlets"], "units": ["calendar.service"],
+               "check": "podman healthcheck run calendar"}
+        row.update(over)
+        return row
+
+    def test_reworded_repeat_is_refused(self):
+        code, verdict, feedback, _ = self.check(self.change(), self.tomb())
+        self.assertEqual(code, classify.EX_REFUSED)
+        problem = " ".join(verdict["problems"])
+        self.assertIn("undid it on 2026-12-10", problem)
+        self.assertIn("91f19450f", problem)
+        self.assertIn("comes back only once", feedback)
+
+    def test_one_retry_that_names_the_revert_passes(self):
+        change = self.change(plan="Revert 91f1945 used curl, which the image lacks; use python urllib")
+        code, verdict, _, _ = self.check(change, self.tomb())
+        self.assertEqual(code, classify.EX_OK, verdict)
+
+    def test_second_failure_refuses_even_a_named_retry(self):
+        change = self.change(plan="Revert 91f1945 used curl; use python urllib")
+        code, verdict, _, _ = self.check(change, self.tomb(attempts=2))
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("failed 2 times", " ".join(verdict["problems"]))
+
+    def test_other_unit_or_expired_tombstone_passes(self):
+        other = self.change(title="Add health check to radicale container", units=["radicale.service"],
+                            check="podman healthcheck run radicale")
+        self.assertEqual(self.check(other, self.tomb())[0], classify.EX_OK)
+        expired = self.tomb(expires_at="2000-01-01T00:00:00Z")
+        self.assertEqual(self.check(self.change(), expired)[0], classify.EX_OK)
+
+    def test_a_different_fix_to_the_same_feature_passes(self):
+        for title in ("Raise calendar health check timeout", "Remove calendar health check"):
+            change = self.change(title=title, plan="change the timeout")
+            self.assertEqual(self.check(change, self.tomb())[0], classify.EX_OK, title)
+
+    def test_without_a_revert_sha_the_plan_names_the_pass(self):
+        tomb = self.tomb(revert_sha="")
+        code, verdict, _, _ = self.check(self.change(), tomb)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("name `gcg-174659`", " ".join(verdict["problems"]))
+        retry = self.change(plan="gcg-174659 used curl, which the image lacks; use python urllib")
+        self.assertEqual(self.check(retry, tomb)[0], classify.EX_OK)
+
+    def test_unrelated_change_to_the_same_unit_passes(self):
+        change = self.change(title="Float the calendar image", plan="use the latest tag",
+                             check="podman healthcheck run calendar")
+        self.assertEqual(self.check(change, self.tomb())[0], classify.EX_OK)
