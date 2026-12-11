@@ -32,6 +32,7 @@ UNITS = {
     "fleet-tmp-clean.service": "systemd/tmpfiles/fleet-tmp.conf",
     # home-manager-832c.11.18.1: reads nothing from the checkout.
     "garage-image-update.service": "garage/update-image.sh",
+    "tincan-image-update.service": "tincan/update-image.sh",
 }
 # Kept on the checkout on purpose (bead home-manager-832c.11.18.1): the .build
 # units and blot/build.sh build from the tree; factory-upgrade.py fast-forwards
