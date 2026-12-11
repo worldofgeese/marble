@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import io
 import tomllib
 import unittest
 from pathlib import Path
@@ -108,6 +109,30 @@ class Key(unittest.TestCase):
         self.assertNotIn("SECRET-TOKEN", flat)
         # workers.dev refuses Python-urllib's default agent with 403.
         self.assertNotIn("Python-urllib", req.get_header("User-agent"))
+
+
+class PodmanStall(unittest.TestCase):
+    """A stalled Podman skips the host's ping instead of failing the unit
+    (bead home-manager-832c.19); the checker still alerts after 30 minutes."""
+
+    def run_main(self, error, *argv):
+        with mock.patch.object(ping, "bot_token", side_effect=error), \
+                mock.patch.object(ping.urllib.request, "urlopen") as urlopen, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = ping.main(["--id", "loving-kypris", *argv])
+        urlopen.assert_not_called()
+        return code, err.getvalue()
+
+    def test_a_podman_timeout_skips_the_ping(self):
+        stall = subprocess.TimeoutExpired(["podman", "secret", "inspect"], 20)
+        code, err = self.run_main(stall)
+        self.assertEqual(code, 0)
+        self.assertIn("skipped this ping", err)
+        self.assertEqual(self.run_main(stall, "--status")[0], 1)
+
+    def test_a_podman_error_still_fails(self):
+        code, err = self.run_main(subprocess.CalledProcessError(125, ["podman", "secret", "inspect"]))
+        self.assertEqual(code, 1)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

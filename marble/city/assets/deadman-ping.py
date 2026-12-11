@@ -115,6 +115,12 @@ def main(argv=None):
     except urllib.error.HTTPError as error:
         print(f"deadman: HTTP {error.code}", file=sys.stderr)
         return 1
+    except subprocess.TimeoutExpired as error:
+        # Podman stalls while a large image layer commits (bead home-manager-832c.19).
+        # A stalled Podman is not a host that is down: skip this ping, and
+        # kypris-deadman alerts when no ping arrives for 30 minutes.
+        print(f"deadman: skipped this ping: {error}", file=sys.stderr)
+        return 1 if args.status or args.forget else 0
     except (urllib.error.URLError, OSError, subprocess.SubprocessError) as error:
         print(f"deadman: {error}", file=sys.stderr)
         return 1
