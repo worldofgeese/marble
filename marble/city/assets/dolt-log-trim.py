@@ -41,7 +41,7 @@ def trim_dolt_logs(dolt_dir=DOLT_DIR, max_bytes=MAX_LOG_BYTES):
                 truncated.append(name)
         except OSError:
             continue
-    for stale in d.glob("proxy-child.pid.stale-*"):
+    for stale in d.glob("*.pid.stale-*"):
         try:
             stale.unlink()
             removed_stale += 1

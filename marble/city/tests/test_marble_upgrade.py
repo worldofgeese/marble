@@ -125,6 +125,14 @@ class UpgradeFenceTest(unittest.TestCase):
         result, _, mocks = self.run_main(state=state)
         self.assert_fenced(result, mocks)
 
+    def test_failed_beads_migration_triggers_undo(self):
+        with mock.patch.object(marble_upgrade, "migrate_beads_stores", return_value="schema skew"):
+            result, _, mocks = self.run_main()
+        self.assertEqual(result, 7)
+        mocks["undo"].assert_called_once()
+        self.assertIn("schema skew", mocks["undo"].call_args[0][4])
+        mocks["record"].assert_not_called()
+
     def test_failed_pull_fails_closed(self):
         result, calls, mocks = self.run_main(pull_error="diverged")
         self.assertIn(("pull", "-q", "--ff-only"), calls["git"])

@@ -122,6 +122,28 @@ def restart_healthy(image):
     return False
 
 
+def migrate_beads_stores():
+    """Reconcile bd schema migrations on the live city and rig stores after a
+    factory image upgrade, then verify gc ready can open all stores."""
+    script = (
+        'set -e; '
+        'if [ -d /srv/marble/city/.beads ]; then '
+        '  (cd /srv/marble/city && bd migrate schema); '
+        'fi; '
+        'for dir in /srv/marble/*; do '
+        '  if [ "$dir" != "/srv/marble/city" ] && [ -f "$dir/.beads/metadata.json" ]; then '
+        '    (cd "$dir" && bd migrate schema --force); '
+        '  fi; '
+        'done; '
+        'cd /srv/marble/city && gc ready --status open --json --limit 1 >/dev/null'
+    )
+    try:
+        factory("sh", "-c", script, timeout=180)
+        return None
+    except (RuntimeError, subprocess.SubprocessError) as e:
+        return f"beads schema migration / gc ready failed: {e}"
+
+
 def mail(pass_id, subject, body, loud):
     kind = re.sub(r"[^a-z]+", "-", subject.lower())[:40]
     for _ in range(3):  # the factory may still be starting its store
@@ -220,6 +242,9 @@ def main(pass_id):
     if not restart_healthy(new):
         return undo(pass_id, commit, new, previous, f"its health check (`podman healthcheck run marble`) did not "
                     f"pass within {HEALTHY_WITHIN // 60} minutes of the restart", True)
+    migrate_err = migrate_beads_stores()
+    if migrate_err:
+        return undo(pass_id, commit, new, previous, migrate_err, True)
     log(f"the factory runs on {new} and is healthy")
     mail(pass_id, f"factory upgraded (pass {pass_id})",
          f"Pass {pass_id}: the factory runs on {new} ({FORGEJO}/commit/{commit}) and passed its health check. "

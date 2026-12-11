@@ -33,6 +33,22 @@ timeout 60 fj -H "$forge" auth add-key </run/secrets/marble_forgejo_token >/dev/
 install -d -m 0700 "$HOME/.local/share/Cyborus/forgejo-cli/data"
 ln -sfn ../../../forgejo-cli/keys.json "$HOME/.local/share/Cyborus/forgejo-cli/data/keys.json"
 
+# Block accidental direct commits on the shared /srv/marble/openclaw-config main
+# clone; every write step (apply, factory-build, factory-packs, undo) uses a
+# worktree. Escape hatch: MARBLE_ALLOW_MAIN_COMMIT=1.
+if [ -d /srv/marble/openclaw-config/.git/hooks ]; then
+  cat > /srv/marble/openclaw-config/.git/hooks/pre-commit <<'HOOK'
+#!/usr/bin/bash
+top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ "$top" = "/srv/marble/openclaw-config" ] && [ "$branch" = "main" ] && [ "${MARBLE_ALLOW_MAIN_COMMIT:-0}" != "1" ]; then
+  echo "marble: refusing direct commit on /srv/marble/openclaw-config main — commit in your assigned worktree instead" >&2
+  exit 1
+fi
+HOOK
+  chmod 0755 /srv/marble/openclaw-config/.git/hooks/pre-commit
+fi
+
 install -d -m 0700 "$HOME/.gc"
 install -m 0600 /etc/marble/supervisor.toml "$HOME/.gc/supervisor.toml"
 
