@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import urllib.request
@@ -24,11 +25,16 @@ OUT_DIR = Path(os.environ.get("MARBLE_STATE_DIR", "/srv/marble"))
 CITY = Path(os.environ.get("MARBLE_CITY", "/srv/marble/city"))
 FORGEJO_BASE = os.environ.get("MARBLE_FORGEJO_BASE", "https://paphos.hound-celsius.ts.net/api/v1")
 FORGEJO_TOKEN_PATH = Path(os.environ.get("MARBLE_FORGEJO_TOKEN_PATH", "/run/secrets/marble_forgejo_token"))
+# health-probe.py runs on each host that has adoption gaps (bead home-manager-832c.20).
+PROBE_SCRIPT = Path(__file__).resolve().parent / "health-probe.py"
+PROBE_HOSTS = {"loving-kypris": ("host", "podman"), "mother": ("mother", "docker")}
+PROBE_SECONDS = 40  # per host; the order's deadline still bounds the whole run
 
 
-def run_cmd(cmd: list[str], timeout: int = 25) -> tuple[int, str, str]:
+def run_cmd(cmd: list[str], timeout: int = 25, input_text: str | None = None) -> tuple[int, str, str]:
+    stdin = {"stdin": subprocess.DEVNULL} if input_text is None else {"input": input_text}
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **stdin)
         return r.returncode, r.stdout.strip(), r.stderr.strip()
     except (subprocess.TimeoutExpired, OSError) as e:
         return 124, "", str(e)
@@ -160,7 +166,12 @@ def render_markdown(fleet: dict) -> str:
     lines += ["", f"## Sovereign Auto-Adoption Gaps ({len(gaps)})"]
     if gaps:
         for g in gaps[:30]:
-            lines.append(f"- `{g['host']}/{g['container']}` — {g['gap']}")
+            line = f"- `{g['host']}/{g['container']}` — {g['gap']}"
+            if g.get("probe"):
+                line += f"; probe that passed: `{g['probe']}`"
+            elif "probe" in g:
+                line += f"; no working probe: {g.get('note') or 'none found'}"
+            lines.append(line)
     else:
         lines.append("- None: every running container has a healthcheck.")
 
@@ -199,6 +210,30 @@ def compute_adoption_gaps(hosts: dict) -> list[dict]:
     return gaps
 
 
+def probe_gaps(gaps: list[dict]) -> list[dict]:
+    """Add to each health-check gap what its container offers a check: the programs
+    its image has, the ports it listens on, and a probe command that exited 0 in it
+    (bead home-manager-832c.20). A plan then starts from a check known to work;
+    a guessed curl check failed in an image without curl (bead home-manager-832c.17)."""
+    script = PROBE_SCRIPT.read_text()
+    for host_name, (alias, engine) in PROBE_HOSTS.items():
+        mine = [g for g in gaps if g["host"] == host_name and g["gap"] == "missing-healthcheck"]
+        if not mine:
+            continue
+        remote = shlex.join(["python3", "-", engine, str(PROBE_SECONDS), *(g["container"] for g in mine)])
+        rc, out, err = run_cmd(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, remote],
+                               timeout=PROBE_SECONDS + 20, input_text=script)
+        try:
+            found = json.loads(out) if rc == 0 else {}
+        except json.JSONDecodeError:
+            found = {}
+        missing = {"programs": [], "ports": [], "probe": None,
+                   "note": f"not probed: {(err or out or 'no answer')[:160]}"}
+        for g in mine:
+            g.update(found.get(g["container"]) or missing)
+    return gaps
+
+
 def build_fleet_map() -> dict:
     hosts = {
         "loving-kypris": probe_loving_kypris(),
@@ -210,7 +245,7 @@ def build_fleet_map() -> dict:
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "rigs": probe_rigs(),
         "hosts": hosts,
-        "adoption_gaps": compute_adoption_gaps(hosts),
+        "adoption_gaps": probe_gaps(compute_adoption_gaps(hosts)),
         "forgejo_repos": probe_forgejo_repos(),
     }
 

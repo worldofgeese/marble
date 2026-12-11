@@ -77,11 +77,15 @@ its check on loving-kypris: `{check}`
 
 A new or changed `HealthCmd=` must work in the running container before you commit it
 (bead home-manager-832c.17: a curl check failed in an image without curl, and the
-pass undid it). Many images ship no curl or wget. List what the image has with
-`ssh host podman exec <container> sh -c 'command -v curl wget python3 python node'`,
-build the check from a program it lists, and run that exact command with
-`ssh host podman exec <container> ...`: it must exit 0. A health check that no program
-in the image can run is a change that can't be made safely.
+pass undid it). Many images ship no curl or wget. For a container without a check,
+`/srv/marble/fleet-map.json` `adoption_gaps` lists the programs its image has, the
+ports it listens on, and a `probe` command that exited 0 in it when fleet-map last ran
+(bead home-manager-832c.20). Start from that probe. For any other container, list what
+the image has with
+`ssh host podman exec <container> sh -c 'command -v curl wget python3 python node'`
+and build the check from a program it lists. Either way, run that exact command with
+`ssh host podman exec <container> ...` before you commit: it must exit 0. A health
+check that no program in the image can run is a change that can't be made safely.
 
 If the change can't be made safely, make no commit and close this bead with
 `gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.

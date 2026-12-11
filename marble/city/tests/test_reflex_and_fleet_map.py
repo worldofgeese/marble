@@ -1,5 +1,6 @@
 """Tests for event-driven homelab reflexes (15.4) and living topology map (15.5)."""
 import importlib.util
+import json
 import tomllib
 import unittest
 from pathlib import Path
@@ -12,6 +13,20 @@ def load_fleet_map():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_health_probe():
+    spec = importlib.util.spec_from_file_location("health_probe", CITY / "assets" / "health-probe.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+
+
+def row(local, state="0A", inode="1"):
+    return f"   0: {local} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 100 0 0 10 0\n"
 
 
 class HomelabReflexTest(unittest.TestCase):
@@ -56,6 +71,107 @@ class FleetMapTest(unittest.TestCase):
         self.assertIn("kypris/mother-stack", md)
         self.assertIn("Compose `docker`", md)
         self.assertIn("All systemd services healthy.", md)
+
+
+class HealthProbeTest(unittest.TestCase):
+    """health-probe.py finds a health check that works in a container (bead home-manager-832c.20)."""
+
+    def setUp(self):
+        self.hp = load_health_probe()
+
+    def test_listening_keeps_sockets_a_check_can_reach_wildcard_first(self):
+        tcp = HEADER + "".join([
+            row("0100007F:07E3", inode="11"),  # 127.0.0.1:2019
+            row("00000000:1F90", inode="12"),  # *:8080
+            row("0B00007F:AFC9", inode="13"),  # Docker's resolver
+            row("0A00580A:0050", inode="14"),  # 10.88.0.10:80, the container's own address
+            row("0100007F:1F90", state="01", inode="15"),  # an open connection, not a listener
+        ])
+        tcp6 = HEADER + row("0" * 32 + ":1A6F", inode="16") + row("0" * 24 + "01000000:0277", inode="17")
+        self.assertEqual(self.hp.listening([tcp, tcp6]),
+                         [("127.0.0.1", 6767), ("127.0.0.1", 8080), ("127.0.0.1", 2019)])
+        self.assertEqual(self.hp.listening([tcp, tcp6], {"11"}), [("127.0.0.1", 2019)])
+
+    def fake(self, answers, calls):
+        def run(argv, seconds):
+            calls.append(argv)
+            return answers(argv)
+        return run
+
+    def test_a_probe_is_the_first_command_that_exited_0_in_the_container(self):
+        calls = []
+
+        def answers(argv):
+            if argv[1] == "inspect":
+                return 0, "web 41 bridge \npod-app 42 container:abc \nbare 43 bridge \ngone 0 bridge \n"
+            name, rest = argv[2], argv[3:]
+            if rest[:2] == ["sh", "-c"]:
+                fds = "--- sockets\n/proc/7/fd/:\nlrwx------ 1 root root 64 Dec 11 3 -> socket:[21]\n"
+                return {"web": (0, "/usr/bin/python3\n/usr/bin/curl\n" + fds),
+                        "pod-app": (0, "/bin/bash\n" + fds),
+                        "bare": (127, "")}[name]
+            return (0, "") if rest[0] == "curl" else (1, "")
+
+        tables = {
+            "41": [HEADER + row("00000000:1F90", inode="20") + row("00000000:D431", inode="22")],
+            "42": [HEADER + row("00000000:1F90", inode="20") + row("00000000:22B8", inode="21")],
+        }
+        result = self.hp.probe_all("podman", ["web", "pod-app", "bare", "gone"], 30,
+                                   run=self.fake(answers, calls), read=lambda pid: tables[pid],
+                                   ephemeral=(32768, 60999))
+        web = result["web"]
+        self.assertEqual(web["programs"], ["python3", "curl"])
+        self.assertEqual(web["ports"], [8080])  # 54321 is in the ephemeral range
+        self.assertEqual(web["probe"], "curl -so /dev/null --max-time 3 http://127.0.0.1:8080/")
+        tried = [argv[3:] for argv in calls if argv[2] == "web" and argv[3] != "sh"]
+        self.assertEqual(tried[0][:2], ["python3", "-c"])  # python3 first, as a list of arguments
+        self.assertEqual(result["pod-app"]["ports"], [8888])  # its own socket, not the pod's 8080
+        self.assertEqual(result["pod-app"]["probe"], None)
+        self.assertEqual(result["pod-app"]["note"], "1 probe commands failed")
+        self.assertEqual(result["bare"]["note"], "no shell in the container")
+        self.assertEqual(result["gone"]["note"], "not running")
+
+    def test_the_probe_runs_on_the_hosts_python_alone(self):
+        source = (CITY / "assets" / "health-probe.py").read_text()
+        imports = {line.split()[1] for line in source.splitlines() if line.startswith("import ")}
+        self.assertEqual(imports, {"json", "re", "shlex", "subprocess", "sys", "time"})
+        self.assertEqual([line for line in source.splitlines() if line.startswith("from ")], [])
+        self.assertNotIn("removeprefix", source)  # mother runs Python 3.8
+
+
+class FleetMapProbeTest(unittest.TestCase):
+    def test_gaps_carry_what_each_container_offers_a_health_check(self):
+        mod = load_fleet_map()
+        sent = []
+
+        def fake(cmd, timeout=25, input_text=None):
+            sent.append((cmd, input_text))
+            if cmd[5] == "host":
+                return 0, json.dumps({"web": {"programs": ["curl"], "ports": [8080],
+                                              "probe": "curl -so /dev/null http://127.0.0.1:8080/", "note": ""}}), ""
+            return 255, "", "ssh: connect to host mother port 22: Connection timed out"
+
+        mod.run_cmd = fake
+        gaps = mod.probe_gaps([
+            {"host": "loving-kypris", "container": "web", "gap": "missing-healthcheck"},
+            {"host": "mother", "container": "plex", "gap": "missing-healthcheck"},
+        ])
+        self.assertEqual(gaps[0]["probe"], "curl -so /dev/null http://127.0.0.1:8080/")
+        self.assertIsNone(gaps[1]["probe"])
+        self.assertIn("Connection timed out", gaps[1]["note"])
+        self.assertEqual(sent[0][0][-1], "python3 - podman 40 web")
+        self.assertEqual(sent[1][0][-1], "python3 - docker 40 plex")
+        self.assertEqual(sent[0][1], (CITY / "assets" / "health-probe.py").read_text())
+
+        md = mod.render_markdown({
+            "generated_at": "2026-12-11T21:00:00+00:00", "rigs": [], "forgejo_repos": [],
+            "hosts": {"loving-kypris": {"reachable": True, "containers": []},
+                      "mother": {"reachable": True, "containers": [], "compose": []},
+                      "paphos": {"reachable": True, "failed_units": []}},
+            "adoption_gaps": gaps,
+        })
+        self.assertIn("probe that passed: `curl -so /dev/null http://127.0.0.1:8080/`", md)
+        self.assertIn("no working probe: not probed: ssh: connect to host mother", md)
 
 
 if __name__ == "__main__":
