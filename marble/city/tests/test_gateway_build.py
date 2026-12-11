@@ -1,9 +1,11 @@
-"""The gateway image builds only on purpose (bead home-manager-832c.19).
+"""The gateway image floats on :latest without taking the gateway down
+(bead home-manager-832c.19).
 
-A gateway start used to queue its image build, and the build pulled a newer
-:latest base. Each nightly restart then rebuilt from scratch: an unplanned
-upgrade, the gateway down for 22 minutes, and Podman stalled while the layers
-committed. Transcoding held the CPUs at the same time and stretched the build.
+A gateway start used to queue its image build, and the gateway waited for it.
+Each nightly restart then pulled a new :latest and rebuilt from scratch: the
+gateway was down for 22 minutes, and Podman stalled while the layers committed.
+The image must still follow :latest (owner policy: floating tags, no pins), so
+the build runs each night before podman auto-update, while the gateway serves.
 """
 import re
 import unittest
@@ -11,7 +13,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 QUADLETS = (REPO / "openclaw.quadlets").read_text()
-DROP_IN = (REPO / "systemd/user/openclaw-gateway.service.d/10-build-not-required.conf").read_text()
+UNITS = REPO / "systemd" / "user"
+DROP_IN = (UNITS / "openclaw-gateway.service.d" / "10-build-not-required.conf").read_text()
+AUTO_UPDATE = "".join(p.read_text() for p in sorted((UNITS / "podman-auto-update.service.d").glob("*.conf")))
 BUILD_UNIT = "openclaw-docker-openclaw-gateway-build.service"
 
 
@@ -23,19 +27,29 @@ def part(name):
 
 
 def values(text, key):
-    return re.findall(rf"(?m)^{key}=(.*)$", text)
+    return " ".join(re.findall(rf"(?m)^{key}=(.*)$", text)).split()
 
 
 class GatewayBuildTest(unittest.TestCase):
+    def test_the_image_follows_the_newest_base(self):
+        build = part("openclaw-docker-openclaw-gateway")
+        self.assertEqual(values(build, "Pull"), ["newer"])
+        containerfile = (REPO / "Containerfile.nix").read_text()
+        self.assertRegex(containerfile, r"(?m)^FROM ghcr\.io/openclaw/openclaw:latest$")
+        self.assertEqual(values(part("openclaw-gateway"), "AutoUpdate"), ["local"])
+
+    def test_the_night_auto_update_builds_it_first(self):
+        self.assertIn(BUILD_UNIT, values(AUTO_UPDATE, "Wants"))
+        self.assertIn(BUILD_UNIT, values(AUTO_UPDATE, "After"))
+        self.assertNotIn(BUILD_UNIT, values(AUTO_UPDATE, "Requires"))  # a failed build must not stop updates
+        self.assertIn("db-logical-backup.service", values(part("openclaw-docker-openclaw-gateway"), "After"))
+
     def test_a_gateway_start_does_not_queue_the_build(self):
         pulls_in = values(DROP_IN, "Wants") + values(DROP_IN, "Requires") + values(DROP_IN, "BindsTo")
-        self.assertNotIn(BUILD_UNIT, " ".join(pulls_in))
+        self.assertNotIn(BUILD_UNIT, pulls_in)
         self.assertIn(BUILD_UNIT, values(DROP_IN, "After"))  # a queued build is still awaited
         # Image=<name>.build would make quadlet add Requires= on the build again.
         self.assertFalse(any(v.endswith(".build") for v in values(part("openclaw-gateway"), "Image")))
-
-    def test_the_build_never_fetches_a_newer_base(self):
-        self.assertEqual(values(part("openclaw-docker-openclaw-gateway"), "Pull"), ["missing"])
 
     def test_transcoding_gets_only_the_cpu_nothing_else_wants(self):
         self.assertEqual(values(part("tdarr-node"), "CPUWeight"), ["idle"])
