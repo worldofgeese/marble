@@ -14,6 +14,7 @@ checkout or extract under any name (ticket home-manager-832c.11.14).
 """
 import importlib.util
 import json
+import re
 import os
 import sys
 import tempfile
@@ -53,7 +54,22 @@ class RealStackTest(unittest.TestCase):
         cls.units = unit_map()
 
     def test_the_map_holds_every_unit_and_only_these_fields(self):
-        self.assertEqual(len(self.units), FIXTURE["unit_count"])
+        # One entry for each part of the bundle, each loose Quadlet file and each
+        # systemd user unit, and nothing else. A fixed count in the fixture failed
+        # every time a unit was added (bead home-manager-832c.18).
+        suffixes = deploy.QUADLET_UNITS.values()
+        parts = set(re.findall(r"^# FileName=(\S+?)\r?$", (REPO / "openclaw.quadlets").read_text(), flags=re.M))
+        loose = {p.stem + deploy.QUADLET_UNITS[p.suffix[1:]] for p in REPO.iterdir()
+                 if p.is_file() and p.suffix[1:] in deploy.QUADLET_UNITS}
+        user = {p.name.removesuffix(".d") for p in (REPO / "systemd" / "user").iterdir() if "@" not in p.name}
+
+        def defined(unit):
+            return unit in user or unit in loose or any(unit == part + s for part in parts for s in suffixes)
+
+        self.assertEqual([unit for unit in self.units if not defined(unit)], [])
+        for part in sorted(parts):
+            with self.subTest(part=part):
+                self.assertTrue(any(part + s in self.units for s in suffixes), part)
         for unit, entry in self.units.items():
             with self.subTest(unit=unit):
                 self.assertEqual(sorted(entry), FIXTURE["fields"])
