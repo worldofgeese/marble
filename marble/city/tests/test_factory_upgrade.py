@@ -5,9 +5,11 @@ No podman, ssh, network, live volume or gc doctor is touched. A temporary PATH
 holds small shell stubs that only log calls and return canned results.
 """
 import importlib.util
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,6 +44,8 @@ class StubbedDone(Exception):
         self.metadata = metadata
 
 PODMAN = r"""#!/usr/bin/env bash
+# The real podman client ignores TERM: only KILL or `podman rm` ends it.
+trap '' TERM
 printf 'podman %s\n' "$*" >> "$STUB_LOG"
 case "$1" in
   volume)
@@ -61,6 +65,7 @@ case "$1" in
       printf '%s\n' "$n" > "$STUB_COPY_COUNT"
       printf 'copy run %s\n' "$n" >> "$STUB_LOG"
       [ "$n" -le "${STUB_COPY_FAILS:-0}" ] && exit "${STUB_COPY_STATUS:-1}"
+      [ -n "${STUB_COPY_SLOW_FAIL:-}" ] && { sleep "$STUB_COPY_SLOW_FAIL"; exit 1; }
       [ -n "${STUB_COPY_SLEEP:-}" ] && exec sleep "$STUB_COPY_SLEEP"
       if [ -n "${STUB_TAR_ROOT:-}" ]; then
         cmd=
@@ -81,7 +86,16 @@ case "$1" in
     exit 0 ;;
   exec)
     case " $* " in
+      *' pkill -f ^marble-rehearsal-doctor '*)
+        [ -n "${STUB_PKILL_SLEEP:-}" ] && sleep "$STUB_PKILL_SLEEP"
+        if [ -s "${STUB_DOCTOR_PIDS:-}" ]; then
+          kill -KILL $(cat "$STUB_DOCTOR_PIDS") 2>/dev/null
+          : > "$STUB_DOCTOR_PIDS"
+        fi
+        exit 0 ;;
       *' gc doctor --json '*)
+        # The live doctor runs in the factory, where the cleanup's pkill finds it.
+        [ "$4" = marble ] && [ -n "${STUB_DOCTOR_PIDS:-}" ] && printf '%s\n' "$$" >> "$STUB_DOCTOR_PIDS"
         [ -n "${STUB_DOCTOR_SLEEP:-}" ] && sleep "$STUB_DOCTOR_SLEEP"
         printf '{"results":[{"name":"check","status":"ok"}]}\n'
         [ -n "${STUB_DOCTOR_DONE:-}" ] && : > "$STUB_DOCTOR_DONE"
@@ -159,6 +173,46 @@ exec __REAL_RM__ "$@"
 """.replace("__REAL_RM__", shutil.which("rm"))
 
 
+# systemd-run --user --wait --pipe: runs the command in a session of its own,
+# as a unit has a cgroup of its own, kills it at RuntimeMaxSec, then runs
+# ExecStopPost and exits 1 for a killed unit. The client ignores TERM.
+SYSTEMD_RUN = r"""#!/usr/bin/env bash
+trap '' TERM
+printf 'systemd-run %s\n' "$*" >> "$STUB_LOG"
+max=infinity post=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -p) case $2 in RuntimeMaxSec=*) max=${2#*=} ;; ExecStopPost=*) post=${2#ExecStopPost=} ;; esac; shift 2 ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+setsid "$@" &
+pid=$!
+printf '%s\n' "$pid" > "$STUB_UNIT_PID"
+(sleep "$max" & s=$!; trap 'kill $s; exit 0' TERM; wait $s; kill -KILL -- -"$pid") >/dev/null 2>&1 &
+killer=$!
+wait "$pid"
+rc=$?
+kill "$killer" 2>/dev/null
+: > "$STUB_UNIT_PID"
+printf 'unit stopped %s\n' "$rc" >> "$STUB_LOG"
+eval "${post#-}"
+[ "$rc" -ge 128 ] && exit 1
+exit "$rc"
+"""
+
+# systemctl --user: show prints STUB_UNIT_STATE; stop kills the stub unit.
+SYSTEMCTL = r"""#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$STUB_LOG"
+case " $* " in
+  *' show '*) printf '%s\n' "${STUB_UNIT_STATE:-inactive}" ;;
+  *' stop '*) [ -s "$STUB_UNIT_PID" ] && kill -KILL -- -"$(cat "$STUB_UNIT_PID")" ;;
+esac
+exit 0
+"""
+
+
 LIVE_CHANGE = "fail cannot copy the factory's volumes: a live file changed while tar read it\n"
 STORE_WRITE = "fail cannot copy the factory's volumes: the live bead store wrote while tar read it\n"
 
@@ -176,13 +230,17 @@ class StubRehearsal(unittest.TestCase):
         self.log.touch()
         self.copy_count = root / "copy.count"
         self.doctor_done = root / "doctor.done"
-        for name, body in (("podman", PODMAN), ("jq", JQ), ("rm", RM), ("tar", TAR)):
+        self.home = root / "home"
+        self.home.mkdir()
+        for name, body in (("podman", PODMAN), ("jq", JQ), ("rm", RM), ("tar", TAR),
+                           ("systemd-run", SYSTEMD_RUN), ("systemctl", SYSTEMCTL)):
             stub = self.bin / name
             stub.write_text(body)
             stub.chmod(0o755)
 
     def rehearsal(self, copy_fails=0, doctor_sleep="", tar_root=None, changing_noms="",
-                  copy_status=1, script=REHEARSE, argv0=(), extra_env=None):
+                  copy_status=1, script=REHEARSE, argv0=(), extra_env=None,
+                  args=("rehearse", "new-image", "old-image"), timeout=30):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env.get('PATH', '')}",
@@ -192,6 +250,9 @@ class StubRehearsal(unittest.TestCase):
             "STUB_COPY_FAILS": str(copy_fails),
             "STUB_COPY_STATUS": str(copy_status),
             "STUB_DOCTOR_DONE": str(self.doctor_done),
+            "STUB_DOCTOR_PIDS": str(self.log.parent / "doctor.pids"),
+            "STUB_UNIT_PID": str(self.log.parent / "unit.pid"),
+            "HOME": str(self.home),  # the doctor's scratch directory, under ~/.cache
             "PYTHONDONTWRITEBYTECODE": "1",
         })
         if doctor_sleep:
@@ -201,8 +262,8 @@ class StubRehearsal(unittest.TestCase):
         env["STUB_CHANGING_NOMS"] = changing_noms
         env.update(extra_env or {})
         proc = subprocess.run(
-            [*argv0, "bash", "-c", script, "rehearse", "new-image", "old-image"],
-            capture_output=True, text=True, env=env, timeout=30,
+            [*argv0, "bash", "-c", script, *args],
+            capture_output=True, text=True, env=env, timeout=timeout,
         )
         return proc, self.log.read_text().splitlines()
 
@@ -229,27 +290,74 @@ class RehearsalSyntaxTest(unittest.TestCase):
         result = subprocess.run(["bash", "-n"], input=REHEARSE, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_live_doctor_has_room_inside_the_step_timeout(self):
-        # The live doctor takes ~100 s idle; 120 s timed out under the copy's load.
-        limit = int(re.search(r"^doctor marble live (\d+) &$", REHEARSE, re.M).group(1))
-        self.assertGreater(limit, 120)
-        self.assertLess(limit, factory_upgrade.REHEARSAL_TIMEOUT)
-        self.assertIn("timeout=REHEARSAL_TIMEOUT", (STEPS / "factory-upgrade.py").read_text())
+    def test_the_launcher_is_valid_bash(self):
+        for script in (factory_upgrade.LAUNCH, factory_upgrade.launch_script()):
+            result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_unit_cleanup_survives_systemd_and_its_quotes(self):
+        # systemd expands $, % and \ in ExecStopPost; the line sits in '…'.
+        cleanup = factory_upgrade.UNIT_CLEANUP
+        for char in "$%\\'":
+            self.assertNotIn(char, cleanup)
+        for part in ("podman exec marble pkill -f ^marble-rehearsal-doctor", "podman rm -f -t 0 marble-rehearsal;",
+                     "podman rm -f -t 0 marble-rehearsal-copy", "rm -rf ~/.cache/marble-rehearsal-doctor.*",
+                     "podman volume rm -f marble-rehearsal-home marble-rehearsal-work"):
+            self.assertIn(part, cleanup)
+        self.assertLess(cleanup.index("pkill"), cleanup.index("podman rm"))
+
     def test_the_rehearsal_limits_fit_inside_the_step_deadline(self):
-        # run-step.py sets MARBLE_STEP_DEADLINE STEP_TIMEOUT - STEP_MARGIN after the
-        # step starts; host() kills HOST_KILL_GRACE after its timeout. Measured
-        # (bead home-manager-832c.28): up to 12 s before the rehearsal starts,
-        # 48-66 s after the copy, and a 248 s copy under contention that now copies
-        # about 53% of the bytes (about 131 s).
+        # The values come out of the scripts rehearse() sends (bead
+        # home-manager-832c.28 M3). run-step.py sets MARBLE_STEP_DEADLINE
+        # STEP_TIMEOUT - STEP_MARGIN after the step starts. Measured: up to 12 s
+        # before the rehearsal starts, 48-66 s after the copy, a 248 s copy under
+        # contention that now copies about 53% of the bytes (about 131 s), the
+        # live doctor 100 s idle (120 s timed out under the copy's load), and the
+        # ship's pull and host pin 4 s.
         run_step = (STEPS.parent / "run-step.py").read_text()
         value = lambda name: int(re.search(rf"^{name} = (\d+)", run_step, re.M).group(1))  # noqa: E731
         deadline = value("STEP_TIMEOUT") - value("STEP_MARGIN")
-        grace = _common.HOST_KILL_GRACE
-        limit, copy = factory_upgrade.REHEARSAL_TIMEOUT, factory_upgrade.COPY_LIMIT
-        self.assertLessEqual(12 + limit + grace, deadline)
-        self.assertLessEqual(copy + 66, limit)
+        before, after_copy, grace = 12, 66, _common.HOST_KILL_GRACE
+        seen = {}
+
+        def fake_host(script, timeout=180, slack=0):
+            seen.update(script=script, timeout=timeout, slack=slack)
+            return SimpleNamespace(stdout=b"", stderr=b"", returncode=0)
+
+        with mock.patch.object(_common, "DEADLINE", time.time() + deadline - before), \
+             mock.patch.object(factory_upgrade, "host", fake_host):
+            factory_upgrade.rehearse("new-image", "old-image")
+        argv = shlex.split(seen["script"])
+        self.assertEqual(argv[:2], ["bash", "-c"])
+        launch, limit = argv[2], int(argv[4])
+        self.assertEqual(argv[5:], ["new-image", "old-image", "replace"])
+        lexer = shlex.shlex(launch, posix=True)
+        lexer.whitespace_split = True
+        rehearse = lexer.get_token()
+        self.assertTrue(rehearse.startswith("rehearse="))
+        number = lambda pattern, text: int(re.search(pattern, text, re.M).group(1))  # noqa: E731
+        margin = number(r"^run=\$\(\(limit - \(SECONDS - started\) - (\d+)\)\)$", launch)
+        copy = number(r"^copy_limit=(\d+)$", rehearse)
+        copy_kill = number(r'timeout --foreground --kill-after=(\d+) "\$copy_limit"', rehearse)
+        after_live = number(r"^live_limit=\$\(\(limit - (\d+)\)\)$", rehearse)
+        self.assertRegex(rehearse, r'(?m)^doctor marble live "\$live_limit" &$')
+        self.assertIn('-p RuntimeMaxSec="$run"', launch)
+        self.assertIn('/bin/bash -c "$rehearse" rehearse "$new" "$old" "$run" &', launch)
+        run = limit - margin  # the unit's RuntimeMaxSec, with no earlier unit to stop
+        # ssh outwaits the host's KILL, and both end before the step's deadline.
+        self.assertGreaterEqual(seen["slack"], grace + 1)
+        self.assertEqual(seen["timeout"], limit)
+        self.assertLessEqual(before + limit + seen["slack"], deadline)
+        # A passing rehearsal fits in the unit, and the ship after it.
         self.assertGreaterEqual(copy, 1.2 * 131)
-        self.assertIn(f"copy_limit={copy}\n", REHEARSE)
+        self.assertLessEqual(copy + copy_kill + after_copy, run)
+        self.assertLessEqual(before + margin + copy + copy_kill + after_copy + factory_upgrade.SHIP_RESERVE,
+                             deadline)
+        self.assertGreaterEqual(factory_upgrade.SHIP_RESERVE, 2 * 4)
+        # The live doctor gets more than the 120 s that timed out, and ends
+        # with time left for the compare, the stop and the rollback.
+        self.assertGreater(run - after_live, 120)
+        self.assertGreaterEqual(after_live, 30)
 
 
 class CopyOnceTest(StubRehearsal):
@@ -283,9 +391,11 @@ class CopyOnceTest(StubRehearsal):
         self.assertIn("doctor_done=1", traps[0])
         self.assertGreaterEqual(elapsed, 0.35)
 
-    def test_one_failure_is_reported_once_and_waits_for_doctor(self):
+    def test_one_failure_is_reported_once_and_stops_the_live_doctor(self):
+        # M5: a failed rehearsal stops the live doctor in the factory instead
+        # of waiting for it, so it loads the factory's disk no longer.
         started = time.monotonic()
-        proc, lines = self.rehearsal(copy_fails=1, doctor_sleep="0.4")
+        proc, lines = self.rehearsal(copy_fails=1, doctor_sleep="5")
         self.assertEqual(len(self.copy_segments(lines)), 1)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: tar failed\n")
@@ -293,23 +403,63 @@ class CopyOnceTest(StubRehearsal):
         traps = self.trap_lines(lines)
         self.assertEqual(len(traps), 1, traps)
         self.assertIn("live=1", traps[0])
-        self.assertIn("doctor_done=1", traps[0])
-        self.assertGreaterEqual(time.monotonic() - started, 0.35)
+        self.assertIn("doctor_done=0", traps[0])
+        self.assertIn("podman exec marble pkill -f ^marble-rehearsal-doctor", lines)
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual([p.name for p in (self.home / ".cache").iterdir()], [])
+
+    def test_a_term_during_the_exit_cleanup_still_finishes_it(self):
+        # M5: TERM while the EXIT trap runs (here, while it stops the live
+        # doctor) must not skip the rest of the cleanup.
+        proc, lines = self.rehearsal(copy_fails=1, doctor_sleep="5", argv0=("timeout", "-k", "5", "0.5"),
+                                     extra_env={"STUB_PKILL_SLEEP": "1"})
+        self.assertEqual(proc.returncode, 124, proc.stderr)
+        first_pkill = lines.index("podman exec marble pkill -f ^marble-rehearsal-doctor")
+        self.assertIn("podman volume rm -f marble-rehearsal-home marble-rehearsal-work", lines[first_pkill:])
+        self.assertEqual([p.name for p in (self.home / ".cache").iterdir()], [])
 
 
 class RehearsalTimeoutTest(StubRehearsal):
     """Bead home-manager-832c.28: pass gcg-202033 timed out on a slow disk and
     left marble-rehearsal and both scratch volumes behind."""
     def test_a_copy_over_its_limit_fails_as_a_retry_and_cleans_up(self):
+        # H2: the podman client ignores TERM (the stub too), so timeout(1)
+        # kills it COPY_KILL_AFTER s later and it exits 137, not 124.
         script = REHEARSE.replace(f"copy_limit={factory_upgrade.COPY_LIMIT}\n", "copy_limit=1\n")
+        started = time.monotonic()
         proc, lines = self.rehearsal(script=script, extra_env={"STUB_COPY_SLEEP": "20"})
+        self.assertLess(time.monotonic() - started, 1 + factory_upgrade.COPY_KILL_AFTER + 2)
         self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: the copy took over 1 s\n")
+        self.assertIn("time copy ", proc.stderr)
+        self.assertTrue(any(l.startswith("podman run --rm --init --name marble-rehearsal-copy ") for l in lines),
+                        lines)
         self.assertEqual(factory_upgrade.classify_rehearsal(
             [f"fail cannot copy the factory's volumes: the copy took over {factory_upgrade.COPY_LIMIT} s"],
             "new-image", "old-image"), ("rehearsal_timeout", True))
         after = lines[lines.index("copy run 1"):]
         self.assertIn("podman rm -f -t 0 marble-rehearsal-copy", after)
         self.assertIn("podman volume rm -f marble-rehearsal-home marble-rehearsal-work", after)
+
+    def test_a_copy_over_its_limit_is_a_timeout_whatever_its_status(self):
+        # H2: the rehearsal times the copy itself, so a copy that ran past its
+        # limit counts as a timeout even when timeout(1) does not say 124 or
+        # 137. This timeout(1) only runs the command.
+        bin_dir = self.log.parent / "plain-timeout"
+        bin_dir.mkdir()
+        (bin_dir / "timeout").write_text('#!/usr/bin/env bash\nwhile [ "${1#--}" != "$1" ]; do shift; done\n'
+                                         'shift\nexec "$@"\n')
+        (bin_dir / "timeout").chmod(0o755)
+        script = REHEARSE.replace(f"copy_limit={factory_upgrade.COPY_LIMIT}\n", "copy_limit=1\n")
+        proc, _ = self.rehearsal(script=script, extra_env={
+            "STUB_COPY_SLOW_FAIL": "1.5", "PATH": f"{bin_dir}{os.pathsep}{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"})
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: the copy took over 1 s\n")
+
+    def test_a_killed_copy_client_is_a_timeout(self):
+        # H2: 137, the client killed after it ignored the TERM, is the copy limit too.
+        proc, _ = self.rehearsal(copy_fails=1, copy_status=137)
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: the copy took over "
+                         f"{factory_upgrade.COPY_LIMIT} s\n")
+
     def test_cleanup_runs_after_the_step_timeout_within_the_kill_grace(self):
         # As host() runs it: TERM at the timeout, KILL HOST_KILL_GRACE later. The
         # copy and the live doctor are still running, and each scratch container
@@ -320,16 +470,17 @@ class RehearsalTimeoutTest(StubRehearsal):
             doctor_sleep="20", argv0=("timeout", f"--kill-after={grace}", "1"),
             extra_env={"STUB_COPY_SLEEP": "20", "STUB_RM_WAITS": "1"})
         self.assertLess(time.monotonic() - started, 1 + grace, lines)
+        self.assertEqual(proc.returncode, 124)
         after = lines[lines.index("copy run 1"):]
         self.assertIn("podman rm -f -t 0 marble-rehearsal", after)
         self.assertIn("podman volume rm -f marble-rehearsal-home marble-rehearsal-work", after)
 
 
 class RehearsalExclusionTest(StubRehearsal):
-    HOME_EXCLUDED = ("./.cache/blot-src", "./.npm", "./.beads/eventsData", "./.gc/cache", "./.gc/*.sock",
+    HOME_EXCLUDED = ("./.cache/blot-src", "./.npm/*", "./.beads/eventsData", "./.gc/cache", "./.gc/*.sock",
                      "./.gc/events.jsonl.rotating-*")
     WORK_EXCLUDED = (
-        "./passes",
+        "./passes/*",
         "*/.beads/dolt/server.log",
         "*/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
@@ -368,7 +519,7 @@ class RehearsalExclusionTest(StubRehearsal):
     )
 
     def tree(self):
-        root = Path(tempfile.mkdtemp())
+        root = Path(tempfile.mkdtemp(dir=self.log.parent))
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         for volume in ("home", "work"):
             (root / "from" / volume).mkdir(parents=True)
@@ -387,6 +538,8 @@ class RehearsalExclusionTest(StubRehearsal):
             rel = exclude[2:]
             if rel == "city/.dolt-backup":
                 rel += "/payload"
+            if rel.endswith("/*"):
+                rel = rel[:-2] + "/ma-old/report.json"
             files.append(("work", rel))
         files.extend(self.PROTECTED)
         files.extend(("work", rel) for rel in self.HOT)
@@ -434,9 +587,15 @@ class RehearsalExclusionTest(StubRehearsal):
             rel = exclude[2:]
             if rel == "city/.dolt-backup":
                 rel += "/payload"
+            if rel.endswith("/*"):
+                rel = rel[:-2] + "/ma-old/report.json"
             excluded.append(("work", rel))
         for volume, rel in excluded:
             self.assertFalse((root / "to" / volume / rel).exists(), rel)
+        # L4: the directories stay, empty: run-step expects /srv/marble/passes.
+        for volume, rel in (("work", "passes"), ("home", ".npm")):
+            self.assertTrue((root / "to" / volume / rel).is_dir(), rel)
+            self.assertEqual(list((root / "to" / volume / rel).iterdir()), [], rel)
         for volume, rel in self.PROTECTED + tuple(("work", rel) for rel in self.HOT):
             self.assertTrue((root / "to" / volume / rel).is_file(), rel)
             self.assertEqual((root / "to" / volume / rel).read_text(), rel)
@@ -675,6 +834,11 @@ class ClassifierTest(unittest.TestCase):
             ("fail gc doctor could not read new checks", "doctor_read_failed"),
             ("fail gc doctor could not process new checks", "doctor_process_failed"),
             ("fail cannot compare gc doctor results", "doctor_compare_failed"),
+            ("fail the rehearsal took over 93 s", "rehearsal_timeout"),
+            ("fail an earlier rehearsal is still stopping", "rehearsal_busy"),
+            ("fail no time left to rehearse", "rehearsal_busy"),
+            ("fail a rehearsal is already running", "rehearsal_busy"),
+            ("fail the rehearsal was stopped before it finished", "rehearsal_busy"),
         )
         for line, reason in cases:
             with self.subTest(line=line):
@@ -818,7 +982,7 @@ class PostPushFailureTest(unittest.TestCase):
             results.append(SimpleNamespace(returncode=start_status, stderr=b"unit denied"))
         hosts = []
 
-        def fake_host(script, timeout=None):
+        def fake_host(script, timeout=None, slack=0):
             hosts.append(script)
             return results.pop(0)
 
@@ -854,6 +1018,266 @@ class PostPushFailureTest(unittest.TestCase):
         self.assertNotIn("transient", str(metadata))
         self.assertFalse(any("podman rmi" in script for script in hosts))
         self.assertFalse(any(call and call[0] == "reset" for call in git_calls))
+
+
+class LaunchTest(StubRehearsal):
+    """Bead home-manager-832c.28 H1, M6, M7: the rehearsal runs as a transient
+    user unit, so its cleanup runs however it ends, and attempts never overlap.
+    Stub systemd-run and systemctl stand in for the user manager."""
+
+    def launch(self, limit, mode="replace", outer=None, script=None, extra_env=None):
+        script = script or factory_upgrade.launch_script()
+        argv0 = ("timeout", f"--kill-after={_common.HOST_KILL_GRACE}", str(outer)) if outer else ()
+        return self.rehearsal(script=script, argv0=argv0, extra_env=extra_env, timeout=60,
+                              args=("launch", str(limit), "new-image", "old-image", mode))
+
+    def short(self):
+        """The launcher with room for a two-second unit."""
+        floor = f'[ "$run" -ge {factory_upgrade.MIN_REHEARSAL} ]'
+        script = factory_upgrade.launch_script()
+        self.assertEqual(script.count(floor), 1)
+        return script.replace(floor, '[ "$run" -ge 1 ]')
+
+    def assert_cleaned_after(self, lines, marker):
+        after = lines[next(i for i, l in enumerate(lines) if l.startswith(marker)):]
+        for line in ("podman exec marble pkill -f ^marble-rehearsal-doctor", "podman rm -f -t 0 marble-rehearsal",
+                     "podman rm -f -t 0 marble-rehearsal-copy",
+                     "podman volume rm -f marble-rehearsal-home marble-rehearsal-work"):
+            self.assertIn(line, after, lines)
+        self.assertFalse(list((self.home / ".cache").glob("marble-rehearsal-doctor.*")))
+        # L6: mktemp -d without -p would have left tmp.XXXXXXXXXX in TMPDIR.
+        self.assertEqual([p.name for p in self.log.parent.glob("tmp.*") if p.is_dir()], [])
+
+    def test_a_pass_stops_any_earlier_rehearsal_then_runs_the_unit(self):
+        proc, lines = self.launch(100)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("ok gc doctor fails no check that passes live", proc.stdout)
+        self.assertNotIn("fail ", proc.stdout)
+        self.assertIn("time total ", proc.stderr)
+        stop = lines.index("systemctl --user stop marble-rehearsal.service")
+        run = next(i for i, l in enumerate(lines) if l.startswith("systemd-run "))
+        self.assertLess(stop, run)
+        call = lines[run]
+        for part in ("--user", "--wait", "--pipe", "--collect", "--unit=marble-rehearsal.service",
+                     f"-p RuntimeMaxSec={100 - factory_upgrade.LAUNCH_MARGIN} ", "-p KillSignal=SIGKILL",
+                     f"-p ExecStopPost=-/bin/bash -c '{factory_upgrade.UNIT_CLEANUP}'"):
+            self.assertIn(part, call)
+        self.assert_cleaned_after(lines, "unit stopped 0")
+
+    def test_a_unit_over_its_limit_is_killed_and_still_cleaned_up(self):
+        # The copy's client ignores TERM; RuntimeMaxSec kills the whole unit,
+        # the rehearsal's own traps never run, and ExecStopPost cleans up.
+        started = time.monotonic()
+        proc, lines = self.launch(5, script=self.short(), outer=5, extra_env={"STUB_COPY_SLEEP": "20"})
+        self.assertLess(time.monotonic() - started, 5, lines)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines()[-1], "fail the rehearsal took over 2 s")
+        self.assertEqual(factory_upgrade.classify_rehearsal(proc.stdout.splitlines(), "new-image", "old-image"),
+                         ("rehearsal_timeout", True))
+        self.assertNotIn("rmtrap live=0 new=0", "\n".join(lines[:next(i for i, l in enumerate(lines) if l.startswith("unit stopped "))]))
+        self.assert_cleaned_after(lines, "unit stopped 137")
+
+    def test_the_host_timeout_stops_the_unit_which_cleans_up(self):
+        # host()'s timeout(1) TERMs the launcher: it stops the unit and says why.
+        started = time.monotonic()
+        proc, lines = self.launch(100, outer=1, extra_env={"STUB_COPY_SLEEP": "20"})
+        self.assertLess(time.monotonic() - started, 1 + _common.HOST_KILL_GRACE, lines)
+        self.assertEqual(proc.returncode, 124)
+        self.assertIn("fail the rehearsal took over 97 s", proc.stdout)
+        self.assertIn("systemctl --user stop --no-block marble-rehearsal.service", lines)
+        self.assert_cleaned_after(lines, "systemctl --user stop --no-block")
+
+    def test_a_unit_stopped_from_outside_says_so(self):
+        # A later attempt stops this one's unit (here it kills itself).
+        script = (f"rehearse={shlex.quote('kill -KILL $$')}\n"
+                  f"cleanup={shlex.quote(factory_upgrade.UNIT_CLEANUP)}\n{factory_upgrade.LAUNCH}")
+        proc, lines = self.launch(100, script=script)
+        self.assertEqual(proc.stdout, "fail the rehearsal was stopped before it finished\n")
+        self.assertEqual(factory_upgrade.classify_rehearsal(proc.stdout.splitlines(), "new-image", "old-image"),
+                         ("rehearsal_busy", True))
+        self.assert_cleaned_after(lines, "unit stopped 137")
+
+    def test_rehearse_only_leaves_a_running_rehearsal_alone(self):
+        proc, lines = self.launch(100, mode="refuse", extra_env={"STUB_UNIT_STATE": "active"})
+        self.assertEqual(proc.stdout, "fail a rehearsal is already running\n")
+        self.assertFalse(any(l.startswith(("systemd-run", "systemctl --user stop")) for l in lines), lines)
+
+    def test_an_earlier_rehearsal_that_will_not_stop_fails_as_busy(self):
+        proc, lines = self.launch(100, extra_env={"STUB_UNIT_STATE": "deactivating"})
+        self.assertEqual(proc.stdout, "fail an earlier rehearsal is still stopping\n")
+        self.assertFalse(any(l.startswith("systemd-run") for l in lines), lines)
+
+    def test_too_little_time_left_fails_as_busy(self):
+        proc, lines = self.launch(factory_upgrade.MIN_REHEARSAL)
+        self.assertEqual(proc.stdout, "fail no time left to rehearse\n")
+        self.assertFalse(any(l.startswith("systemd-run") for l in lines), lines)
+
+
+class MainTimeoutAndShipTest(unittest.TestCase):
+    """Bead home-manager-832c.28 M4, L5, L7."""
+    state = {"tag": "localhost/marble:test", "previous": "localhost/marble:old",
+             "what": "tools", "commit": "abc123"}
+    PROOF = "\n".join([
+        "ok copied the factory's volumes", "ok /health answers on localhost/marble:test",
+        "ok bd migrate schema", "ok the bead store reads",
+        *(f"ok opencode takes {flag}" for flag in factory_upgrade.TUI_FLAGS),
+        "ok gc doctor fails no check that passes live",
+        "ok the previous image localhost/marble:old runs on the migrated copy"]) + "\n"
+
+    def run_main(self, results, push=None, left=None, deadline=None):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.pass_dir = pass_dir = Path(temp.name)
+        (pass_dir / "factory.json").write_text(json.dumps({**self.state, "worktree_bead": "factory/upgrade"}))
+        (pass_dir / "worktrees").mkdir()
+        receipt = {key: "x" for key in factory_upgrade.wt.IDENTITY}
+        receipt.update({"bead_id": "factory/upgrade", "repo": str(factory_upgrade.deploy.CLONE),
+                        "path": str(pass_dir / "worktree"), "branch": "marble/upgrade"})
+        (pass_dir / "worktrees" / "factory-upgrade.json").write_text(json.dumps(receipt))
+        calls, self.hosts = [], []
+
+        def fake_done(outcome, summary, metadata):
+            calls.append((outcome, summary, metadata))
+            raise StubbedDone(outcome, summary, metadata)
+
+        def fake_host(script, timeout=None, slack=0):
+            self.hosts.append((script, timeout, slack))
+            result = results.pop(0)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+        real_budget = factory_upgrade.budget
+        budget = (lambda timeout=None: left if timeout is None else real_budget(timeout)) if left is not None \
+            else real_budget
+        push = push or mock.Mock(return_value=SimpleNamespace(returncode=0, stderr=""))
+        with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
+             mock.patch.object(_common, "DEADLINE", deadline), \
+             mock.patch.object(factory_upgrade.wt, "verify_identity"), \
+             mock.patch.object(factory_upgrade.wt, "verify"), \
+             mock.patch.object(factory_upgrade.wt, "cleanup"), \
+             mock.patch.object(factory_upgrade.deploy, "git", return_value=self.state["commit"]), \
+             mock.patch.object(factory_upgrade.deploy, "live_claims", return_value=(set(), set())), \
+             mock.patch.object(factory_upgrade.deploy, "notice"), \
+             mock.patch.object(factory_upgrade, "budget", budget), \
+             mock.patch.object(factory_upgrade, "host", side_effect=fake_host), \
+             mock.patch.object(factory_upgrade.subprocess, "run", push), \
+             mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
+            with self.assertRaises(StubbedDone):
+                factory_upgrade.main()
+        self.assertEqual(len(calls), 1, calls)
+        return calls[0], push
+
+    def ok(self, stdout=b"", returncode=0):
+        return SimpleNamespace(stdout=stdout, stderr=b"", returncode=returncode)
+
+    def test_ssh_outwaits_the_host_and_keeps_its_partial_output(self):
+        # M4: Python waits HOST_KILL_GRACE + 2 s past the host's limit, and a
+        # timeout still writes what came back to factory-rehearsal.txt.
+        expired = subprocess.TimeoutExpired("ssh", 242, output=b"ok copied the factory's volumes\n",
+                                            stderr=b"time copy 150 s\n")
+        (outcome, summary, metadata), _ = self.run_main([expired])
+        script, timeout, slack = self.hosts[0]
+        self.assertEqual((timeout, slack), (factory_upgrade.REHEARSAL_TIMEOUT, _common.HOST_KILL_GRACE + 2))
+        self.assertEqual(metadata["gc.failure_class"], "transient")
+        self.assertEqual(metadata["gc.failure_reason"], "rehearsal_timeout")
+        self.assertIn(f"took over {factory_upgrade.REHEARSAL_TIMEOUT} s", summary)
+        text = (self.pass_dir / "factory-rehearsal.txt").read_text()
+        self.assertIn("ok copied the factory's volumes", text)
+        self.assertIn("time copy 150 s", text)
+
+    def test_a_host_timeout_exit_is_a_transient_timeout(self):
+        for rc in (124, 137):
+            with self.subTest(rc=rc):
+                (_, _, metadata), _ = self.run_main([self.ok(b"ok copied the factory's volumes\n", rc)])
+                self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]),
+                                 ("transient", "rehearsal_timeout"))
+
+    def test_a_hard_failure_before_the_timeout_stays_hard(self):
+        (_, _, metadata), _ = self.run_main([self.ok(b"fail bd migrate schema\n", 124)])
+        self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]),
+                         ("hard", "schema_migration_failed"))
+
+    def test_the_message_names_the_limit_the_budget_gave(self):
+        # L5: 100 s left gives the host 93 s.
+        (_, summary, _), _ = self.run_main([subprocess.TimeoutExpired("ssh", 100)], deadline=time.time() + 100.9)
+        self.assertEqual(self.hosts[0][1], 93)
+        self.assertIn("took over 93 s", summary)
+
+    def test_a_pass_with_too_little_time_left_does_not_start_the_ship(self):
+        # L7: a ship cut short between the push and the fast-forward strands it.
+        (outcome, summary, metadata), push = self.run_main([self.ok(self.PROOF.encode())], left=5)
+        self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]),
+                         ("transient", "ship_no_time"))
+        self.assertIn("the ship needs", summary)
+        push.assert_not_called()
+
+    def test_a_push_timeout_is_hard_and_says_check_main(self):
+        push = mock.Mock(side_effect=subprocess.TimeoutExpired("git", 120))
+        (_, summary, metadata), _ = self.run_main([self.ok(self.PROOF.encode())], push=push)
+        self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]), ("hard", "push_timeout"))
+        self.assertIn("may have reached main", summary)
+
+    def test_a_fast_forward_timeout_is_a_failed_fast_forward(self):
+        (_, summary, metadata), _ = self.run_main(
+            [self.ok(self.PROOF.encode()), subprocess.TimeoutExpired("ssh", 120)])
+        self.assertEqual(metadata["gc.failure_reason"], "fast_forward_failed")
+        self.assertIn("did not fast-forward", summary)
+
+    def test_a_unit_start_timeout_is_a_failed_start(self):
+        (_, summary, metadata), _ = self.run_main(
+            [self.ok(self.PROOF.encode()), self.ok(), subprocess.TimeoutExpired("ssh", 60)])
+        self.assertEqual(metadata["gc.failure_reason"], "upgrade_unit_start_failed")
+        self.assertIn("ran out of time", summary)
+
+
+class RehearseOnlyTest(unittest.TestCase):
+    """The operator mode: rehearse, print the verdict, never ship."""
+
+    def run_only(self, argv, results):
+        hosts = []
+
+        def fake_host(script, timeout=None, slack=0):
+            hosts.append(script)
+            return results.pop(0)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(factory_upgrade, "host", side_effect=fake_host), \
+             mock.patch.object(factory_upgrade.subprocess, "run") as run, \
+             mock.patch.object(factory_upgrade, "done") as done, \
+             mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = factory_upgrade.rehearse_only(argv)
+        run.assert_not_called()  # no push
+        done.assert_not_called()  # no step result
+        return code, out.getvalue(), err.getvalue(), hosts
+
+    def test_a_passing_rehearsal_ships_nothing(self):
+        live = SimpleNamespace(stdout=b"localhost/marble:old\n", stderr=b"", returncode=0)
+        proof = SimpleNamespace(stdout=MainTimeoutAndShipTest.PROOF.encode(), stderr=b"time total 200 s\n",
+                                returncode=0)
+        code, out, err, hosts = self.run_only(["localhost/marble:test"], [live, proof])
+        self.assertEqual(code, 0)
+        self.assertIn("rehearsal passed: localhost/marble:test would ship over localhost/marble:old. "
+                      "Nothing shipped.", out)
+        self.assertIn("time total 200 s", err)
+        self.assertIn("podman container inspect marble", hosts[0])
+        self.assertEqual(shlex.split(hosts[1])[-1], "refuse")
+        self.assertEqual(len(hosts), 2)
+
+    def test_a_failing_rehearsal_exits_1(self):
+        proc = SimpleNamespace(stdout=b"fail a rehearsal is already running\n", stderr=b"", returncode=0)
+        code, out, _, _ = self.run_only(["localhost/marble:test", "localhost/marble:old"], [proc])
+        self.assertEqual(code, 1)
+        self.assertIn("rehearsal failed (rehearsal_busy, transient)", out)
+
+    def test_usage(self):
+        self.assertEqual(self.run_only([], [])[0], 2)
+        self.assertEqual(self.run_only(["--ship"], [])[0], 2)
+
+    def test_the_step_dispatches_the_flag(self):
+        source = (STEPS / "factory-upgrade.py").read_text()
+        self.assertIn('if sys.argv[1:2] == ["--rehearse-only"]:\n        sys.exit(rehearse_only(sys.argv[2:]))',
+                      source)
 
 
 if __name__ == "__main__":

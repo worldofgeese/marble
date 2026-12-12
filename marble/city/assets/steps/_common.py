@@ -140,7 +140,7 @@ def host_command(script, timeout):
             f"bash -c {shlex.quote(script)}")
 
 
-def host(script, timeout=180):
+def host(script, timeout=180, slack=0):
     """Run a bash script on loving-kypris as worldofgeese (marble/ssh_config,
     Host host); its forced command records it in the host journal. Returns
     the completed process with bytes output; exit 124 when the script ran out
@@ -150,10 +150,15 @@ def host(script, timeout=180):
     process group at its deadline, home-manager-832c.5.8), so the script runs
     under timeout(1) on the host with the same budget as the ssh call: it ends
     no later than the step's deadline plus HOST_KILL_GRACE, its children with
-    it (home-manager-832c.5.8.2)."""
-    timeout = budget(timeout)
-    return subprocess.run(["ssh", "host", host_command(script, timeout)],
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    it (home-manager-832c.5.8.2).
+
+    slack: seconds ssh waits past the host's timeout, so the host's timeout(1)
+    ends the script first and its output comes back (factory-upgrade, bead
+    home-manager-832c.28). Both stay within the step's deadline."""
+    wait = budget(None if timeout is None else timeout + slack)
+    remote = None if timeout is None else max(min(timeout, wait - slack), 0.1)
+    return subprocess.run(["ssh", "host", host_command(script, remote)],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=wait)
 
 
 RETRYABLE_HTTP = frozenset({502, 503, 504})
