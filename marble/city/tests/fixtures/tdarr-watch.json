@@ -1,0 +1,32 @@
+{
+  "_comment": "A healthy Tdarr, node and mother at 2026-12-12T06:00:00Z (1797055200000 ms), shaped like the live answers of Tdarr 3.12 on 2026-12-12 (no secrets). The node log uses the node's local time (Europe/Copenhagen, UTC+1).",
+  "status": {"status": "good", "isProduction": true, "os": "linux", "version": "3.12.00",
+             "serverEngine": "rust"},
+  "statistics": {"_id": "statistics", "totalFileCount": 6653, "table0Count": 0,
+                 "table1Count": 0, "table2Count": 6645, "table3Count": 8,
+                 "table4Count": 6577, "table5Count": 76, "table6Count": 0},
+  "staged": [],
+  "globalsettings": {"_id": "globalsettings", "autoAcceptTranscodes": true,
+                     "authSecretKey": "fixture-not-a-secret"},
+  "nodes": {
+    "3XH8uXT": {"_id": "3XH8uXT", "nodeName": "LovingKypris", "nodePaused": false,
+                "lastSeenTime": 1797055140000,
+                "workerLimits": {"healthcheckcpu": 0, "healthcheckgpu": 0,
+                                 "transcodecpu": 1, "transcodegpu": 2},
+                "workers": {}},
+    "5Iwpdnc": {"_id": "5Iwpdnc", "nodeName": "InternalNode", "nodePaused": false,
+                "lastSeenTime": 1797055140000,
+                "workerLimits": {"healthcheckcpu": 0, "healthcheckgpu": 0,
+                                 "transcodecpu": 0, "transcodegpu": 0},
+                "workers": {}}
+  },
+  "table2": [{"_id": "/media/tv/Show/S01E01.mkv", "file": "/media/tv/Show/S01E01.mkv",
+              "TranscodeDecisionMaker": "Transcode success", "lastTranscodeDate": 1797054600000}],
+  "table3": [{"_id": "/media/tv/Big Love/Season 4/Big.Love.S04E08.mkv",
+              "file": "/media/tv/Big Love/Season 4/Big.Love.S04E08.mkv",
+              "TranscodeDecisionMaker": "Transcode error", "lastTranscodeDate": 1797016389460,
+              "transcodeErrorReason": "H264 QSV 8-bit AAC Direct Play: Failed to install import-fresh@3.3.1 (exit code: 254)"}],
+  "table6": [],
+  "kypris": "@@now\n2026-12-12T07:00:00\n@@bad\n[2026-12-11T20:13:09.454] [ERROR] Tdarr_Node - [Plugin deps] Failed to install import-fresh@3.3.1 (exit code: 254)\n@@plugins\n[2026-12-12T06:12:01.660] [INFO] Tdarr_Node - Finished downloading plugins from server\n@@conform\ninactive\n",
+  "mother": "@@transcode\nFilesystem     1024-blocks  Used Available Capacity Mounted on\ntmpfs              6291456     0   6291456       0% /transcode\n@@nas\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9573085808 7297453456      57% /volume1\n"
+}
