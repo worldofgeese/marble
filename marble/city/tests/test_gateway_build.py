@@ -54,6 +54,12 @@ class GatewayBuildTest(unittest.TestCase):
     def test_transcoding_gets_only_the_cpu_nothing_else_wants(self):
         self.assertEqual(values(part("tdarr-node"), "CPUWeight"), ["idle"])
 
+    def test_transcoding_keeps_the_images_own_ffmpeg(self):
+        # ffmpegVersion makes the image swap its FFmpeg 8 for a download on every
+        # fresh container; a failed download leaves no FFmpeg (bead home-manager-zv28.9).
+        env = values(part("tdarr-node"), "Environment")
+        self.assertEqual([e for e in env if e.startswith("ffmpegVersion=")], [])
+
     def test_the_image_keeps_one_copy_of_the_nix_store(self):
         # bead home-manager-832c.23: a second `cp -a /nix` layer doubled the
         # bytes each build committed.
