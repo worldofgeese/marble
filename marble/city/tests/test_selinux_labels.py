@@ -8,7 +8,8 @@ the unit under enforcing. Every label pinned here was proven by AVC denials on
 - unlabelled (data_home_t / user_home_t) or stale-category private volumes:
   joshu, miniflux-db, vaultwarden, blot-redis, forgejo-runner, foundryvtt,
   ignis (obsidian app, data), tdarr-node (logs, configs; the last two found
-  on 2026-12-02 by the staged rollout);
+  on 2026-12-02 by the staged rollout; plugins was added on 2026-12-12 with
+  :Z like its siblings, bead home-manager-zv28.9);
 - the calendar feed/state volumes are shared by calino and three sync units,
   and their :Z relabelled them away from each other;
 - zerobyte reads every volume for backups: it runs without SELinux separation
@@ -55,7 +56,8 @@ PRIVATE = [(u, v) for u, vs in {
     "forgejo-runner": "openclaw-docker_runner_data",
     "foundryvtt": "openclaw-docker_foundryvtt_data",
     "ignis": ("openclaw_ignis_obsidian_app", "openclaw_ignis_data"),
-    "tdarr-node": ("openclaw_tdarr_node_logs", "openclaw_tdarr_node_configs"),
+    "tdarr-node": ("openclaw_tdarr_node_logs", "openclaw_tdarr_node_configs",
+                   "openclaw_tdarr_node_plugins"),
 }.items() for v in ((vs,) if isinstance(vs, str) else vs)]
 SHARED = {
     "calino": ["openclaw_calendar_feed"],
