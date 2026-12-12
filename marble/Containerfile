@@ -32,7 +32,7 @@ ARG DOLT_VERSION=2.8.2
 ARG DOLT_SHA256=a92c7ea40c2def513bebf505dd9f8a1fb2bb617ba86268f6fb3ea246ced70ce8
 # OpenCode 2's TUI takes no --model, which Gas City's opencode provider passes
 # (gc 1.5.1); held until gascity supports OpenCode 2.
-# marble-hold: opencode <2 https://github.com/gastownhall/gascity/issues/8161
+# marble-hold: opencode <2 https://github.com/gastownhall/gascity/issues/8161 reason="OpenCode 2's TUI takes no --model, which the Gas City opencode provider passes" lift=issue created=2026-11-12 bead=home-manager-832c.30
 ARG OPENCODE_VERSION=1.19.6
 ARG OPENCODE_SHA256=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
 ARG FJ_VERSION=0.7.0

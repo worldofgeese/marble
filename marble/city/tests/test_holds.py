@@ -176,7 +176,10 @@ RUN fetch opencode.tgz "https://github.com/anomalyco/opencode/releases/download/
         for hold in parsed:
             self.assertEqual(hold["unit"], "opencode")
             self.assertEqual(hold["cap"], 2)
-            self.assertFalse(hold["structured"], "the shipped line is the legacy form")
+            self.assertTrue(hold["structured"], "the shipped line carries its fields")
+            self.assertEqual(holds.problems(hold), [], "the shipped hold says why and when it lifts")
+        # The prefix that factory-build.py reads (see test_structured_fields_do_not_change_the_cap).
+        self.assertRegex(text, r"(?m)^# marble-hold: opencode <2\b")
 
 
 class TestRead(unittest.TestCase):
