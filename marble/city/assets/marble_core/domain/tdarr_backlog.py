@@ -29,14 +29,14 @@ QUIET_START = time(4, 0)  # Tdarr self-update ~05:04, homes snapshot 06:00,
 QUIET_END = time(6, 30)  # DSM updates Monday 04:00: never submit in between
 # podman-auto-update.timer on loving-kypris (OnCalendar=daily, RandomizedDelaySec=900)
 # may recreate tdarr-node and kill its jobs 00:00-00:15 UTC. In UTC, so DST cannot
-# shift it: no new batch 23:30-00:30 UTC, and a batch must end before 23:45 UTC.
+# shift it: no new batch 23:30-01:00 UTC, and a batch must end before 23:45 UTC.
 NODE_UPDATE_START = time(23, 30)  # UTC
-NODE_UPDATE_END = time(0, 30)  # UTC
+NODE_UPDATE_END = time(1, 0)  # UTC
 NODE_UPDATE_END_BY = time(23, 45)  # UTC
 MAX_LOAD5 = 4.0  # NAS 5-minute load
 MIN_FREE_BYTES = 1_500_000_000_000  # free space on /volume1
 MAX_CACHE_BYTES = 150_000_000_000  # /volume1/video/tdarr-cache
-RECYCLE = "/volume1/video/#recycle"  # absent today (recycle bin off): the gate passes
+RECYCLE = "/volume1/video/#recycle"  # empty today (recycle bin off); absent passes too
 # A batch must end before QUIET_START. The estimate is the worst measured case,
 # audio re-encode at 9x realtime with one job at a time (remux is ~55 s/GB).
 SECONDS_PER_GB = 300
@@ -62,17 +62,17 @@ EXTRA_DIRS = frozenset({"featurettes", "extras", "behind the scenes", "deleted s
 
 # Outcomes. Tdarr writes every failure as "<plugin Name>: <message>", so the
 # name proves nothing. A plugin decision is an error whose message is one of
-# the two deliberate rejections our v2.2 plugins throw (main.body.js:3-4,
-# verify.body.js:171-173); every other error pauses at once.
+# the two deliberate rejections our v2.2 plugins throw (failJob in main.body.js,
+# the "output rejected" throw in verify.body.js); every other error pauses at once.
 DECISION_MARK = re.compile(
     r"Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v\d+(?:\.\d+)*: \S.*"
     r"\. Failing the job instead of skipping it\.", re.DOTALL)
 VERIFY_MARK = re.compile(
     r"Tdarr_Plugin_local_Verify_Output \(policy v\d+(?:\.\d+)*\): "
     r"output rejected, original left untouched: \S", re.DOTALL)
-# A deliberate rejection that carries a tool, disk or Tdarr failure is not a
-# decision about the file either: both plugins pass such errors through
-# failJob/reject (ffprobe that could not run, an unreadable file, a timeout).
+# v2.2 throws tool and environment failures without these markers ("... tool
+# failure (policy ...)"), so they pause already. This list is a second guard: a
+# marker message that names a tool, disk or Tdarr failure is no decision either.
 TOOL_FAILURE = re.compile(r"""
     could\ not\ run | could\ not\ read | cannot\ be\ read | unreadable
   | ffprobe\ failed | scan\ metadata\ missing | live\ ffprobe\ audio\ tag\ check\ failed
@@ -93,7 +93,10 @@ VERIFY_IN_A_ROW = 3
 AUDIO_BPS = 192_000  # the plugin's audio_bitrate (192k AAC stereo per audio stream)
 ESTIMATE_SLACK = 0.05  # bit rates from the scan are estimates
 VIDEO_BOUNDS = (0.1, 2.0)  # a video transcode: only a gross truncation shows
-UNKNOWN_BOUNDS = (0.5, 2.0)  # no usable stream data in the row
+UNKNOWN_BOUNDS = (0.5, 2.0)  # an input of the plugin's decision is not in the row
+# max_bitrate (kb/s) in the decision plugin's InputsDB of both libraries (movies_lib,
+# tv_lib; LibrarySettingsJSONDB, read 2026-12-12), which is also the plugin default.
+PLUGIN_MAX_BITRATE_KBPS = 10_000
 DONE = {"Transcode success": "ok", "Not required": "not-required"}
 ERRORED = ("Transcode error", "Transcode cancelled")
 SUMMARY_HOUR = 8  # local hour after which the day's summary mails
@@ -277,7 +280,36 @@ def check_state(data):
                 or batch.get("closed") is not None and not isinstance(batch["closed"], str) \
                 or not isinstance(batch.get("verified", False), bool):
             raise ValueError(f"batch {batch['n']} has a bad outcome, file, closed or verified")
+    for batch in data["batches"]:
+        for key in ("held", "submit_error"):
+            if batch.get(key) is not None and not isinstance(batch[key], str):
+                raise ValueError(f"batch {batch['n']} has a bad {key}")
+        if not isinstance(batch.get("seen_queued", []), list) \
+                or not all(isinstance(p, str) for p in batch.get("seen_queued", [])):
+            raise ValueError(f"batch {batch['n']} has a bad seen_queued")
+        if not _number(batch.get("bytes"), none=True):
+            raise ValueError(f"batch {batch['n']} has bad bytes")
+        if batch.get("recycle") is not None and not (
+                isinstance(batch["recycle"], dict)
+                and _number(batch["recycle"].get("bytes"), none=True)):
+            raise ValueError(f"batch {batch['n']} has a bad recycle")
+        before = batch.get("before", {})
+        if not isinstance(before, dict) or not all(
+                isinstance(b, dict) and _number(b.get("ms"))
+                and (b.get("decision") is None or isinstance(b["decision"], str))
+                for b in before.values()):
+            raise ValueError(f"batch {batch['n']} has a bad before")
+        if batch.get("abandoned") is not None and not isinstance(batch["abandoned"], dict):
+            raise ValueError(f"batch {batch['n']} has a bad abandoned")
+    if data.get("next_batch") is not None and (not isinstance(data["next_batch"], int)
+                                               or isinstance(data["next_batch"], bool)):
+        raise ValueError("state field 'next_batch' is not an integer")
+    if not isinstance(data.get("returned", {}), dict):
+        raise ValueError("state field 'returned' is not an object")
     for path, record in data["files"].items():
+        if not isinstance(record.get("at"), str):
+            raise ValueError(f"file {path!r} has no time")
+        datetime.fromisoformat(record["at"])
         if record.get("batch") is not None and (not isinstance(record["batch"], int)
                                                 or isinstance(record["batch"], bool)):
             raise ValueError(f"file {path!r} has a bad batch number")
@@ -309,15 +341,84 @@ def pause_mail_key(reason, day):
     return f"tdarr-backlog-pause-{day}-{digest}"
 
 
+def error_shape(error):
+    """The error without what changes from run to run (paths, numbers such as
+    a pid in a temporary file name), so one cause is one mail key."""
+    text = f"{type(error).__name__}: {error}"
+    text = re.sub(r"'[^']*/[^']*'|\"[^\"]*/[^\"]*\"|\S*/\S*", "<path>", text)
+    return re.sub(r"\d+", "N", text)
+
+
 def crash_mail(error, day):
     """The mail for an exception the controller did not expect."""
     text = f"{type(error).__name__}: {error}"
-    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    digest = hashlib.sha256(error_shape(error).encode()).hexdigest()[:12]
     return {"subject": "Marble: Tdarr backlog controller failed",
             "text": f"A run of the Tdarr backlog controller stopped on an unexpected error, "
                     f"without saving its state: {text[:300]}. It tries again every 15 "
                     f"minutes; nothing is submitted while it fails. See the order's log.",
             "key": f"tdarr-backlog-crash-{day}-{digest}"}
+
+
+def save_failed_mail(error, day):
+    """The mail when the state cannot be saved: one key a day, whatever the error."""
+    return {"subject": "Marble: Tdarr backlog controller cannot save its state",
+            "text": f"The Tdarr backlog controller cannot save its state: "
+                    f"{type(error).__name__}: {str(error)[:300]}. It submits nothing and "
+                    f"sends no other mail until a save works. Check the disk of the Marble "
+                    f"state dir.",
+            "key": f"tdarr-backlog-save-failed-{day}"}
+
+
+def stuck_since(state, batch):
+    """When the stuck timer of a batch started: its submit or the last resume."""
+    start = datetime.fromisoformat(batch["submitted"])
+    for r in state["resumes"]:
+        start = max(start, datetime.fromisoformat(r["at"]))
+    return start
+
+
+def new_batch_number(state):
+    """A number no batch had, also not one that was dropped."""
+    n = max([state.get("next_batch") or 1] + [b["n"] + 1 for b in state["batches"]])
+    state["next_batch"] = n + 1
+    return n
+
+
+def abandon(state, why, now):
+    """Close the open batch by hand. A file that never ended goes back to the
+    backlog once (marked in state["returned"]); one Tdarr was seen to hold
+    Queued, or one that came back once already, needs attention instead.
+    Returns lines for the log, or None when no batch is open."""
+    batch = open_batch(state)
+    if batch is None:
+        return None
+    returned = state.setdefault("returned", {})
+    seen = batch.get("seen_queued", [])
+    lines = []
+    for path in batch["files"]:
+        if path in batch["outcomes"]:
+            continue
+        if path in seen or path in returned:
+            record = dict(state["files"].get(path) or {})
+            record.update(status="needs-attention", batch=batch["n"], at=now.isoformat(),
+                          reason=f"batch {batch['n']} abandoned by hand ({why}): " + "; ".join(
+                              text for test, text in (
+                                  (path in seen, "Tdarr held it Queued and it never ended"),
+                                  (path in returned,
+                                   "it was returned to the backlog once already")) if test))
+            state["files"][path] = record
+            batch["outcomes"][path] = "abandoned"
+            lines.append(f"{path}: needs-attention")
+        else:
+            state["files"].pop(path, None)
+            returned[path] = {"at": now.isoformat(), "batch": batch["n"], "why": why}
+            batch["outcomes"][path] = "returned"
+            lines.append(f"{path}: back to the backlog")
+    batch["closed"] = now.isoformat()
+    batch["abandoned"] = {"at": now.isoformat(), "why": why}
+    state["streak"] = 0
+    return lines
 
 
 def pause(state, reason, now, by="controller"):
@@ -647,18 +748,19 @@ def ms(value):
         return 0.0
 
 
-def classify(row, submitted_ms, seen_queued=False):
+def classify(row, submitted_ms, moved=False):
     """(kind, reason) of one batch file's Tdarr row: pending, ok, not-required,
     plugin-error, error or gone (Tdarr no longer has the file). A row ends the
-    file when Tdarr wrote it after the submit, or when the controller saw the
-    file Queued after the submit and it no longer is (a decision Tdarr wrote
-    without a new lastTranscodeDate)."""
+    file when Tdarr wrote it after the submit, or when it moved since the
+    submit (moved: seen Queued, or its decision or date differ from before the
+    submit) and is no longer Queued: a decision Tdarr wrote without a new
+    lastTranscodeDate."""
     if not row:
         return "gone", "Tdarr has no row for the file"
     decision = row.get("TranscodeDecisionMaker") or ""
     if decision == "Queued":
         return "pending", ""
-    if ms(row.get("lastTranscodeDate")) < submitted_ms - SUBMIT_SLACK_MS and not seen_queued:
+    if ms(row.get("lastTranscodeDate")) < submitted_ms - SUBMIT_SLACK_MS and not moved:
         return "pending", ""
     if decision in DONE:
         return DONE[decision], ""
@@ -666,6 +768,17 @@ def classify(row, submitted_ms, seen_queued=False):
         reason = str(row.get("transcodeErrorReason") or decision)
         return ("plugin-error" if plugin_error(reason) else "error"), reason
     return "pending", ""
+
+
+def row_before(row):
+    """What a file row shows before the submit: its decision and date."""
+    return {"decision": (row or {}).get("TranscodeDecisionMaker"),
+            "ms": ms((row or {}).get("lastTranscodeDate"))}
+
+
+def moved(row, before):
+    """True when the row's decision or date differ from before the submit."""
+    return bool(row) and before is not None and row_before(row) != before
 
 
 def plugin_error(reason):
@@ -696,25 +809,67 @@ def _rate(stream):
         return None
 
 
+def _whole(value):
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def plugin_video_stream(row):
+    """The stream the decision plugin judges: the first video stream that is no
+    cover picture (shared-policy.js parse: mjpeg and png are skipped)."""
+    for stream in _streams(row, "video") or []:
+        if str(stream.get("codec_name") or "").lower() not in ("mjpeg", "png"):
+            return stream
+    return None
+
+
+def plugin_copies_video(stream, max_kbps=PLUGIN_MAX_BITRATE_KBPS):
+    """The v2.2 decision plugin's video copy rule (canVideoCopy, main.body.js
+    Path 1): H.264, 8-bit (bits_per_raw_sample), pix_fmt yuv420p, width at most
+    1920, and a video bit rate at most max_bitrate. True or False when the row
+    decides it; None when an input the decision needs is not in the row. Keep
+    this in step with the plugin."""
+    codec = str(stream.get("codec_name") or "").lower() or None
+    pix = str(stream.get("pix_fmt") or "").lower() or None
+    bits, width, rate = (_whole(stream.get("bits_per_raw_sample")),
+                         _whole(stream.get("width")) or None, _rate(stream))
+    tests = [None if codec is None else codec == "h264",
+             None if bits is None else bits <= 8,
+             None if pix is None else pix == "yuv420p",
+             None if width is None else width <= 1920,
+             None if not rate else rate <= max_kbps * 1000]
+    if False in tests:
+        return False
+    return None if None in tests else True
+
+
 def expected_work(row, census_size):
     """The work the decision plugin will do on this file and the size bounds
     of its output, as ratios of the census size: {"kind", "min", "max"}.
-    video: not H.264 or above 1080p, a transcode (VIDEO_BOUNDS). audio: video
-    copied, audio copied or re-encoded to AUDIO_BPS stereo per stream; the bounds
-    span both, from the scan's bit rates and duration, +-ESTIMATE_SLACK."""
-    video, audio = _streams(row, "video"), _streams(row, "audio")
-    if not video:
-        return {"kind": "unknown", "min": UNKNOWN_BOUNDS[0], "max": UNKNOWN_BOUNDS[1]}
-    if any(s.get("codec_name") != "h264" or (s.get("width") or 0) > 1920
-           or (s.get("height") or 0) > 1080 for s in video):
+    video: the plugin will not copy the video (plugin_copies_video), a
+    transcode (VIDEO_BOUNDS). audio: video copied, audio copied or re-encoded
+    to AUDIO_BPS stereo per stream; the bounds span both, from the scan's bit
+    rates and duration, +-ESTIMATE_SLACK. unknown (UNKNOWN_BOUNDS): an input
+    of that decision or of the estimate is not in the row."""
+    unknown = {"kind": "unknown", "min": UNKNOWN_BOUNDS[0], "max": UNKNOWN_BOUNDS[1]}
+    video = plugin_video_stream(row)
+    if video is None:
+        return unknown
+    copies = plugin_copies_video(video)
+    if copies is None:
+        return unknown
+    if not copies:
         return {"kind": "video", "min": VIDEO_BOUNDS[0], "max": VIDEO_BOUNDS[1]}
+    audio = _streams(row, "audio")
     try:
         duration = float(row.get("duration"))
     except (TypeError, ValueError):
         duration = 0.0
     rates = [_rate(s) for s in audio]
     if duration <= 0 or census_size <= 0 or None in rates:
-        return {"kind": "audio", "min": UNKNOWN_BOUNDS[0], "max": UNKNOWN_BOUNDS[1]}
+        return unknown
     audio_in = sum(rates) * duration / 8
     audio_out = len(audio) * AUDIO_BPS * duration / 8
     copy = 1.0

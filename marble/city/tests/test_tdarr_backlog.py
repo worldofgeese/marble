@@ -86,11 +86,17 @@ def idle_tdarr():
             "errors": copy.deepcopy(FIXTURE["table3"]["array"]), "rows": {}}
 
 
-def probe_row(video, audio, duration):
-    """A Tdarr file row with the stream fields the live server keeps."""
+def probe_row(video, audio, duration, pix_fmt="yuv420p", bits="8"):
+    """A Tdarr file row. The live server keeps codec_name, width, height and
+    bit_rate; pix_fmt and bits_per_raw_sample (None: left out, as on the live
+    server) are what the plugin's copy rule also needs."""
     found = copy.deepcopy(FIXTURE["file"])
     codec, width, height, rate = video
     streams = [{"codec_type": "video", "codec_name": codec, "width": width, "height": height}]
+    if pix_fmt:
+        streams[0]["pix_fmt"] = pix_fmt
+    if bits:
+        streams[0]["bits_per_raw_sample"] = bits
     if rate:
         streams[0]["bit_rate"] = rate
     for codec, channels, rate in audio:
@@ -190,7 +196,7 @@ class Window(unittest.TestCase):
 
 class NodeUpdate(unittest.TestCase):
     """The tdarr-node auto-update window is in UTC: the same instants in winter
-    (CET, 00:30-01:30 local) and summer (CEST, 01:30-02:30 local)."""
+    (CET, 00:30-02:00 local) and summer (CEST, 01:30-03:00 local)."""
 
     def utc(self, hour, minute=0, day=12, month=12, year=2026):
         return datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
@@ -202,8 +208,9 @@ class NodeUpdate(unittest.TestCase):
                 self.assertFalse(rules.node_update(at(23, 29)))
                 self.assertTrue(rules.node_update(at(23, 30)))
                 self.assertTrue(rules.node_update(at(0, 0)))
-                self.assertTrue(rules.node_update(at(0, 29)))
-                self.assertFalse(rules.node_update(at(0, 30)))
+                self.assertTrue(rules.node_update(at(0, 30)))
+                self.assertTrue(rules.node_update(at(0, 59)))
+                self.assertFalse(rules.node_update(at(1, 0)))
         self.assertEqual(self.utc(23, 30).astimezone(CPH).hour, 0)  # 00:30 CET
         self.assertEqual(self.utc(23, 30, 1, 7).astimezone(CPH).hour, 1)  # 01:30 CEST
 
@@ -214,12 +221,15 @@ class NodeUpdate(unittest.TestCase):
                 start = self.utc(23, 30, day, month, year).astimezone(CPH)
                 self.assertTrue(rules.node_update(start))
                 self.assertFalse(rules.node_update(start - timedelta(minutes=1)))
-                self.assertTrue(rules.node_update(start + timedelta(minutes=59)))
-                self.assertFalse(rules.node_update(start + timedelta(minutes=60)))
+                self.assertTrue(rules.node_update(start + timedelta(minutes=89)))
+                self.assertFalse(rules.node_update(start + timedelta(minutes=90)))
         # a run in the night of the change, local 01:00 CET = 00:00 UTC: inside
         self.assertTrue(rules.node_update(datetime(2027, 3, 28, 1, 0, tzinfo=CPH)))
-        # 02:30 CEST after the spring change = 00:30 UTC: outside
-        self.assertFalse(rules.node_update(datetime(2027, 3, 28, 2, 30, tzinfo=CPH)))
+        # 03:00 CEST just after the spring change = 01:00 UTC: outside; 01:59 CET inside
+        self.assertFalse(rules.node_update(datetime(2027, 3, 28, 3, 0, tzinfo=CPH)))
+        self.assertTrue(rules.node_update(datetime(2027, 3, 28, 1, 59, tzinfo=CPH)))
+        # the autumn night: 02:30 CET (the second pass) = 01:30 UTC: outside
+        self.assertFalse(rules.node_update(datetime(2026, 10, 25, 2, 30, fold=1, tzinfo=CPH)))
         # 01:15 local on the autumn night is 23:15 UTC (CEST, the first pass)
         self.assertFalse(rules.node_update(datetime(2026, 10, 25, 1, 15, tzinfo=CPH)))
 
@@ -230,7 +240,7 @@ class NodeUpdate(unittest.TestCase):
         self.assertEqual(rules.seconds_to_node_update(self.utc(0, 30)), 23.25 * 3600)
         self.assertEqual(rules.early_gates([], at, 9e9), [])  # 2700 s
         self.assertIn("run past 23:45 UTC", rules.early_gates([], at, 9.1e9)[0])
-        self.assertIn("auto-update window 23:30-00:30 UTC",
+        self.assertIn("auto-update window 23:30-01:00 UTC",
                       rules.early_gates([], self.utc(23, 30).astimezone(CPH), 1)[0])
         # summer: the same UTC instant, an hour later on the local clock
         summer = self.utc(23, 0, 1, 7).astimezone(CPH)  # 01:00 CEST
@@ -585,7 +595,10 @@ class Batches(unittest.TestCase):
         # rates or duration unknown: wide bounds; no streams at all: unknown
         work = rules.expected_work(probe_row(video=("h264", 1280, 720, None),
                                              audio=[("aac", 2, None)], duration=None), 100)
-        self.assertEqual((work["kind"], work["min"], work["max"]), ("audio", 0.5, 2.0))
+        self.assertEqual((work["kind"], work["min"], work["max"]), ("unknown", 0.5, 2.0))
+        work = rules.expected_work(probe_row(video=("h264", 1280, 720, "1"),
+                                             audio=[("aac", 2, None)], duration=60), 100)
+        self.assertEqual((work["kind"], work["min"], work["max"]), ("unknown", 0.5, 2.0))
         self.assertEqual(rules.expected_work(FIXTURE["file"], 100)["kind"], "unknown")
         self.assertEqual(rules.expected_work(None, 100)["kind"], "unknown")
         self.assertFalse(rules.size_ok(0, 0, rules.expected_work(None, 100)))
@@ -640,11 +653,52 @@ class PauseAndState(unittest.TestCase):
         self.assertFalse(rules.resume(state, NOW))
         self.assertIsNone(rules.pause(state, "by hand", NOW, by="hand"))  # no mail
 
+    def test_the_plugin_copy_rule(self):
+        def video(**over):
+            stream = {"codec_type": "video", "codec_name": "h264", "width": 1920,
+                      "bit_rate": "3382420", "pix_fmt": "yuv420p", "bits_per_raw_sample": "8"}
+            stream.update(over)
+            return {k: v for k, v in stream.items() if v is not None}
+        self.assertIs(rules.plugin_copies_video(video()), True)
+        self.assertIs(rules.plugin_copies_video(video(bit_rate="10000000")), True)
+        for over in ({"codec_name": "hevc"}, {"bits_per_raw_sample": "10"},
+                     {"pix_fmt": "yuv420p10le"}, {"pix_fmt": "yuv444p"}, {"width": 1921},
+                     {"bit_rate": "10000001"}):
+            with self.subTest(no=over):
+                self.assertIs(rules.plugin_copies_video(video(**over)), False)
+        for gone in ("codec_name", "bits_per_raw_sample", "pix_fmt", "width", "bit_rate"):
+            with self.subTest(unknown=gone):
+                self.assertIsNone(rules.plugin_copies_video(video(**{gone: None})))
+        # a known no decides it, whatever else is unknown
+        self.assertIs(rules.plugin_copies_video(video(codec_name="hevc", pix_fmt=None)), False)
+        self.assertIs(rules.plugin_copies_video(video(width=3840, bit_rate=None)), False)
+        # the row as the live server keeps it: no pix_fmt, no bits_per_raw_sample
+        live = probe_row(video=("h264", 1920, 1040, "3382420"), audio=[("aac", 2, "193433")],
+                         duration=6787, pix_fmt=None, bits=None)
+        self.assertEqual(rules.expected_work(live, 2_899_543_757),
+                         {"kind": "unknown", "min": 0.5, "max": 2.0})
+        # the plugin judges the first video stream that is no cover picture
+        cover = probe_row(video=("h264", 1920, 1040, "3382420"), audio=[("aac", 2, "193433")],
+                          duration=6787)
+        cover["ffProbeData"]["streams"].insert(0, {"codec_type": "video", "codec_name": "mjpeg",
+                                                   "width": 600})
+        self.assertEqual(rules.expected_work(cover, 2_899_543_757)["kind"], "audio")
+        self.assertEqual(rules.PLUGIN_MAX_BITRATE_KBPS, 10_000)
+
     def test_check_state_rejects_wrong_shapes(self):
         rules.check_state(rules.fresh_state())
         batch = {"n": 1, "submitted": NOW.isoformat(), "submitted_ms": 1, "files": [],
                  "outcomes": {}}
         rules.check_state(dict(rules.fresh_state(), batches=[batch]))
+        good = {"status": "ok", "batch": 1, "at": NOW.isoformat(),
+                "work": {"kind": "audio", "min": 0.9, "max": 1.1}}
+        rules.check_state(dict(rules.fresh_state(), files={"a": good}, next_batch=3,
+                               returned={"b": {"at": NOW.isoformat()}},
+                               batches=[dict(batch, seen_queued=["a"], held=NOW.isoformat(),
+                                             submit_error="timed out", bytes=5,
+                                             recycle={"bytes": 4},
+                                             before={"a": {"decision": "Not required",
+                                                           "ms": 1}})]))
         for broken in ([], {"version": 1}, dict(rules.fresh_state(), version=2),
                        dict(rules.fresh_state(), batches=[{"files": []}]),
                        dict(rules.fresh_state(), batches=[dict(batch, submitted_ms=None)]),
@@ -660,9 +714,23 @@ class PauseAndState(unittest.TestCase):
                        dict(rules.fresh_state(), last_run="x"),
                        dict(rules.fresh_state(), history=[1]),
                        dict(rules.fresh_state(), recycle={"bytes": "4"}),
-                       dict(rules.fresh_state(), files={"a": {"status": "ok", "batch": "1"}}),
-                       dict(rules.fresh_state(),
-                            files={"a": {"status": "ok", "batch": 1, "row_ms": "x"}}),
+                       dict(rules.fresh_state(), files={"a": dict(good, batch="1")}),
+                       dict(rules.fresh_state(), files={"a": dict(good, row_ms="x")}),
+                       dict(rules.fresh_state(), files={"a": dict(good, work={"min": 1})}),
+                       dict(rules.fresh_state(), files={"a": dict(good, work=[0.9, 1.1])}),
+                       dict(rules.fresh_state(), files={"a": {"status": "ok", "batch": 1}}),
+                       dict(rules.fresh_state(), files={"a": dict(good, at="soon")}),
+                       dict(rules.fresh_state(), next_batch=True),
+                       dict(rules.fresh_state(), returned=[]),
+                       dict(rules.fresh_state(), batches=[dict(batch, seen_queued="a")]),
+                       dict(rules.fresh_state(), batches=[dict(batch, seen_queued=[1])]),
+                       dict(rules.fresh_state(), batches=[dict(batch, held=5)]),
+                       dict(rules.fresh_state(), batches=[dict(batch, submit_error=["x"])]),
+                       dict(rules.fresh_state(), batches=[dict(batch, bytes="5")]),
+                       dict(rules.fresh_state(), batches=[dict(batch, recycle={"bytes": "4"})]),
+                       dict(rules.fresh_state(), batches=[dict(batch, recycle=4)]),
+                       dict(rules.fresh_state(), batches=[dict(batch, before={"a": {}})]),
+                       dict(rules.fresh_state(), batches=[dict(batch, abandoned="yes")]),
                        dict(rules.fresh_state(), batches=[dict(batch, verified="yes")]),
                        dict(rules.fresh_state(), batches=[dict(batch, outcomes={"a": 1})]),
                        dict(rules.fresh_state(), batches=[dict(batch, files=[1])]),
@@ -841,13 +909,13 @@ class Run(unittest.TestCase):
         self.assertIn("Failed to install", state["paused"]["reason"])
         self.assertEqual(state["files"][self.submitted[0][0]]["status"], "error")
 
-    def test_an_error_on_a_file_under_1_mb_needs_attention_only(self):
+    def test_a_plugin_decision_on_a_file_under_1_mb_needs_attention_only(self):
         self.use_census([line(f"tv/T/S01E0{i}.mp4", 400_000 + i, i) for i in range(3)])
         self.main()
         self.assertEqual(len(self.submitted[0]), 3)  # nothing to measure with: census order
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, decision="Transcode error",
-                    reason="ffmpeg exited with code 1")
+                    reason=DECISION_ERROR)
         self.main(now=later)
         state = self.state()
         self.assertIsNone(state["paused"])
@@ -855,6 +923,14 @@ class Run(unittest.TestCase):
                          {"needs-attention"})
         self.assertNotIn("plugin-error", state["history"])
         self.assertEqual(state["streak"], 0)
+
+    def test_any_other_error_on_a_file_under_1_mb_pauses(self):
+        self.use_census([line("tv/T/S01E01.mp4", 400_000)])
+        self.main()
+        self.finish(self.submitted[0], NOW + timedelta(minutes=30), decision="Transcode error",
+                    reason="ffmpeg exited with code 1")
+        self.main(now=NOW + timedelta(minutes=30))
+        self.assertIn("ffmpeg exited with code 1", self.state()["paused"]["reason"])
 
     def test_a_tool_failure_on_a_file_under_1_mb_still_pauses(self):
         self.use_census([line("tv/T/S01E01.mp4", 400_000)])
@@ -1216,7 +1292,141 @@ class Run(unittest.TestCase):
         self.main(now=NOW + timedelta(hours=11))
         self.assertIsNone(self.state()["paused"])
         self.main(now=NOW + timedelta(hours=12, minutes=15))
-        self.assertIn("not done after 12 hours", self.state()["paused"]["reason"])
+        self.assertIn("not done 12 hours after its submit or the last resume",
+                      self.state()["paused"]["reason"])
+
+    def test_the_stuck_timer_starts_again_at_a_resume(self):
+        self.main()
+        self.main(now=NOW + timedelta(hours=12, minutes=15))
+        self.assertIn("not done 12 hours", self.state()["paused"]["reason"])
+        self.main(["--resume"], now=NOW + timedelta(hours=12, minutes=20))
+        self.main(now=NOW + timedelta(hours=12, minutes=30))
+        self.assertIsNone(self.state()["paused"])
+        self.main(now=NOW + timedelta(hours=24, minutes=15))
+        self.assertIsNone(self.state()["paused"])
+        self.main(now=NOW + timedelta(hours=24, minutes=30))
+        self.assertIn("not done 12 hours", self.state()["paused"]["reason"])
+
+    def test_abandon_batch_returns_unseen_files_once(self):
+        self.main()
+        first = self.submitted[0]
+        self.main(now=NOW + timedelta(hours=12, minutes=15))  # paused: stuck
+        state = self.state()  # Tdarr was never seen to hold two of them
+        state["batches"][0]["seen_queued"] = first[:3]
+        (self.dir / "state.json").write_text(json.dumps(state))
+        before = (self.dir / "state.json").read_text()
+        self.assertEqual(self.main(["--abandon-batch", "Tdarr lost it", "--dry-run"]), 0)
+        self.assertEqual((self.dir / "state.json").read_text(), before)
+        self.assertEqual(self.main(["--abandon-batch", " "]), 2)
+        at = NOW + timedelta(hours=13)
+        self.assertEqual(self.main(["--abandon-batch", "Tdarr lost it"], now=at), 0)
+        self.assertIn("batch 1 abandoned: Tdarr lost it. The pause stays", self.out)
+        state = self.state()
+        batch = state["batches"][0]
+        self.assertEqual(batch["closed"], at.isoformat())
+        self.assertEqual(batch["abandoned"]["why"], "Tdarr lost it")
+        self.assertEqual({state["files"][p]["status"] for p in first[:3]}, {"needs-attention"})
+        self.assertIn("Tdarr held it Queued", state["files"][first[0]]["reason"])
+        for p in first[3:]:
+            self.assertNotIn(p, state["files"])
+            self.assertEqual(state["returned"][p]["batch"], 1)
+        self.assertIsNotNone(state["paused"])  # the pause stays
+        self.assertEqual(self.main(["--abandon-batch", "again"], now=at), 0)
+        self.assertIn("no batch is open", self.out)
+        # resumed, the two go to Tdarr again, in a new batch with a new number
+        for p in first[3:]:
+            self.rows[p]["TranscodeDecisionMaker"] = "Transcode success"
+        self.main(["--resume"], now=at)
+        self.main(now=at + timedelta(minutes=15))
+        again = self.submitted[1]
+        self.assertTrue(set(first[3:]) <= set(again))
+        self.assertFalse(set(first[:3]) & set(again))
+        self.assertEqual(self.state()["batches"][1]["n"], 2)
+        # given up a second time, they need attention: no third try
+        self.main(["--pause", "stuck again"], now=at + timedelta(minutes=20))
+        self.main(["--abandon-batch", "still lost"], now=at + timedelta(minutes=25))
+        state = self.state()
+        for p in first[3:]:
+            self.assertEqual(state["files"][p]["status"], "needs-attention")
+            self.assertIn("returned to the backlog once already", state["files"][p]["reason"])
+
+    def test_a_partial_take_then_a_resume_submits_nothing_twice(self):
+        def three(paths):  # Tdarr takes 3 of the 5
+            self.submitted.append(list(paths))
+            for p in paths[:3]:
+                self.rows[p]["TranscodeDecisionMaker"] = "Queued"
+        with patch.object(script, "submit", three):
+            self.main()
+        first = self.submitted[0]
+        self.assertIn("Tdarr shows 3 of its 5 files as taken", self.state()["paused"]["reason"])
+        for p in first[:3]:  # decided during the pause, with the old date
+            self.rows[p]["TranscodeDecisionMaker"] = "Not required"
+        self.main(["--resume"])
+        later = NOW + timedelta(minutes=15)
+        self.main(now=later)
+        state = self.state()
+        batch = state["batches"][0]
+        self.assertEqual(batch["files"], first[:3])
+        self.assertTrue(batch["closed"])
+        self.assertEqual(set(batch["outcomes"].values()), {"not-required"})
+        self.main(now=later + timedelta(minutes=15))
+        # the 3 Tdarr took are not sent again; the 2 it never took go in batch 2
+        self.assertEqual(len(self.submitted), 2)
+        self.assertFalse(set(first[:3]) & set(self.submitted[1]))
+        self.assertTrue(set(first[3:]) <= set(self.submitted[1]))
+        self.assertEqual([b["n"] for b in self.state()["batches"]], [1, 2])
+
+    def test_a_row_that_moved_since_the_submit_counts_as_taken(self):
+        def decided(paths):  # Tdarr decides at once, keeping the old date
+            self.submitted.append(list(paths))
+            for p in paths:
+                self.rows[p]["TranscodeDecisionMaker"] = "Not required"
+        with patch.object(script, "submit", decided):
+            self.main()
+        state = self.state()
+        self.assertIsNone(state["paused"])
+        batch = state["batches"][0]
+        self.assertTrue(batch["verified"])
+        self.assertEqual(batch["before"][batch["files"][0]],
+                         {"decision": "Transcode success", "ms": 1782057175068})
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertTrue(self.state()["batches"][0]["closed"])
+
+    def test_a_dropped_batch_number_is_not_used_again(self):
+        with patch.object(script, "submit", lambda paths: None):  # Tdarr took none
+            self.main()
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertIn("batch 1 dropped after the resume", self.err + self.out)
+        state = self.state()
+        self.assertEqual([b["n"] for b in state["batches"]], [2])
+        self.assertEqual(state["next_batch"], 3)
+
+    def test_a_save_that_fails_before_the_submit_skips_and_mails_once(self):
+        calls = []
+
+        def full(path, text):
+            calls.append(path)
+            raise OSError(28, "No space left on device",
+                          str(path.parent / f".state.json.{4000 + len(calls)}.tmp"))
+        with patch.object(script, "write_atomic", full):
+            for minutes in (0, 15, 30):
+                self.assertEqual(self.main(now=NOW + timedelta(minutes=minutes)), 1)
+        self.assertEqual(self.submitted, [])
+        self.assertIn("cannot save the state before the submit", self.err + self.out)
+        self.assertEqual({m["key"] for m in self.mails},
+                         {"tdarr-backlog-save-failed-2026-12-12"})  # gc --dedup: one mail
+        self.assertEqual(self.state()["batches"], [])
+
+    def test_a_crash_key_ignores_paths_and_numbers(self):
+        one = rules.crash_mail(OSError(28, "No space left on device",
+                                       "/srv/marble/state/.state.json.4001.tmp"), "2026-12-12")
+        two = rules.crash_mail(OSError(28, "No space left on device",
+                                       "/srv/marble/state/.state.json.4002.tmp"), "2026-12-12")
+        self.assertEqual(one["key"], two["key"])
+        self.assertIn(".state.json.4001.tmp", one["text"])
+        other = rules.crash_mail(KeyError("seen_queued"), "2026-12-12")
+        self.assertNotEqual(one["key"], other["key"])
 
     def test_tdarr_down_skips_silently(self):
         self.tdarr = None
@@ -1432,8 +1642,10 @@ class Run(unittest.TestCase):
         self.finish(self.submitted[0], later, size=1.2)
         with patch.object(script, "write_atomic", side_effect=OSError("read-only file system")):
             self.assertEqual(self.main(now=later), 1)
-        self.assertIn("no mail goes either", self.err)
-        self.assertEqual(self.mails, [])
+        self.assertIn("no other mail goes", self.err)
+        self.assertEqual([m["subject"] for m in self.mails],
+                         ["Marble: Tdarr backlog controller cannot save its state"])
+        self.mails.clear()
         self.assertIsNone(self.state()["paused"])  # the last good state
         self.main(now=later + timedelta(minutes=15))  # the next run finds it again
         self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])

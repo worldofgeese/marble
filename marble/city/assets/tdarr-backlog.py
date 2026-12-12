@@ -18,11 +18,13 @@ Each run:
    the work Tdarr's row said it needed, and a Transcode success must have a new
    mtime. A deliberate rejection by our decision or verifier plugin marks the
    file needs-attention and pauses past the limits (more than 5% of the last 50
-   backlog files, or 3 in a row); so does an error on a file under 1 MB that
-   shows no tool failure (no limits). Every other error pauses at once. A batch
-   open 12 h pauses.
+   backlog files, or 3 in a row); on a file under 1 MB such a rejection only
+   needs attention (no limits). Every other error pauses at once, on any file.
+   A batch open 12 h since its submit or the last resume pauses
+   (--abandon-batch closes it by hand).
 4. With no batch in flight, check the gates (quiet hours 04:00-06:30 in
-   Europe/Copenhagen, Tdarr busy or its node paused, Jellyfin playing, NAS load,
+   Europe/Copenhagen, the tdarr-node auto-update window 23:30-01:00 UTC, Tdarr
+   busy or its node paused, Jellyfin playing, NAS load,
    free space, tdarr-cache, video share snapshots and #recycle). All clear:
    re-check the next files' size, mtime and inode against the census on the
    NAS, and submit the batch. Read the rows back: a batch Tdarr did not fully
@@ -32,7 +34,8 @@ Each run:
 
 Skipping is silent; only pauses mail. A mail that fails stays in the state's
 outbox and goes on the next run (`--dedup` makes a resend harmless). An
-unexpected exception mails too, once a day per error.
+unexpected exception mails too, once a day per cause; a state that cannot be
+saved mails once a day.
 
 Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
   assets/tdarr-backlog.py                     one run (what the order does;
@@ -41,6 +44,9 @@ Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
   assets/tdarr-backlog.py --status            progress from the state, no network
   assets/tdarr-backlog.py --resume            clear a pause
   assets/tdarr-backlog.py --pause "<why>"     stop submitting until --resume
+  assets/tdarr-backlog.py --abandon-batch "<why>"
+                                              close the open batch by hand: files that
+                                              never ended go back once, or need attention
   assets/tdarr-backlog.py --import-census -   one-time import of census.jsonl from stdin
 """
 import argparse
@@ -83,7 +89,7 @@ MAIL_TIMEOUT = 20
 # A submit needs this much of the run left: the submit and its check of the
 # queued rows. Less than that, the batch waits for the next run.
 SUBMIT_NEEDS = 30
-# --pause, --resume and --import-census wait this long for a run to finish.
+# --pause, --resume, --abandon-batch and --import-census wait this long for a run to finish.
 LOCK_WAIT = ORDER_TIMEOUT + 30
 RUN_START = time.monotonic()  # main() resets it; the quiet re-check adds the time since
 
@@ -474,11 +480,19 @@ def check_errors(state, tdarr, entries, now):
                     f"{named}", now)
 
 
-def taken(row, batch):
-    """True when Tdarr's row shows it took the submit: Queued, or written since."""
-    return bool(row) and (row.get("TranscodeDecisionMaker") == "Queued"
-                          or rules.ms(row.get("lastTranscodeDate"))
-                          >= batch["submitted_ms"] - rules.SUBMIT_SLACK_MS)
+def taken(row, batch, path):
+    """True when Tdarr's row shows it took the submit: Queued now, seen Queued
+    by an earlier run, or its decision or date differ from what the row showed
+    just before the submit (batch["before"]). A batch from before that record
+    falls back to: written since the submit."""
+    if not row:
+        return False
+    if row.get("TranscodeDecisionMaker") == "Queued" or path in batch.get("seen_queued", []):
+        return True
+    before = batch.get("before", {}).get(path)
+    if before is not None:
+        return rules.moved(row, before)
+    return rules.ms(row.get("lastTranscodeDate")) >= batch["submitted_ms"] - rules.SUBMIT_SLACK_MS
 
 
 def verify_submit(state, batch, rows, now):
@@ -489,11 +503,11 @@ def verify_submit(state, batch, rows, now):
     whole batch, so an update Tdarr applies late is still watched. The first
     check after the resume settles it: the files Tdarr took stay, the rest go
     back to the backlog. Returns a line for the log, or None."""
-    took = [p for p in batch["files"] if taken(rows.get(p), batch)]
     for path in batch["files"]:
         if (rows.get(path) or {}).get("TranscodeDecisionMaker") == "Queued" \
                 and path not in batch.setdefault("seen_queued", []):
             batch["seen_queued"].append(path)
+    took = [p for p in batch["files"] if taken(rows.get(p), batch, p)]
     if len(took) == len(batch["files"]):  # clear, even after a failed submit
         batch["verified"] = True
         return None
@@ -533,7 +547,9 @@ def check_batch(state, batch, rows, entries, now):
             row = rows.get(path)
             if (row or {}).get("TranscodeDecisionMaker") == "Queued" and path not in seen:
                 seen.append(path)
-            kind, reason = rules.classify(row, batch["submitted_ms"], path in seen)
+            kind, reason = rules.classify(
+                row, batch["submitted_ms"],
+                path in seen or rules.moved(row, batch.get("before", {}).get(path)))
             if kind != "pending":
                 ended[path] = (kind, reason)
     finished = [p for p, (k, _) in ended.items() if k in rules.FINISHED]
@@ -573,13 +589,13 @@ def check_batch(state, batch, rows, entries, now):
                 kind = "size-mismatch"
             else:
                 record.update(status=kind, size=stat[0])
-        elif kind == "plugin-error":
-            record.update(status="needs-attention", reason=clip(reason, 300))
-        elif kind == "error" and census[path]["size"] < rules.TINY \
-                and not rules.tool_failure(reason):
-            # A file under 1 MB is most likely broken: not worth a pause, unless
-            # the error shows a tool or Tdarr failure.
+        elif kind == "plugin-error" and census[path]["size"] < rules.TINY:
+            # A file under 1 MB is most likely broken: our plugins' rejection of
+            # it needs attention but does not count against the plugin error
+            # limits. Any other error on it pauses, as on every file.
             kind = "tiny-error"
+            record.update(status="needs-attention", reason=clip(reason, 300))
+        elif kind == "plugin-error":
             record.update(status="needs-attention", reason=clip(reason, 300))
         else:
             record.update(status="error" if kind == "error" else "gone", reason=clip(reason, 300))
@@ -598,10 +614,11 @@ def check_batch(state, batch, rows, entries, now):
         log(f"batch {batch['n']} done: " + ", ".join(
             f"{k} {list(batch['outcomes'].values()).count(k)}"
             for k in sorted(set(batch["outcomes"].values()))))
-    elif now - datetime.fromisoformat(batch["submitted"]) > rules.STUCK_AFTER:
-        stop(state, f"batch {batch['n']} is not done after "
-                    f"{rules.STUCK_AFTER.total_seconds() / 3600:.0f} hours "
-                    f"({len(batch['outcomes'])} of {len(batch['files'])} files ended)", now)
+    elif now - rules.stuck_since(state, batch) > rules.STUCK_AFTER:
+        stop(state, f"batch {batch['n']} is not done "
+                    f"{rules.STUCK_AFTER.total_seconds() / 3600:.0f} hours after its submit "
+                    f"or the last resume ({len(batch['outcomes'])} of {len(batch['files'])} "
+                    f"files ended). To give it up: --abandon-batch \"<why>\"", now)
 
 
 def note_plugin_error(state, now):
@@ -671,7 +688,7 @@ def next_batch(state, entries, tdarr, now, dry_run):
     if not chosen:
         return "no candidate matched the census this time"
     total = sum(e["size"] for e in chosen)
-    n = max([b["n"] for b in state["batches"]] or [0]) + 1
+    n = max([state.get("next_batch") or 1] + [b["n"] + 1 for b in state["batches"]])
     # The checks took time: the clock and the actual batch, once more, now.
     at = now + elapsed()
     late = rules.early_gates([], at.astimezone(ZONE), total)
@@ -688,12 +705,20 @@ def next_batch(state, entries, tdarr, now, dry_run):
         return f"would submit batch {n}: {len(chosen)} files, {rules.gb(total)}"
     batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
-             "closed": None, "verified": False, "recycle": facts["recycle"]}
+             "closed": None, "verified": False, "recycle": facts["recycle"],
+             "before": {e["path"]: rules.row_before(rows[e["path"]]) for e in chosen}}
+    rules.new_batch_number(state)  # n, and never again, even when the batch is dropped
     state["batches"].append(batch)
     for entry in chosen:
         state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat(),
                                          "work": entry["work"]}
-    save_state(state)  # recorded before the submit: never a batch Tdarr has and we lack
+    try:
+        save_state(state)  # recorded before the submit: never a batch Tdarr has and we lack
+    except OSError as e:
+        state["batches"].remove(batch)
+        for entry in chosen:
+            del state["files"][entry["path"]]
+        return f"skip: cannot save the state before the submit, so no batch: {clip(e, 200)}"
     try:
         submit(batch["files"])
     except Unreachable as e:
@@ -799,10 +824,16 @@ def tick_locked(now, dry_run):
         return 0
     # Save first, then mail: a mail whose state is not saved is not sent, so a
     # state that cannot be saved never sends the same mail every 15 minutes.
+    # Instead it sends one mail with a key of the day (gc --dedup keeps it one).
     try:
         save_state(state)
     except OSError as e:
-        warn(f"cannot save the state, so no mail goes either: {e}")
+        warn(f"cannot save the state, so no other mail goes: {e}")
+        note = rules.save_failed_mail(e, now.astimezone(ZONE).date().isoformat())
+        try:
+            mail(note, dry_run)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as m:
+            warn(f"cannot mail {note['key']} either: {m}")
         return 1
     if not state["outbox"]:
         return 0
@@ -872,21 +903,25 @@ def do_status(now):
     return 0
 
 
-def do_pause(now, reason, resume, dry_run):
+def do_abandon(now, why, dry_run):
+    return do_pause(now, None, False, dry_run, abandon=why)
+
+
+def do_pause(now, reason, resume, dry_run, abandon=None):
     if not backlog_path().exists():
         warn(f"no backlog imported in {STATE_DIR}")
         return 2
     if dry_run:
-        return pause_locked(now, reason, resume, dry_run)
+        return pause_locked(now, reason, resume, dry_run, abandon)
     try:
         with locked(LOCK_WAIT):
-            return pause_locked(now, reason, resume, dry_run)
+            return pause_locked(now, reason, resume, dry_run, abandon)
     except Busy as e:
         warn(f"{e}; try again when the run is done")
         return 2
 
 
-def pause_locked(now, reason, resume, dry_run):
+def pause_locked(now, reason, resume, dry_run, abandon=None):
     path = state_path()
     if not path.exists():
         warn(f"{path} is missing. The next run starts a paused state; then --resume")
@@ -900,7 +935,17 @@ def pause_locked(now, reason, resume, dry_run):
              f"state.json.bad and starts a paused state; read the .bad copy, then "
              f"--resume")
         return 2
-    if resume:
+    if abandon is not None:
+        batch = rules.open_batch(state)
+        lines = rules.abandon(state, abandon, now)
+        if lines is None:
+            log("no batch is open")
+            return 0
+        for line in lines:
+            log(f"batch {batch['n']}: {line}")
+        log(f"batch {batch['n']} abandoned: {abandon}"
+            + (". The pause stays; --resume when ready" if state["paused"] else ""))
+    elif resume:
         if not rules.resume(state, now):
             log("not paused")
             return 0
@@ -924,6 +969,8 @@ def main(argv=None, now=None):
     group.add_argument("--resume", action="store_true")
     group.add_argument("--pause", metavar="REASON")
     group.add_argument("--import-census", metavar="FILE")
+    group.add_argument("--abandon-batch", metavar="WHY",
+                       help="close the open batch by hand (see the runbook)")
     args = parser.parse_args(argv)
     now = now or datetime.now(timezone.utc)
     global RUN_START
@@ -942,6 +989,11 @@ def main(argv=None, now=None):
     if args.pause is not None and not args.pause.strip():
         warn("--pause needs a reason")
         return 2
+    if args.abandon_batch is not None:
+        if not args.abandon_batch.strip():
+            warn("--abandon-batch needs a reason")
+            return 2
+        return do_abandon(now, args.abandon_batch.strip(), args.dry_run)
     if args.resume or args.pause is not None:
         return do_pause(now, args.pause, args.resume, args.dry_run)
     return tick(now, args.dry_run)
