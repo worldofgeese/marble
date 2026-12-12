@@ -50,7 +50,8 @@ form, docs/adr/0003 "free inference only"):
 - a check tests real behaviour (health, logs, an HTTP or database query), not
   only whether a unit is running;
 - a check can fail: it does not end in an unconditional success (`|| exit 0`,
-  `|| true`, `; exit 0`, a bare `exit 0`, `true` or `echo`), and it reads no
+  `|| true`, `|| :`, `|| echo ...`, `; true`, `; exit 0`, a bare `exit 0`, `true`
+  or `echo`), it does not spell one out as `or true` (pass gcg-195194), and it reads no
   host path the check cannot know exists. The check runs on loving-kypris, and
   the only host files the unit map knows are the repository's (units.json
   `files`, under the host checkout `~/openclaw-config`), the user's unit
@@ -74,6 +75,12 @@ form, docs/adr/0003 "free inference only"):
   `lift=release:X.Y.Z`, `created=YYYY-MM-DD` and `bead=<id>`. A line without the
   fields is accepted only when the checkout already carries it;
 - the unit a hold names is a key in units.json;
+- a new hold is for a break: a hold on a unit whose only news in
+  freshness/freshness.json is a pending registry digest or floating update is
+  refused unless its title or plan states the break, because the nightly
+  `podman auto-update` applies those. A hold on a locally built image
+  (`AutoUpdate=local`) is refused: auto-update never pulls it, so the hold does
+  nothing (pass gcg-195194, bead home-manager-832c.27);
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value;
 - a change a pass deployed and undid (an active tombstone, ADR-0009) is not
@@ -88,9 +95,8 @@ form, docs/adr/0003 "free inference only"):
   home-manager-832c.8.12). A gate that cannot answer within GATE_TIMEOUT
   refuses nothing here: the deploy's gate is the authority and fails closed.
 
-"Every pending floating update needs a decision" belongs to the freshness and
-decision work (ticket home-manager-832c.7.2) and is dormant until that writes
-its decisions; this check has no artifact to read for it yet.
+No rule asks for a decision on every pending floating update: the owner's policy
+is that images float and the nightly auto-update applies them.
 """
 import difflib
 import hashlib
@@ -114,7 +120,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 import holds as holdlib  # noqa: E402
-import floating_updates  # noqa: E402
 import tombstones as tomblib  # noqa: E402
 
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
@@ -161,6 +166,10 @@ SAFE_VALUE = re.compile(r"(?i)^(?:$|\$|/run/secrets/|\{\{|<|\.\.\.|x{3,}|\*{3,}|
                         r"change[-_]?me|placeholder|redacted|todo)")
 URL_CREDENTIALS = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+# Words that state a break, which is what a hold is for.
+BREAK = re.compile(r"(?i)\b(?:break|breaks|breaking|broke|broken|incompatib\w*|regression\w*|"
+                   r"regress(?:es|ed)?|crash\w*|drops|dropped)\b")
+FRESHNESS = Path("freshness") / "freshness.json"
 
 
 # Commands that succeed whatever happened before them.
@@ -508,9 +517,21 @@ def command_ok(words):
     words = command_words(words)
     if not words:
         return False
-    if words[0] in ("exit", "return"):
+    name = words[0].rsplit("/", 1)[-1]  # /bin/true is true
+    if name in ("exit", "return"):
         return len(words) > 1 and words[1] == "0"
-    return words[0] in ALWAYS_OK
+    return name in ALWAYS_OK
+
+
+def prose_or(lists):
+    """`... or true` in a check, or None. The shell has no `or`: the words are
+    `|| true` spelled out to slip past the rule (pass gcg-195194)."""
+    for pipes in lists:
+        for _, words in pipes:
+            for i in range(1, len(words)):
+                if words[i].lower() == "or" and command_ok(words[i + 1:]):
+                    return " ".join(words[i:i + 3])
+    return None
 
 
 def split_pipelines(pipes):
@@ -749,6 +770,10 @@ def vacuous(check):
         return None
     if not lists:
         return None
+    spelled = prose_or(lists)
+    if spelled:
+        return (f"it writes `{spelled}`. The shell has no `or`, so this is `|| "
+                f"{spelled.split(' ', 1)[1]}` in words, which hides a failed test")
     errexit, pipefail = set_flags(lists)
     depth = 0  # inside a loop or an if, an `exit 0` is one branch, not the end
     for pipes in lists[:-1]:
@@ -1114,10 +1139,83 @@ def tombstone_problems(n, change, tombs):
             f"`plan` and say what is different this time. The tombstone lasts until {until}."]
 
 
-def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=None):
+def read_freshness(pass_dir):
+    """The freshness step's freshness/freshness.json, or {} when there is none."""
+    try:
+        data = json.loads((Path(pass_dir) / FRESHNESS).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def fresh_entries(fresh):
+    """(key, unit, entry) for each unit entry in freshness.json."""
+    for key in ("pending_digests", "floating", "failed_checks"):
+        for item in (fresh or {}).get(key) or []:
+            if isinstance(item, dict):
+                unit = str(item.get("Unit") or item.get("unit") or "").strip()
+                if unit:
+                    yield key, unit, item
+
+
+def held_units(change, units):
+    """The units a hold names: in `units`, and in the `# marble-hold:` lines it writes."""
+    held = {u.strip() for u in change.get("units") or [] if isinstance(u, str)}
+    for line in text_of(change).splitlines():
+        hold = holdlib.parse_line(line) if holdlib.MARK in line else None
+        if hold and hold.get("unit") in units:
+            held.add(hold["unit"])
+    return held
+
+
+def new_hold(change, repo):
+    """Whether a hold adds a hold. A hold whose every `# marble-hold:` line is
+    one the checkout already carries lifts or edits that hold."""
+    lines = [holdlib.parse_line(line) for line in text_of(change).splitlines()
+             if holdlib.MARK in line]
+    lines = [hold for hold in lines if hold]
+    if not lines:
+        return True
+    existing = holdlib.known_lines(repo_dir(repo)) if repo is not None else set()
+    return any(hold["text"] not in existing for hold in lines)
+
+
+def hold_evidence_problems(n, change, units, repo, fresh):
+    """A hold is for a break the release notes show (owner policy: images float).
+    Pass gcg-195194 held three units for their pending digests and a locally
+    built image "until the image is available" (bead home-manager-832c.27)."""
+    if not new_hold(change, repo):
+        return []
+    label = f"item {n} ({clip(change.get('title') or 'no title', 60)})"
+    held = held_units(change, units)
+    local = {u for u in held
+             if str((units.get(u) or {}).get("auto_update") or "").strip().lower() == "local"}
+    local |= {u for _, u, item in fresh_entries(fresh)
+              if u in held and str(item.get("Policy") or "").strip().lower() == "local"}
+    problems = []
+    if local:
+        problems.append(f"{label}: {', '.join(f'`{u}`' for u in sorted(local))} runs a locally "
+                        "built image (`AutoUpdate=local`). podman auto-update never pulls it "
+                        "and the weekly rebuild makes it, so a hold does nothing. Drop this "
+                        "change.")
+    pending = {u for key, u, _ in fresh_entries(fresh)
+               if key in ("pending_digests", "floating") and u in held} - local
+    stated = BREAK.search(f"{change.get('title') or ''}\n{change.get('plan') or ''}")
+    if pending and not stated:
+        problems.append(f"{label}: the only news for "
+                        f"{', '.join(f'`{u}`' for u in sorted(pending))} is a pending registry "
+                        "digest or floating update, and the plan states no break. The nightly "
+                        "`podman auto-update` applies those. Hold only when the release notes "
+                        "show a break, and say in the plan what breaks; otherwise drop this "
+                        "change.")
+    return problems
+
+
+def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=None, fresh=None):
     """Every problem in the plan, in a stable order. gate: units -> the backup
     gate's report (live_gate in the city); None asks no gate. tombs: the active
-    tombstones (tombstones.active_tombstones in the city); None reads none."""
+    tombstones (tombstones.active_tombstones in the city); None reads none.
+    fresh: the pass's freshness.json; None reads none."""
     if not isinstance(plan, dict):
         return ["the plan is not an object with a `changes` list"]
     changes = plan.get("changes")
@@ -1137,6 +1235,8 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=Non
         if not shape:
             problems += change_problems(n, change, units, repo, claims)
             problems += tombstone_problems(n, change, tombs or [])
+            if str(change.get("class") or "").strip() == "hold":
+                problems += hold_evidence_problems(n, change, units, repo, fresh or {})
             shaped.append((n, change))
     if gate is not None:
         problems += backup_problems(shaped, gate)
@@ -1148,16 +1248,19 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=Non
 def feedback_text(pass_id, problems):
     lines = [f"# The classify check refused this plan (pass {pass_id})", "",
              "Gas City runs this check again for the next attempt, so fix every item below in",
-             "`classify.json` and write it again. Then close the step bead with `gc.outcome=pass`.",
+             "`classify.json` and write it again. Run the check yourself, as the step says,",
+             "until it exits 0. Then close the step bead with `gc.outcome=pass`.",
              "", "Only `classify.json` changes here. Do not apply anything.", ""]
     lines += [f"- {p}" for p in problems]
     lines += ["", "The rules: a plan makes at most 3 changes; every class is known; every unit is",
               "a name in `units.json`; every file exists in the repository; nothing another",
               "agent claims in `context.json` is touched; a check tests behaviour and can fail,",
               "reading no host path it cannot know; an image",
-              "floats or the unit has a hold; a database moves only through the migration",
-              "workflow; `marble/Containerfile` is the factory's; a change that recreates a",
-              "unit that migrates on start waits for a fresh backup; a change a pass undid",
+              "floats or the unit has a hold; a hold is only for a break the release notes",
+              "show, never for a pending digest or a locally built image; a database moves",
+              "only through the migration workflow; `marble/Containerfile` is the factory's;",
+              "a change that recreates a unit that migrates on start waits for a fresh",
+              "backup; a change a pass undid",
               "(`tombstones` in `context.json`) comes back only once, naming its revert and",
               "its new approach; and a secret is never written out.", ""]
     return "\n".join(lines)
@@ -1165,26 +1268,6 @@ def feedback_text(pass_id, problems):
 
 GATE = live_gate
 TOMBS = tomblib.active_tombstones
-
-
-def validate_pre_update_decisions(plan, pass_dir):
-    """Validate classify.json updates[] against freshness floating[] when present (.7.2.1)."""
-    if not isinstance(plan, dict) or pass_dir is None:
-        return []
-    fresh = Path(pass_dir) / "freshness" / "freshness.json"
-    if not fresh.exists():
-        return []
-    try:
-        fdata = json.loads(fresh.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    floating_items = fdata.get("floating") or []
-    if not floating_items:
-        return []
-    # Enforce on pre-update passes or whenever classify.json includes an updates key
-    if "updates" in plan or str(fdata.get("pass_kind") or "") == "pre-update":
-        return floating_updates.validate_updates(plan, floating_items)
-    return []
 
 
 def main():
@@ -1249,7 +1332,8 @@ def main():
         problems = [f"classify.json is missing or not JSON in {pass_dir}: {clip(e)}. "
                     "Write {\"changes\": [...]} there."]
     else:
-        problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS())
+        problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS(),
+                                 fresh=read_freshness(pass_dir))
 
     checked = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:

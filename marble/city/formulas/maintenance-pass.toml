@@ -94,10 +94,11 @@ its files are in `/srv/marble/passes/<pass>/`. Read:
   unit exactly as the map does, with its suffix (`.service` or `.timer`). An instance
   template (`name@.service`) is not in the map: it has no unit to act on.
 
-If `classify-feedback.md` is in the pass's files, the classify check refused your last plan:
-read it first and fix every item it names. The check reads `classify.json` against the rules
-below before the plan step runs, and Gas City gives this step three attempts before the pass
-fails.
+If `classify-feedback.md` is in the pass's files, the classify check refused your last plan.
+On every attempt after the first, read `classify-feedback.md` before anything else, and fix
+each problem it lists. Do not guess: the same plan is refused again. The check reads
+`classify.json` against the rules below before the plan step runs, and Gas City gives this
+step three attempts before the pass fails.
 
 Focus for this pass: {{focus}}
 
@@ -132,8 +133,10 @@ backup newer than that unit's last change or start: the check asks the backup ga
 it while the gate does, so drop it from the pass and name it as a follow-up. Registry digests and floating tags need
 no change: the nightly `podman auto-update` applies them. Plan no change to a database image
 (PostgreSQL, Redis, TimescaleDB): it carries no `AutoUpdate=`, and a new major moves only
-through the migration workflow, which is not built yet. Before the nightly updates
-(pre-update), prefer holds, backups and reading what the updates bring. Start no migration or
+through the migration workflow, which is not built yet. Hold only when the release notes
+show a break. Never hold a pending registry digest or floating tag: the nightly
+`podman auto-update` applies those. Never hold a locally built image (`AutoUpdate=local`).
+Pre-update passes still check backups and read what the updates bring. Start no migration or
 deletion after 23:15 UTC.
 
 For each change, find the files in `/srv/marble/openclaw-config` that hold it (check
@@ -158,7 +161,8 @@ health status, which stays `starting` until the unit's first `HealthInterval=` (
 for some). A check that tests once right after the restart fails a working change.
 The check runs on the host, not in a container: read a file inside a container with
 `podman exec foo cat /path`, because the container's paths don't exist on the host.
-A check must be able to fail: never end it in `|| exit 0`, `|| true`, `; exit 0` or `echo`,
+A check must be able to fail: never end it in `|| exit 0`, `|| true`, `|| :`, `; true`,
+`; exit 0` or `echo`, and never write one out in words, such as `or true`,
 and read no host path outside the repository checkout `~/openclaw-config/`, the unit
 directories and the system trees (`/srv/marble` and `/var/log/<app>.log` do not exist on
 the host); the check refuses both.
@@ -184,8 +188,14 @@ A hold needs its reason, its lift condition and an issue URL in the plan, and th
 carries the `# marble-hold:` line.
 A secret never appears in the plan, the title or the check: name its file or its Podman secret,
 never its value.
-Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`). Then close this bead with
-`gc.outcome=pass`.
+Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`).
+Before you close this bead, run the check yourself:
+    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify.py
+It also proves that `classify.json` is valid JSON. If it exits 1, read `classify-feedback.md`,
+fix each problem it lists, write `classify.json` again and run the check again. Repeat until
+it exits 0. Drop a change you cannot fix: `{"changes": []}` always passes. Any other exit
+means the check cannot run here: stop and close the bead.
+Then close this bead with `gc.outcome=pass`.
 """
 
 # Native refuse, and the only place plan-time policy is enforced (bead

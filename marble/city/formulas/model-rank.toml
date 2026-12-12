@@ -53,7 +53,14 @@ needs = ["rank"]
 metadata = { "gc.run_target" = "maintainer" }
 description = """
 Tier the free model ids the ranking cannot vouch for. The pass is `gc.root_bead_id` on
-this bead, and its files are in `/srv/marble/passes/<pass>/`. Read:
+this bead, and its files are in `/srv/marble/passes/<pass>/`.
+
+If `models/classify-feedback.md` is in the pass's files, the check refused your last
+answer. On every attempt after the first, read `models/classify-feedback.md` before
+anything else, and fix each problem it lists. Do not guess: the same answer is refused
+again.
+
+Read:
 
 - `models/candidates.json`: `candidates` is the exact list you may tier, and nothing
   else. `head` is the current head model; `counts` says how many the ranking already
@@ -79,8 +86,16 @@ Rules: the object has exactly the candidate ids (a missing or extra id is refuse
 tier is a string `"1"` to `"5"`, and every reason is one line of at least eight
 characters that names the evidence (a leaderboard placement, a provider limit, a
 reported capability). Never write a secret, a credential, an API key or a URL that
-carries one: the beads and this prompt are read by other agents. Write nothing else,
-and close this bead with `gc.outcome=pass` when `models/classified.json` is written.
+carries one: the beads and this prompt are read by other agents. Write nothing else.
+
+Before you close this bead, run the check yourself:
+
+    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify-tiers.py
+
+It also proves that `models/classified.json` is valid JSON. If it exits 1, read
+`models/classify-feedback.md`, fix each problem it lists, write `models/classified.json`
+again and run the check again. Repeat until it exits 0. Any other exit means the check
+cannot run here: stop and close the bead. Then close this bead with `gc.outcome=pass`.
 """
 
 # Native refuse: the check validates models/classified.json against the pass's own

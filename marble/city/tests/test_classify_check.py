@@ -86,12 +86,13 @@ def make_clone(root, files, ahead=(), stale=(), origin_main=True):
 
 
 def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
-              claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True):
+              claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True,
+              freshness=None):
     """Run the check over this plan; return (exit code, verdict, feedback, stdout).
 
     claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
     directory, receives the pass directory's files so a test can run plan.py on
-    them afterwards."""
+    them afterwards. freshness is the freshness step's freshness.json."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         pass_dir = root / "passes" / "p1"
@@ -101,6 +102,9 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
             (pass_dir / "units.json").write_text(json.dumps(units))
         (pass_dir / "context.json").write_text(json.dumps(
             dict(context or {}, claims=claims or {"files": [], "units": []})))
+        if freshness is not None:
+            (pass_dir / "freshness").mkdir()
+            (pass_dir / "freshness" / "freshness.json").write_text(json.dumps(freshness))
         if plan is not ABSENT:
             (pass_dir / "classify.json").write_text(
                 plan if isinstance(plan, str) else json.dumps(plan))
@@ -121,7 +125,8 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
             feedback = (pass_dir / "classify-feedback.md").read_text()
         if keep is not None:
             for path in pass_dir.iterdir():
-                (Path(keep) / path.name).write_bytes(path.read_bytes())
+                if path.is_file():
+                    (Path(keep) / path.name).write_bytes(path.read_bytes())
         return code, verdict, feedback, out.getvalue()
 
 
@@ -363,6 +368,32 @@ class VacuousCheckTest(unittest.TestCase):
                 self.assertEqual(code, classify.EX_OK, verdict["problems"])
                 self.assertIsNone(feedback)
 
+    def test_success_written_out_in_words_or_by_path_is_refused(self):
+        # Pass gcg-195194 rewrote `|| true` as `or true` to get past this rule.
+        for check in ("podman images | grep -q openclaw-docker-openclaw-gateway or true",
+                      "podman healthcheck run calendar or true",
+                      "podman healthcheck run calendar or :",
+                      "podman healthcheck run calendar or echo not healthy",
+                      "podman healthcheck run calendar or exit 0",
+                      "podman healthcheck run calendar || /bin/true",
+                      "podman healthcheck run calendar || /usr/bin/true",
+                      "podman healthcheck run calendar || :",
+                      "podman healthcheck run calendar || echo down",
+                      "podman healthcheck run calendar || exit 0",
+                      "podman healthcheck run calendar; true"):
+            with self.subTest(check=check):
+                _, feedback = refused(dict(GOOD, check=check))
+                self.assertIn("cannot fail", feedback)
+
+    def test_a_check_that_only_mentions_or_still_passes(self):
+        for check in ("podman logs calendar 2>&1 | grep -q 'up or true'",
+                      "podman logs calendar 2>&1 | grep -c or",
+                      "podman healthcheck run calendar or exit 1"):
+            with self.subTest(check=check):
+                code, verdict, feedback, _ = run_check({"changes": [dict(GOOD, check=check)]})
+                self.assertEqual(code, classify.EX_OK, verdict["problems"])
+                self.assertIsNone(feedback)
+
     def test_a_host_path_nothing_maps_is_refused(self):
         for check, path in (
                 ("grep -c ENOENT /var/log/calendar.log", "/var/log/calendar.log"),
@@ -375,6 +406,67 @@ class VacuousCheckTest(unittest.TestCase):
                 _, feedback = refused(dict(GOOD, check=check))
                 self.assertIn(f"`{path}`", feedback)
                 self.assertIn("podman exec", feedback)
+
+
+HOLD_LINE = ('# marble-hold: calendar.service <4 https://forgejo.example/issues/31 '
+             'reason="{reason}" lift=issue created=2026-12-11 bead=home-manager-832c.27')
+PENDING = {"pending_digests": [{"Unit": "calendar.service", "Policy": "registry",
+                                "Image": "docker.io/example/calendar:latest",
+                                "Updated": "pending"}],
+           "floating": [{"unit": "calendar.service",
+                         "image": "docker.io/example/calendar:latest"}]}
+
+
+def hold_change(reason, title="Hold the calendar image below 4", units=("calendar.service",)):
+    """A hold with every `# marble-hold:` field; only its reason varies."""
+    return {"class": "hold", "title": title,
+            "plan": f"add `{HOLD_LINE.format(reason=reason)}` above the Image= line. "
+                    f"reason: {reason}. lift: when upstream fixes it. "
+                    "issue: https://forgejo.example/issues/31",
+            "files": ["openclaw.quadlets"], "units": list(units),
+            "check": "podman logs --since 10m calendar | grep -c 'caldav'"}
+
+
+class HoldEvidenceTest(unittest.TestCase):
+    """A hold is for a break the release notes show (pass gcg-195194, bead
+    home-manager-832c.27): not for a pending digest, not for a local image."""
+
+    def test_a_hold_with_its_fields_and_no_pending_update_passes(self):
+        code, verdict, _, _ = run_check({"changes": [hold_change("4.0 removes CalDAV")]})
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_hold_on_a_pending_digest_with_no_stated_break_is_refused(self):
+        code, verdict, feedback, _ = run_check(
+            {"changes": [hold_change("a new digest is pending", title="Hold pending digests")]},
+            freshness=PENDING)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("pending registry digest or floating update", feedback)
+        self.assertIn("`calendar.service`", feedback)
+
+    def test_a_hold_with_a_stated_break_passes_with_a_pending_digest(self):
+        code, verdict, feedback, _ = run_check(
+            {"changes": [hold_change("the 4.0 release notes say it breaks CalDAV sync")]},
+            freshness=PENDING)
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+        self.assertIsNone(feedback)
+
+    def test_a_hold_on_a_locally_built_image_is_refused(self):
+        units = dict(UNITS, **{"gateway.service": {
+            "image": "localhost/gateway:latest", "auto_update": "local", "files": []}})
+        change = hold_change("the 4.0 release notes say it breaks the gateway",
+                             units=("gateway.service",))
+        change["plan"] = change["plan"].replace("calendar.service", "gateway.service")
+        code, verdict, feedback, _ = run_check({"changes": [change]}, units=units)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`gateway.service` runs a locally built image", feedback)
+
+    def test_a_hold_on_an_image_freshness_marks_local_is_refused(self):
+        fresh = {"failed_checks": [{"Unit": "calendar.service", "Policy": "local",
+                                    "Updated": "failed"}]}
+        code, _, feedback, _ = run_check(
+            {"changes": [hold_change("it breaks CalDAV")]}, freshness=fresh)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("locally built image", feedback)
 
 
 class SecretRuleTest(unittest.TestCase):
@@ -504,6 +596,27 @@ class FormulaTest(unittest.TestCase):
         # gascity formula spec v2, section 3.1: a check cannot combine with on_complete.
         self.assertIn("on_complete", self.steps["plan"])
         self.assertNotIn("check", self.steps["plan"])
+
+    def test_the_prompt_has_the_model_run_the_check_itself_before_it_closes(self):
+        prompt = " ".join(self.steps["classify"]["description"].split())
+        command = ("MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 "
+                   "/srv/marble/city/assets/checks/classify.py")
+        self.assertIn(command, prompt)
+        self.assertIn("Repeat until it exits 0", prompt)
+        self.assertLess(prompt.index(command), prompt.index("Then close this bead with"))
+
+    def test_the_prompt_has_every_retry_read_the_feedback_first(self):
+        prompt = " ".join(self.steps["classify"]["description"].split())
+        self.assertIn("On every attempt after the first, read `classify-feedback.md` before "
+                      "anything else, and fix each problem it lists", prompt)
+
+    def test_the_prompt_holds_only_for_a_break(self):
+        prompt = " ".join(self.steps["classify"]["description"].split())
+        self.assertNotIn("prefer holds", prompt)
+        self.assertIn("Hold only when the release notes show a break", prompt)
+        self.assertIn("Never hold a pending registry digest or floating tag", prompt)
+        self.assertIn("Never hold a locally built image (`AutoUpdate=local`)", prompt)
+        self.assertIn("Pre-update passes still check backups", prompt)
 
     def test_the_prompt_sends_the_model_to_the_feedback_file(self):
         prompt = " ".join(self.steps["classify"]["description"].split())

@@ -161,6 +161,27 @@ class PlanIsFanOut(unittest.TestCase):
         self.assertEqual(outputs[0][0], "fail")
         self.assertIn("bug", outputs[0][1].lower())
 
+    def test_a_refused_verdict_on_invalid_json_gives_a_0_change_plan(self):
+        # Pass gcg-195194: classify.json lost its closing brace, the check refused
+        # it, and plan.py failed the pass before it read the verdict.
+        with tempfile.TemporaryDirectory() as keep:
+            code, _, _, _ = tc.run_check('{"changes": [', claims=CLAIMS, keep=keep)
+            self.assertEqual(code, classify.EX_REFUSED)
+            result, outputs = run_plan(keep)
+        self.assertEqual(outputs[0][0], "pass")
+        self.assertEqual(result["changes"], [])
+        self.assertTrue(any("not JSON" in d for d in result["dropped"]))
+        self.assertEqual(outputs[0][2]["marble.changes"], 0)
+
+    def test_an_ok_verdict_on_invalid_json_still_fails(self):
+        with tempfile.TemporaryDirectory() as keep:
+            tc.run_check({"changes": [GOOD]}, claims=CLAIMS, keep=keep)
+            (Path(keep) / "classify.json").write_text('{"changes": [')
+            result, outputs = run_plan(keep)
+        self.assertIsNone(result)
+        self.assertEqual(outputs[0][0], "fail")
+        self.assertIn("classify.json is missing or not JSON", outputs[0][1])
+
     def test_plan_py_holds_no_rule_table(self):
         source = (ASSETS / "steps" / "plan.py").read_text()
         for name in ("CLASSES", "RETIRED", "NEEDS_BACKUP", "FACTORY_IMAGE", "ALWAYS_ALLOWED",

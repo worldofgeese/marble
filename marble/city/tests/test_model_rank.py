@@ -605,6 +605,16 @@ class Wiring(unittest.TestCase):
         self.assertEqual(check["path"], "assets/checks/classify-tiers.py")
         self.assertTrue((CITY / check["path"]).exists())
 
+    def test_the_model_step_runs_the_tier_check_itself_and_reads_its_feedback(self):
+        classify = next(step for step in self.formula()["steps"] if step["id"] == "classify")
+        prompt = " ".join(classify["description"].split())
+        command = ("MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 "
+                   "/srv/marble/city/assets/checks/classify-tiers.py")
+        self.assertIn(command, prompt)
+        self.assertIn("Repeat until it exits 0", prompt)
+        self.assertLess(prompt.index(command), prompt.index("Then close this bead with"))
+        self.assertIn("On every attempt after the first, read `models/classify-feedback.md` "
+                      "before anything else, and fix each problem it lists", prompt)
     def test_the_order_fires_on_our_own_staleness_check(self):
         with (CITY / "orders" / "model-rank.toml").open("rb") as handle:
             order = tomllib.load(handle)["order"]

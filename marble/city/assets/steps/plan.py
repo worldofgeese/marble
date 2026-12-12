@@ -16,7 +16,9 @@ the classify step's native check, assets/checks/classify.py, which writes
 classify-feedback.md so the model learns why a plan was refused. This step
 reads that check's verdict, classify-check.json:
 
-- refused: plan nothing and report every problem the check named;
+- refused: plan nothing and report every problem the check named, even when
+  classify.json does not parse (pass gcg-195194: a model's broken JSON is a
+  refusal, not a failed pass);
 - passed, for these exact bytes of classify.json (`plan_sha256`): fan out every
   change, normalised, and drop none;
 - missing, unreadable, or for other bytes: that is a bug (the check runs before
@@ -123,11 +125,6 @@ def bug(why):
 
 def main():
     try:
-        raw = (PASS_DIR / "classify.json").read_bytes()
-        proposed = json.loads(raw).get("changes") or []
-    except (OSError, ValueError, AttributeError) as e:
-        done("fail", f"classify.json is missing or not JSON: {e}")
-    try:
         verdict = json.loads((PASS_DIR / check.VERDICT).read_text())
         ok = verdict["ok"]
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -140,6 +137,11 @@ def main():
                                + [f"Refused {p}" for p in refused]),
              {"marble.changes": 0, "marble.dropped": len(refused),
               "gc.output_json": json.dumps({"changes": []})})
+    try:
+        raw = (PASS_DIR / "classify.json").read_bytes()
+        proposed = json.loads(raw).get("changes") or []
+    except (OSError, ValueError, AttributeError) as e:
+        done("fail", f"classify.json is missing or not JSON: {e}")
     if ok is not True or verdict.get("plan_sha256") != check.plan_digest(raw):
         bug("the classify check's verdict is not a pass for this classify.json")
     if not isinstance(proposed, list) or len(proposed) > MAX_CHANGES:
