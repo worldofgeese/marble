@@ -37,6 +37,7 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 import urllib.request
 from datetime import datetime, timezone
@@ -62,6 +63,15 @@ podman ps -a --format json </dev/null > "$d/containers.json"
 podman ps -a --format '{{.ImageID}}' </dev/null | sort -u > "$d/ids"
 xargs podman image inspect < "$d/ids" > "$d/images.json" 2>/dev/null || echo '[]' > "$d/images.json"
 tar -C "$d" -cf - autoupdate.json autoupdate.err autoupdate.exit containers.json images.json
+"""
+# The dry-run alone, for the one retry after exit 125. SECONDS is its limit.
+RETRY_AUTOUPDATE = r"""
+set -u
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+timeout SECONDS podman auto-update --dry-run --format json </dev/null > "$d/autoupdate.json" 2> "$d/autoupdate.err"
+echo $? > "$d/autoupdate.exit"
+tar -C "$d" -cf - autoupdate.json autoupdate.err autoupdate.exit
 """
 LIST_TAGS = r"""
 set -u
@@ -109,6 +119,15 @@ DOCKER_HUB_PULLS_PER_6H = 100
 REGISTRY_READ_MARGIN = 16  # podman auto-update's own reads and the list-tags probes
 FLOATING_LOOKUP_MAX = 20   # never more, however wide the allowance looks
 CACHE_TTL_SECONDS = 45 * 60
+# The step's time limit when run-step.py set no deadline (by hand, in a test):
+# its STEP_TIMEOUT of 270 s less its STEP_MARGIN of 15 s.
+STEP_SECONDS = 255
+STARTED = time.time()
+# Time kept for the rest of the step (tag lists, registry reads, release feeds)
+# when the dry-run is retried, and the shortest retry worth running.
+AFTER_RETRY_RESERVE = 90
+RETRY_MIN_SECONDS = 30
+HOST_OVERHEAD = 10  # ssh and tar around the retried dry-run
 
 errors = []
 
@@ -129,6 +148,70 @@ def safe_untar(data, what):
     except (tarfile.TarError, OSError) as e:
         errors.append(f"{what}: the answer was not a readable archive: {e}")
         return {}
+
+
+def step_deadline():
+    """The epoch time by which the step must be done."""
+    return _common.DEADLINE if _common.DEADLINE is not None else STARTED + STEP_SECONDS
+
+
+def read_autoupdate(files):
+    """(entries, exit code, stderr lines) of one dry-run."""
+    try:
+        entries = json.loads(files.get("autoupdate.json") or "[]") or []
+    except ValueError:
+        entries = []
+    lines = [line for line in (files.get("autoupdate.err") or "").splitlines() if line.strip()]
+    return entries, (files.get("autoupdate.exit") or "").strip() or "?", lines
+
+
+def retry_autoupdate():
+    """The dry-run run once more, inside the step's deadline with time kept for
+    the rest of the step, or None when that leaves too little time."""
+    left = step_deadline() - time.time() - AFTER_RETRY_RESERVE - HOST_OVERHEAD
+    seconds = int(min(150, left))
+    if seconds < RETRY_MIN_SECONDS:
+        return None
+    proc = host(RETRY_AUTOUPDATE.replace("SECONDS", str(seconds)),
+                timeout=seconds + HOST_OVERHEAD)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    files = safe_untar(proc.stdout, "the dry-run retry")
+    return read_autoupdate(files) if "autoupdate.exit" in files else None
+
+
+def names(line, entry):
+    """Whether a stderr line names a dry-run entry, by container ID or image."""
+    cid = (entry.get("ContainerID") or "")[:12]
+    image = entry.get("Image") or ""
+    return bool((cid and cid in line) or (image and image in line))
+
+
+def autoupdate_problems(entries, exit_code, lines):
+    """(failures, warnings) of one dry-run. A failing unit counts once, however
+    many lines name it. A failed command counts once more only when no failing
+    unit explains it. A local-policy unit whose image is not known is a warning:
+    nothing is pulled for it, and its build unit makes the image again."""
+    failed = [u for u in entries if u.get("Updated") == "failed"]
+    unmatched = [line for line in lines if not any(names(line, u) for u in failed)]
+    failures, warnings = {}, {}
+    for u in failed:
+        unit = u.get("Unit") or u.get("ContainerName") or u.get("Image") or "a container"
+        said = [line for line in lines if names(line, u)]
+        if u.get("Policy") == "local" and any("image not known" in line for line in said):
+            warnings.setdefault(unit, f"{unit}: its local image {u.get('Image')} is not known;"
+                                      " its build unit will make the image again")
+        else:
+            failures.setdefault(unit, f"{unit}: " + ("; ".join(said or unmatched[:3])[-300:]
+                                                     or "its update check failed"))
+    out = list(failures.values())
+    if not entries or (exit_code != "0" and not failures and (unmatched or not warnings)):
+        what = ("gave no answer" + (" within 150 s" if exit_code == "124" else f" (exit {exit_code})")
+                if not entries else f"failed (exit {exit_code})")
+        shown = lines if not entries else unmatched
+        out.insert(0, f"podman auto-update --dry-run {what}"
+                   + (": " + "; ".join(shown[:10])[-600:] if shown else ""))
+    return out, list(warnings.values())
 
 
 def shape(tag):
@@ -700,17 +783,16 @@ def main():
                      + (errors[-1] if errors else "no answer"))
     containers = json.loads(files["containers.json"])
     images = {i["Id"]: i for i in json.loads(files["images.json"] or "[]")}
-    try:
-        autoupdate = json.loads(files["autoupdate.json"] or "[]") or []
-    except ValueError:
-        autoupdate = []
-    au_exit = files["autoupdate.exit"].strip()
-    if au_exit != "0":
-        errors.append(f"podman auto-update --dry-run failed (exit {au_exit})")
-        errors.extend([line for line in files["autoupdate.err"].splitlines() if line.strip()][:10])
-    if not autoupdate:
-        errors.insert(0, "podman auto-update --dry-run gave no answer"
-                         + (" within 150 s" if au_exit == "124" else f" (exit {au_exit})"))
+    autoupdate, au_exit, au_lines = read_autoupdate(files)
+    au_exits = [au_exit]
+    # Exit 125 is podman's own error, often one container's: run it once more.
+    if au_exit == "125":
+        again = retry_autoupdate()
+        if again is not None:
+            autoupdate, au_exit, au_lines = again
+        au_exits.append(au_exit if again is not None else "not retried")
+    au_failures, warnings = autoupdate_problems(autoupdate, au_exit, au_lines)
+    errors[0:0] = au_failures
 
     pending = [u for u in autoupdate if u.get("Updated") == "pending"]
     failed_checks = [u for u in autoupdate if u.get("Updated") == "failed"]
@@ -803,6 +885,7 @@ def main():
 
     report = {"pass": _common.PASS, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "pending_digests": pending, "failed_checks": failed_checks,
+              "autoupdate_exits": au_exits, "warnings": warnings,
               "floating": floating,
               "exact_tags": sorted(exact_tags.values(), key=lambda p: p["image"]),
               "holds": held,
@@ -840,15 +923,15 @@ def main():
     else:
         label_less = [f for f in floating
                       if "unknown" in (f["running"], f["candidate"]) and f["notes"] != "held-back"]
-        held = [f for f in floating if f["notes"] == "held-back"]
+        held_back = [f for f in floating if f["notes"] == "held-back"]
         floating_line = (f"{len(floating)} pending: " + "; ".join(
             f"{f['unit']} {f['image']} {f['running']} -> {f['candidate']} "
             f"(digest {(f['digest'] or 'unknown')[:19]}, notes {f['notes']})" for f in floating) + "."
             + (f" {len(label_less)} of {len(floating)} have no version label or source-map"
                " entry, so their versions and notes are unknown: unknown does not mean up to"
                " date." if label_less else "")
-            + (f" {len(held)} more have no notes: the registry allowance held their lookup"
-               " back." if held else ""))
+            + (f" {len(held_back)} more have no notes: the registry allowance held their lookup"
+               " back." if held_back else ""))
     lines.append("Floating updates: " + floating_line)
     lines.append("Local builds: " + "; ".join(
         f"{b['image']} {b['commits_behind'] if b['commits_behind'] is not None else '?'} commits "
@@ -858,6 +941,8 @@ def main():
         f"{t['tool']} {t['current']}" + (f" → {t['latest']}" if t["latest"] else " (newest)")
         for t in tools) + ".")
     lines.append(f"{len(releases)} skipped releases, notes in {out}/release-notes.md.")
+    if warnings:
+        lines.append(f"{len(warnings)} warnings: " + "; ".join(warnings)[:600])
     if errors:
         lines.append(f"{len(errors)} lookups failed: " + "; ".join(errors)[:600])
     metadata = {"marble.pending_digests": len(pending), "marble.newer_tags": len(behind),
@@ -867,7 +952,8 @@ def main():
                     1 for f in floating if f["notes"] not in ("ok", "changelog", "none")),
                 "marble.holds": len(held),
                 "marble.holds_liftable": sum(1 for h in held if h.get("condition") == "met"),
-                "marble.freshness_errors": len(errors) + len(failed_checks)}
+                "marble.freshness_errors": len(errors),
+                "marble.freshness_warnings": len(warnings)}
     done("pass", "\n".join(lines), metadata)
 
 

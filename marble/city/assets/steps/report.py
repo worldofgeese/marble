@@ -393,6 +393,18 @@ def holds_lines(pass_dir):
     return [holdlib.render(h) for h in held] + [holdlib.summary(held)]
 
 
+def freshness_warning_lines(pass_dir):
+    """Freshness warnings, such as a local image with no tag (bead
+    home-manager-832c.29). They are shown, but they do not fail the pass."""
+    try:
+        data = json.loads((Path(pass_dir) / "freshness" / "freshness.json").read_text())
+    except (OSError, ValueError):
+        return []
+    warned = data.get("warnings") if isinstance(data, dict) else None
+    warned = [w for w in (warned or []) if isinstance(w, str)]
+    return [f"Freshness warnings: {'; '.join(warned)}."] if warned else []
+
+
 def host_lines(pass_dir):
     """The Report's loving-kypris section (bead home-manager-832c.11.21.1), from
     the survey's survey/host.json: containers outside Quadlet and /boot usage."""
@@ -761,6 +773,9 @@ def main():
         held = holds_lines(PASS_DIR)
         if held:
             body += [""] + held
+        warned = freshness_warning_lines(PASS_DIR)
+        if warned:
+            body += [""] + warned
         body += ["", restore_line()]
         body += [""] + host_lines(PASS_DIR)
         body += [""] + mother_lines(PASS_DIR)

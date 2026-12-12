@@ -58,6 +58,21 @@ class TestFailing(unittest.TestCase):
         self.assertEqual(len(fails), 1)
         self.assertIn("freshness: 3 lookup failures", fails[0])
 
+    def test_freshness_warnings_alone_do_not_fail_the_pass(self):
+        """A freshness step with warnings and 0 errors is not a failure."""
+        steps = [{"metadata": {"marble.step": "freshness", "gc.outcome": "pass",
+                               "marble.freshness_errors": 0, "marble.freshness_warnings": 1}}]
+        self.assertEqual(report.failing({}, steps), [])
+    def test_freshness_warnings_are_shown_in_the_report(self):
+        """The Report lists freshness warnings from freshness.json."""
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as d:
+            (Path(d) / "freshness").mkdir()
+            (Path(d) / "freshness" / "freshness.json").write_text(json.dumps(
+                {"warnings": ["openclaw-gateway.service: its local image is not known"]}))
+            self.assertEqual(report.freshness_warning_lines(d), [
+                "Freshness warnings: openclaw-gateway.service: its local image is not known."])
+            (Path(d) / "freshness" / "freshness.json").write_text(json.dumps({"warnings": []}))
+            self.assertEqual(report.freshness_warning_lines(d), [])
     def test_freshness_invalid_count(self):
         """failing handles invalid freshness error count."""
         root_meta = {}

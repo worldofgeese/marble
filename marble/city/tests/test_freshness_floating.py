@@ -600,5 +600,158 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(report["exact_tags"], [])
         self.assertEqual(report["errors"], [])
 
+    # Dry-run failures (home-manager-832c.29). The gateway case is the one of
+    # pass gcg-195194: exit 125, one stderr line, one failed entry.
+    GATEWAY = {"Unit": "openclaw-gateway.service", "ContainerName": "openclaw-gateway",
+               "ContainerID": "e819f4b10672327919e8f7860b3ab0599d07a6fc8022b4b535d60597f6bfb60b",
+               "Image": "localhost/openclaw-docker-openclaw-gateway:latest",
+               "Policy": "local", "Updated": "failed"}
+    GATEWAY_ERR = (b"Error: checking image updates for container e819f4b10672327919e8f786"
+                   b"0b3ab0599d07a6fc8022b4b535d60597f6bfb60b: localhost/openclaw-docker-"
+                   b"openclaw-gateway:latest: image not known\n")
+
+    def dry_runs(self, *answers):
+        """A host whose dry-runs answer in turn with (entries, exit, stderr)."""
+        answers = list(answers)
+        self.dry_run_timeouts = []
+        fake = self.host
+
+        def host(script, timeout=180):
+            if "podman auto-update" not in script:
+                return fake(script, timeout)
+            self.dry_run_timeouts.append(timeout)
+            entries, code, err = answers.pop(0)
+            files = {"autoupdate.json": json.dumps(entries).encode(),
+                     "autoupdate.err": err, "autoupdate.exit": code.encode()}
+            if "podman ps" in script:
+                files["containers.json"] = json.dumps(self.containers).encode()
+                files["images.json"] = json.dumps(list(self.images.values())).encode()
+            return completed(tarbytes(files))
+        self.host = host
+        self.answers = answers
+
+    def test_one_failing_container_is_one_lookup_failure(self):
+        """Exit, stderr line and failed entry name one unit: it counts once."""
+        entry = dict(self.GATEWAY, Policy="registry",
+                     Image="docker.io/example/gateway:latest")
+        err = (b"Error: checking image updates for container e819f4b10672327919e8f786"
+               b"0b3ab0599d07a6fc8022b4b535d60597f6bfb60b: docker.io/example/gateway:latest:"
+               b" toomanyrequests\n")
+        self.dry_runs(([entry], "125", err), ([entry], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(len(report["errors"]), 1)
+        self.assertIn("openclaw-gateway.service", report["errors"][0])
+        self.assertEqual(report["autoupdate_exits"], ["125", "125"])
+
+    def test_a_local_image_that_is_not_known_is_a_warning(self):
+        """A local-policy image with no tag is its build unit's, not a lookup failure."""
+        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR),
+                      ([self.GATEWAY], "125", self.GATEWAY_ERR))
+        report = self.run_step()
+
+        self.assertEqual(self.outcome, "pass")
+        self.assertEqual(self.metadata["marble.freshness_errors"], 0)
+        self.assertEqual(self.metadata["marble.freshness_warnings"], 1)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertIn("openclaw-gateway.service", report["warnings"][0])
+        self.assertIn("build unit will make the image again", report["warnings"][0])
+        self.assertNotIn("lookups failed", self.summary)
+        self.assertIn("1 warnings: openclaw-gateway.service", self.summary)
+
+    def test_a_registry_image_that_is_not_known_still_counts(self):
+        """Under registry policy the same error is a lookup failure."""
+        entry = dict(self.GATEWAY, Policy="registry")
+        self.dry_runs(([entry], "125", self.GATEWAY_ERR), ([entry], "125", self.GATEWAY_ERR))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(report["warnings"], [])
+
+    def test_a_failure_that_names_no_unit_counts_once(self):
+        """A failed command that names no container is one failure."""
+        ok = {"Unit": "a.service", "ContainerName": "a", "Image": "docker.io/x/a:latest",
+              "Policy": "registry", "Updated": "false"}
+        self.dry_runs(([ok], "1", b"Error: one\nError: two\n"))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertIn("failed (exit 1): Error: one; Error: two", report["errors"][0])
+        self.assertEqual(report["autoupdate_exits"], ["1"])
+
+    def test_a_failing_unit_that_no_line_names_counts_once(self):
+        """A failed entry and a stderr line that does not name it are one failure."""
+        entry = dict(self.GATEWAY, Policy="registry", ContainerID="", Image="docker.io/x/g:latest")
+        self.dry_runs(([entry], "125", b"Error: registry said no\n"),
+                      ([entry], "125", b"Error: registry said no\n"))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertIn("registry said no", report["errors"][0])
+
+    def test_a_local_warning_and_an_error_that_names_no_unit_is_one_failure(self):
+        """The warning does not hide a command error that names no unit."""
+        err = self.GATEWAY_ERR + b"Error: something else broke\n"
+        self.dry_runs(([self.GATEWAY], "125", err), ([self.GATEWAY], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(self.metadata["marble.freshness_warnings"], 1)
+        self.assertIn("failed (exit 125): Error: something else broke", report["errors"][0])
+        self.assertNotIn("image not known", report["errors"][0])
+
+    def test_exit_125_then_a_clean_retry_gives_0_errors(self):
+        """Exit 125 is retried once; a clean retry leaves nothing failed."""
+        ok = {"Unit": "a.service", "ContainerName": "a", "Image": "docker.io/x/a:latest",
+              "Policy": "registry", "Updated": "false"}
+        self.dry_runs(([], "125", b"Error: something passing\n"), ([ok], "0", b""))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 0)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["autoupdate_exits"], ["125", "0"])
+        self.assertEqual(self.answers, [])
+
+    def test_the_retry_fits_inside_the_step_deadline(self):
+        """The retry's limit leaves the reserve before the deadline, and a
+        deadline too close skips it."""
+        ok = {"Unit": "a.service", "ContainerName": "a", "Image": "docker.io/x/a:latest",
+              "Policy": "registry", "Updated": "false"}
+        with mock.patch.object(freshness._common, "DEADLINE", __import__("time").time() + 150):
+            self.dry_runs(([], "125", b"Error: x\n"), ([ok], "0", b""))
+            self.run_step()
+        retry = self.dry_run_timeouts[1]
+        self.assertLessEqual(retry, 150 - freshness.AFTER_RETRY_RESERVE)
+        self.assertGreaterEqual(retry, freshness.RETRY_MIN_SECONDS)
+
+        with mock.patch.object(freshness._common, "DEADLINE", __import__("time").time() + 100):
+            self.dry_runs(([], "125", b"Error: x\n"), ([ok], "0", b""))
+            report = self.run_step()
+        self.assertEqual(len(self.dry_run_timeouts), 1)
+        self.assertEqual(report["autoupdate_exits"], ["125", "not retried"])
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+
+    def test_marble_holds_is_the_number_of_holds(self):
+        """A held-back floating lookup does not replace the holds count."""
+        hold = {"unit": "opencode", "cap": "2", "reason": "upstream bug", "lift": "issue",
+                "url": "https://example.test/issues/1", "lift_kind": "issue"}
+        self.images["sha256:aaa"] = local("sha256:aaa", "docker.io/example/one", {}, "sha256:1111")
+        self.images["sha256:bbb"] = local("sha256:bbb", "docker.io/example/two", {}, "sha256:2222")
+        self.containers = [container("one", "docker.io/example/one:latest", "sha256:aaa"),
+                           container("two", "docker.io/example/two:latest", "sha256:bbb")]
+        self.autoupdate = [pending("one.service", "one", "docker.io/example/one:latest"),
+                           pending("two.service", "two", "docker.io/example/two:latest")]
+        with mock.patch.object(freshness.holds, "read", lambda units, repo: [dict(hold)]), \
+                mock.patch.object(freshness.holds, "lookup_issues", lambda held: {}), \
+                mock.patch.object(freshness, "FLOATING_LOOKUP_MAX", 0):
+            self.run_step()
+
+        self.assertIn("Holds: 1,", self.summary)
+        self.assertIn("2 more have no notes", self.summary)
+        self.assertEqual(self.metadata["marble.holds"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
