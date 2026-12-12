@@ -12,10 +12,13 @@ Each run:
 1. Load the state. Paused: send the pause mail if it has not gone, nothing else.
 2. Read Tdarr (the rows of the batch in flight, then nodes, queue, staged files
    and the newest error rows). A new error row for a file the controller never
-   submitted pauses.
-3. Check the batch in flight: a finished file must be 0.9-1.1x its census size;
-   a verifier error (`Verify_Output`) marks the file needs-attention and pauses
-   past the thresholds; any other error pauses. A batch open 12 h pauses.
+   submitted pauses, unless it is our plugins' error on a backlog file.
+3. Check the batch in flight: a finished file must be 0.9-1.1x its census size.
+   An error from our decision or verifier plugin's own checks marks the file
+   needs-attention and pauses past the limits (more than 5% of the last 50
+   backlog files, or 3 in a row), as does any error on a file under 1 MB (no
+   limits). Any other error pauses, including a dependency install that failed
+   under the plugin's name. A batch open 12 h pauses.
 4. With no batch in flight, check the gates (quiet hours 04:00-06:30 in
    Europe/Copenhagen, Tdarr busy, Jellyfin playing, NAS load, free space,
    tdarr-cache, video share snapshots). All clear: re-check the next files'
@@ -27,7 +30,8 @@ Skipping is silent; only pauses mail. A mail that fails stays in the state's
 outbox and goes on the next run (`--dedup` makes a resend harmless).
 
 Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
-  assets/tdarr-backlog.py                     one run (what the order does)
+  assets/tdarr-backlog.py                     one run (what the order does;
+                                              without an imported census it does nothing)
   assets/tdarr-backlog.py --dry-run           one run that prints and writes nothing
   assets/tdarr-backlog.py --status            progress from the state, no network
   assets/tdarr-backlog.py --resume            clear a pause
@@ -420,9 +424,11 @@ def stop(state, reason, now):
 
 # ---------------------------------------------------------------- one run
 
-def check_errors(state, tdarr, now):
-    """New error rows for files the controller never submitted pause; the
-    first run (and the first after a resume) sets the baseline."""
+def check_errors(state, tdarr, entries, now):
+    """New error rows for files the controller never submitted pause, except
+    an error of our plugins on a backlog file: that file needs attention, and
+    counts against the plugin error limits. The first run (and the first
+    after a resume) sets the baseline."""
     rows = tdarr["errors"]
     if state["errors_seen_ms"] is None:
         state["errors_seen_ms"] = rules.newest(rows)
@@ -430,6 +436,20 @@ def check_errors(state, tdarr, now):
         return
     new = rules.new_errors(rows, state["errors_seen_ms"], rules.submitted_ids(state))
     state["errors_seen_ms"] = max(state["errors_seen_ms"], rules.newest(rows))
+    backlog = {rules.tdarr_id(e["path"]): e["path"] for e in entries}
+    news = []
+    for row in sorted(new, key=lambda r: rules.ms(r.get("lastTranscodeDate"))):
+        path, reason = backlog.get(row.get("_id")), row.get("transcodeErrorReason")
+        if path is None or not rules.plugin_error(reason):
+            news.append(row)
+            continue
+        if (state["files"].get(path) or {}).get("status") == "needs-attention":
+            continue  # already counted
+        state["files"][path] = {"batch": None, "at": now.isoformat(),
+                                "status": "needs-attention", "reason": clip(str(reason), 300)}
+        log(f"{path}: needs-attention (a plugin error outside a batch)")
+        note_plugin_error(state, now)
+    new = news
     if new:
         named = "; ".join(f"{clip(r.get('transcodeErrorReason') or 'no reason', 120)} "
                           f"({Path(str(r.get('_id'))).name})" for r in new[:rules.SHOWN])
@@ -513,7 +533,11 @@ def check_batch(state, batch, rows, entries, now):
                 kind = "size-mismatch"
             else:
                 record.update(status=kind, size=stat[0])
-        elif kind == "verify-error":
+        elif kind == "plugin-error":
+            record.update(status="needs-attention", reason=clip(reason, 300))
+        elif kind == "error" and census[path]["size"] < rules.TINY:
+            # A file under 1 MB is most likely broken: it is not worth a pause.
+            kind = "tiny-error"
             record.update(status="needs-attention", reason=clip(reason, 300))
         else:
             record.update(status="error" if kind == "error" else "gone", reason=clip(reason, 300))
@@ -521,13 +545,12 @@ def check_batch(state, batch, rows, entries, now):
                         f"file {path}: {clip(reason, 200)}", now)
         state["files"][path] = record
         batch["outcomes"][path] = kind
-        state["history"] = (state["history"] + [kind])[-rules.VERIFY_WINDOW:]
-        state["streak"] = state["streak"] + 1 if kind in rules.FINISHED else 0
         log(f"batch {batch['n']}: {path}: {record['status']}")
-        if kind == "verify-error":
-            breach = rules.verify_breach(state["history"])
-            if breach:
-                stop(state, breach, now)
+        if kind == "plugin-error":
+            note_plugin_error(state, now)
+        else:
+            state["history"] = (state["history"] + [kind])[-rules.VERIFY_WINDOW:]
+            state["streak"] = state["streak"] + 1 if kind in rules.FINISHED else 0
     if len(batch["outcomes"]) == len(batch["files"]):
         batch["closed"] = now.isoformat()
         log(f"batch {batch['n']} done: " + ", ".join(
@@ -537,6 +560,15 @@ def check_batch(state, batch, rows, entries, now):
         stop(state, f"batch {batch['n']} is not done after "
                     f"{rules.STUCK_AFTER.total_seconds() / 3600:.0f} hours "
                     f"({len(batch['outcomes'])} of {len(batch['files'])} files ended)", now)
+
+
+def note_plugin_error(state, now):
+    """Count one plugin error against the limits; pause when they are passed."""
+    state["history"] = (state["history"] + ["plugin-error"])[-rules.VERIFY_WINDOW:]
+    state["streak"] = 0
+    breach = rules.verify_breach(state["history"])
+    if breach:
+        stop(state, breach, now)
 
 
 def elapsed():
@@ -631,7 +663,7 @@ def tick(now, dry_run):
     if dry_run:  # a dry run reads only, so it takes no lock
         return tick_locked(now, dry_run)
     if not STATE_DIR.exists() or not backlog_path().exists():
-        log(f"no backlog imported in {STATE_DIR}; see --import-census")
+        warn(f"no backlog imported in {STATE_DIR}; nothing to do. See --import-census")
         return 0
     try:
         with locked(0):
@@ -645,7 +677,7 @@ def tick_locked(now, dry_run):
     try:
         entries = load_backlog()
         if entries is None:
-            log(f"no backlog imported in {STATE_DIR}; see --import-census")
+            warn(f"no backlog imported in {STATE_DIR}; nothing to do. See --import-census")
             return 0
         state, _problem = load_state(now, dry_run)
     except Fatal as e:
@@ -659,7 +691,7 @@ def tick_locked(now, dry_run):
         except Unreachable as e:
             tdarr, did = None, f"skip: Tdarr: {e}"
         if tdarr is not None:
-            check_errors(state, tdarr, now)
+            check_errors(state, tdarr, entries, now)
             if batch:
                 try:
                     check_batch(state, batch, tdarr["rows"], entries, now)
@@ -703,18 +735,27 @@ def do_import(source, now, dry_run):
         return 2
     try:
         text = sys.stdin.read() if source == "-" else Path(source).read_text()
-        entries = rules.parse_census(text.splitlines())
+        census = rules.parse_census(text.splitlines())
     except (OSError, rules.CensusError) as e:
         warn(f"cannot import {source}: {e}")
         return 2
+    entries, counts = rules.backlog_from_census(census)
+    if not entries:
+        warn(f"cannot import {source}: only samples")
+        return 2
     total = sum(e["size"] for e in entries)
-    log(f"census: {len(entries)} {rules.BACKLOG_CLASS} files, {rules.gb(total)}")
+    log(f"census: {counts['census']} {rules.BACKLOG_CLASS} files; "
+        f"{counts['samples']} samples left out")
+    log(f"backlog: {len(entries)} files, {rules.gb(total)}; {counts['extras']} extras go "
+        f"after the films and episodes, {counts['tiny']} files under "
+        f"{rules.gb(rules.TINY)} go last")
     if dry_run:
         log("dry run: wrote nothing")
         return 0
     write_atomic(backlog_path(), "".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
     write_atomic(STATE_DIR / "import.json", json.dumps(
-        {"at": now.isoformat(), "source": source, "files": len(entries), "bytes": total},
+        {"at": now.isoformat(), "source": source, "files": len(entries), "bytes": total,
+         "counts": counts},
         indent=1) + "\n")
     log(f"imported into {backlog_path()}")
     return 0

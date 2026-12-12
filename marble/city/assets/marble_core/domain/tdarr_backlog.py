@@ -4,7 +4,7 @@ The controller (`assets/tdarr-backlog.py`, order `tdarr-backlog`) feeds the
 census backlog of MP4s with the old layout to Tdarr in small batches, by
 explicit file ID, and only when nothing else needs the NAS. Every decision it
 makes lives here: the quiet window, the stop gates, batch size and order, the
-census re-check, how a Tdarr row ends a file, the verifier thresholds, the size
+census re-check, how a Tdarr row ends a file, the plugin error limits, the size
 ratio, pauses, and the texts a person reads. The script only reads and writes.
 
 Zero I/O: enforced by test_hex_boundaries.py. Times come in as aware datetimes;
@@ -13,6 +13,7 @@ the caller converts to Europe/Copenhagen (`local`) before the window rules.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, time, timedelta, timezone
 
 STATE_VERSION = 1
@@ -37,13 +38,29 @@ FIRST_BATCH = 5
 MAX_BATCH = 25
 GROW_AFTER = 100  # clean files in a row until the batch reaches MAX_BATCH
 SMALLEST_FIRST = 50  # the first files submitted go smallest first, to measure
+MEASURE_MIN = 300_000_000  # ... of the files of at least this size
+TINY = 1_000_000  # files under this go last; an error on one needs attention
 STUCK_AFTER = timedelta(hours=12)  # a batch still open this long pauses
 # A row counts for a batch only when Tdarr touched it after the submit; the
 # slack covers a clock difference between the container and mother.
 SUBMIT_SLACK_MS = 10 * 60 * 1000
 
-# Outcomes.
-VERIFY_MARK = "Verify_Output"
+# Census paths that are not imported, and extras that go after the films and
+# episodes. Directory names compare case-insensitively, with - _ . as spaces.
+SAMPLE_DIRS = frozenset({"sample", "samples"})
+SAMPLE_NAME = re.compile(r"(^|[._ -])sample([._ -]|$)", re.IGNORECASE)
+EXTRA_DIRS = frozenset({"featurettes", "extras", "behind the scenes", "deleted scenes",
+                        "interviews", "scenes", "shorts", "trailers", "other"})
+
+# Outcomes. Tdarr writes an error reason as "<plugin Name>: <message>". An
+# error from our plugins' own checks is about the file: it needs attention.
+# The same prefix on a failure of Tdarr, Node or the disk is not: it pauses.
+PLUGIN_MARKS = ("H264 QSV 8-bit AAC Direct Play", "Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay",
+                "Verify_Output", "Verify transcode output before replacement", "verifier")
+INFRA_MARKS = ("failed to install", "cannot find module", "no such file or directory",
+               "enoent", "enospc", "eacces", "eperm", "emfile", "econnreset", "etimedout",
+               "out of memory", "sigkill", "sigsegv", "sigterm", "killed",
+               "worker died", "worker crashed", "ffprobe could not run")
 VERIFY_WINDOW = 50
 VERIFY_MAX_SHARE = 0.05
 VERIFY_IN_A_ROW = 3
@@ -98,6 +115,38 @@ def parse_census(lines):
     if not entries:
         raise CensusError(f"no {BACKLOG_CLASS} lines")
     return entries
+
+
+def _words(part):
+    return re.sub(r"[-_.]+", " ", part).strip().lower()
+
+
+def is_sample(path):
+    """True for a sample clip: a Sample(s) folder, or "sample" as a word of the
+    file name. Samples are not imported."""
+    *dirs, name = path.split("/")
+    return any(_words(d) in SAMPLE_DIRS for d in dirs) or bool(SAMPLE_NAME.search(name))
+
+
+def is_extra(path):
+    """True for a featurette, trailer or other extra: it goes after the rest."""
+    return any(_words(d) in EXTRA_DIRS for d in path.split("/")[:-1])
+
+
+def group(entry):
+    """0 for films and episodes, 1 for extras, 2 for files under TINY."""
+    if entry["size"] < TINY:
+        return 2
+    return 1 if is_extra(entry["path"]) else 0
+
+
+def backlog_from_census(entries):
+    """(backlog, counts): the census without samples, in census order (pick
+    puts extras and tiny files last), and how many each rule touched."""
+    kept = [e for e in entries if not is_sample(e["path"])]
+    groups = [group(e) for e in kept]
+    return kept, {"census": len(entries), "samples": len(entries) - len(kept),
+                  "extras": groups.count(1), "tiny": groups.count(2)}
 
 
 def tdarr_id(path):
@@ -360,14 +409,17 @@ def batch_size(streak):
 
 
 def pick(entries, files, limit):
-    """Up to limit pending census entries, in the order to try them: the
-    smallest first until SMALLEST_FIRST files were submitted, then census order."""
-    pending = [e for e in entries if e["path"] not in files]
+    """Up to limit pending census entries, in the order to try them. Until
+    SMALLEST_FIRST files were submitted, the smallest films and episodes of at
+    least MEASURE_MIN go first, to measure the pace. Then census order, with
+    the extras after the films and episodes, and the files under TINY last."""
+    pending = sorted((e for e in entries if e["path"] not in files), key=group)  # stable
     submitted = sum(1 for f in files.values() if f.get("batch") is not None)
     small = max(SMALLEST_FIRST - submitted, 0)
     if not small:
         return pending[:limit]
-    first = sorted(pending, key=lambda e: (e["size"], e["path"]))[:min(small, limit)]
+    first = sorted((e for e in pending if group(e) == 0 and e["size"] >= MEASURE_MIN),
+                   key=lambda e: (e["size"], e["path"]))[:min(small, limit)]
     chosen = {e["path"] for e in first}
     return first + [e for e in pending if e["path"] not in chosen][:limit - len(first)]
 
@@ -382,7 +434,7 @@ def ms(value):
 
 def classify(row, submitted_ms, seen_queued=False):
     """(kind, reason) of one batch file's Tdarr row: pending, ok, not-required,
-    verify-error, error or gone (Tdarr no longer has the file). A row ends the
+    plugin-error, error or gone (Tdarr no longer has the file). A row ends the
     file when Tdarr wrote it after the submit, or when the controller saw the
     file Queued after the submit and it no longer is (a decision Tdarr wrote
     without a new lastTranscodeDate)."""
@@ -397,8 +449,18 @@ def classify(row, submitted_ms, seen_queued=False):
         return DONE[decision], ""
     if decision in ERRORED:
         reason = str(row.get("transcodeErrorReason") or decision)
-        return ("verify-error" if VERIFY_MARK in reason else "error"), reason
+        return ("plugin-error" if plugin_error(reason) else "error"), reason
     return "pending", ""
+
+
+def plugin_error(reason):
+    """True when an error reason comes from our decision or verifier plugin's
+    own checks of the file, not from Tdarr, Node, ffmpeg or the disk failing
+    under it (a dependency install, a crash, a missing file)."""
+    text = str(reason or "")
+    lower = text.lower()
+    return any(m.lower() in lower for m in PLUGIN_MARKS) \
+        and not any(m in lower for m in INFRA_MARKS)
 
 
 def size_ok(census_size, new_size):
@@ -406,16 +468,17 @@ def size_ok(census_size, new_size):
 
 
 def verify_breach(history):
-    """Why the verifier errors are too many, or None. The share is over the
-    last VERIFY_WINDOW backlog outcomes, or over all of them while there are
-    fewer: an early verifier error pauses, which is the point of measuring."""
+    """Why the plugin errors (decision or verifier) are too many, or None. The
+    share is over the last VERIFY_WINDOW backlog outcomes, or over all of them
+    while there are fewer: an early plugin error pauses, which is the point of
+    measuring."""
     window = history[-VERIFY_WINDOW:]
-    errors = window.count("verify-error")
+    errors = window.count("plugin-error")
     tail = history[-VERIFY_IN_A_ROW:]
-    if len(tail) == VERIFY_IN_A_ROW and all(k == "verify-error" for k in tail):
-        return f"{VERIFY_IN_A_ROW} verifier failures in a row"
+    if len(tail) == VERIFY_IN_A_ROW and all(k == "plugin-error" for k in tail):
+        return f"{VERIFY_IN_A_ROW} plugin failures in a row"
     if window and errors / len(window) > VERIFY_MAX_SHARE:
-        return (f"{errors} verifier failures in the last {len(window)} backlog files "
+        return (f"{errors} plugin failures in the last {len(window)} backlog files "
                 f"(more than {VERIFY_MAX_SHARE:.0%})")
     return None
 
