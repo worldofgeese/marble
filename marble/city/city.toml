@@ -53,11 +53,20 @@ nudge_poll_interval = "10s"
 # shorter lookback is not safe: event-to-run lag reached 258 s at p99. Lift this
 # skip if Marble adds an agent that stays alive between steps and waits in its
 # session for routed work, or assigns blocked beads to such a session.
+# dolt-remotes-patrol (bd pack, 15 m) runs `gc dolt sync`. That pushes only to a
+# file:// remote or to a remote named in GC_DOLT_REMOTE_<DB>, and Marble has no
+# Dolt remote by design: mol-dog-backup copies hq to
+# file:///srv/marble/city/.dolt-backup, and the oc and ms origins are git
+# remotes that sync refuses. So every run ended as skipped with "no database
+# was synced to a remote" (49 times from 2026-12-11 18:00 to 2026-12-12 06:00,
+# bead home-manager-832c.33). Lift this skip if Marble should push Dolt off
+# the host, and set GC_DOLT_REMOTE_OC and GC_DOLT_REMOTE_MS then.
 skip = [
   "mol-dog-stale-db",
   "cross-rig-deps",
   "nudge-on-route",
   "cascade-nudge-on-blocker-close",
+  "dolt-remotes-patrol",
 ]
 
 # Interim mitigation (bead home-manager-potl). The 30 m order-tracking retention

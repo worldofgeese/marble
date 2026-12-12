@@ -72,6 +72,12 @@ class GatewayBuildTest(unittest.TestCase):
         service = part("socat-proxy").split("[Service]", 1)[1]
         self.assertEqual(values(service, "SuccessExitStatus"), ["143"])
 
+    def test_a_podman_stop_of_joshu_is_a_clean_exit(self):
+        # bead home-manager-832c.33: joshu exits 143 on SIGTERM too.
+        service = part("joshu").split("[Service]", 1)[1]
+        self.assertEqual(values(service, "SuccessExitStatus"), ["143"])
+        self.assertEqual(values(service, "Restart"), ["on-failure"])
+
 
 if __name__ == "__main__":
     unittest.main()

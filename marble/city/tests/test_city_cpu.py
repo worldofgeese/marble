@@ -41,6 +41,15 @@ class IdleCpuKnobs(unittest.TestCase):
         self.assertLessEqual(int(interval[:-1]), 30)
 
 
+class DoltRemotesPatrol(unittest.TestCase):
+    def test_the_patrol_is_skipped_with_its_lift_condition(self):
+        # bead home-manager-832c.33: Marble has no Dolt remote by design.
+        self.assertIn("dolt-remotes-patrol", city()["orders"]["skip"])
+        text = CITY.read_text()
+        self.assertIn("Lift this skip if Marble should push Dolt off", text)
+        self.assertIn("GC_DOLT_REMOTE_OC", text)
+
+
 class WakeNudgeOrders(unittest.TestCase):
     """nudge-on-route and cascade-nudge-on-blocker-close (bead home-manager-832c.11.28.1.1).
 
