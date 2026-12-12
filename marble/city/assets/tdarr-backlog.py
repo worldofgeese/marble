@@ -10,15 +10,17 @@ marble_core/domain/tdarr_backlog.py; this file reads, writes and mails.
 
 Each run:
 1. Load the state. Paused: send the pause mail if it has not gone, nothing else.
-2. Read Tdarr (nodes, queue, staged files, the newest error rows, the rows of
-   the batch in flight). A new error row for a file outside the batch pauses.
+2. Read Tdarr (the rows of the batch in flight, then nodes, queue, staged files
+   and the newest error rows). A new error row for a file the controller never
+   submitted pauses.
 3. Check the batch in flight: a finished file must be 0.9-1.1x its census size;
    a verifier error (`Verify_Output`) marks the file needs-attention and pauses
    past the thresholds; any other error pauses. A batch open 12 h pauses.
 4. With no batch in flight, check the gates (quiet hours 04:00-06:30 in
    Europe/Copenhagen, Tdarr busy, Jellyfin playing, NAS load, free space,
    tdarr-cache, video share snapshots). All clear: re-check the next files'
-   size and mtime against the census on the NAS, and submit the batch.
+   size and mtime against the census on the NAS, and submit the batch. Read the
+   rows back: a batch Tdarr took only in part is cut to that part, and pauses.
 5. Mail the daily summary after 08:00, save the state.
 
 Skipping is silent; only pauses mail. A mail that fails stays in the state's
@@ -33,13 +35,18 @@ Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
   assets/tdarr-backlog.py --import-census -   one-time import of census.jsonl from stdin
 """
 import argparse
+import fcntl
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -47,7 +54,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "steps"))
-from workflows import budget, deadline, run  # noqa: E402
+from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip  # noqa: E402
 from marble_core.domain import tdarr_backlog as rules  # noqa: E402
 
@@ -64,6 +71,12 @@ ORDER_TIMEOUT = 120  # orders/tdarr-backlog.toml timeout
 HTTP_TIMEOUT = 10
 SSH_TIMEOUT = 30
 MAIL_TIMEOUT = 20
+# A submit needs this much of the run left: the submit and its check of the
+# queued rows. Less than that, the batch waits for the next run.
+SUBMIT_NEEDS = 30
+# --pause, --resume and --import-census wait this long for a run to finish.
+LOCK_WAIT = ORDER_TIMEOUT + 30
+RUN_START = time.monotonic()  # main() resets it; the quiet re-check adds the time since
 
 # /srv/marble is the openclaw_marble_work volume: it outlives the container and
 # sits outside the city tree that city-apply rewrites.
@@ -89,22 +102,50 @@ j=$(sudo -n /usr/local/bin/docker inspect -f '{{.State.Running}} {{.State.Pid}}'
 echo "$j"
 set -- $j
 if [ "$1" = true ]; then
-  echo @@media
-  for p in $(ps -e -o pid= -o ppid= | awk -v r="$2" '{pp[$1]=$2} END {d[r]=1;
+  # Where the container mounts the video share; a file open under one of those
+  # (or under /volume1/video itself) is a library file.
+  pats=(-e '-> /volume1/video/')
+  echo @@mounts
+  while IFS='|' read -r src dst; do
+    case "$src" in /volume1/video|/volume1/video/*) echo "$dst"; pats+=(-e "-> ${dst%/}/");; esac
+  done < <(sudo -n /usr/local/bin/docker inspect \
+           -f '{{range .Mounts}}{{.Source}}|{{.Destination}}{{println}}{{end}}' jellyfin 2>/dev/null)
+  # Jellyfin and every process below it (ffmpeg); no list when ps fails.
+  pids=$(set -o pipefail; ps -e -o pid= -o ppid= | awk -v r="$2" '{pp[$1]=$2} END {d[r]=1;
       do {c=0; for (k in pp) if (!(k in d) && (pp[k] in d)) {d[k]=1; c=1}} while (c);
-      for (k in d) print k}'); do
-    sudo -n ls -l "/proc/$p/fd" 2>/dev/null
-  done | grep -E -- '-> /(data|volume1/video)/' | sed 's/.*-> //' | sort -u
+      for (k in d) print k}') || pids=
+  media= ok=0 rootok=0
+  for p in $pids; do
+    if fds=$(sudo -n ls -l "/proc/$p/fd" 2>/dev/null); then
+      ok=$((ok + 1)); [ "$p" = "$2" ] && rootok=1
+      media="$media$(printf '%s\n' "$fds" | grep -F "${pats[@]}" | sed 's/.*-> //')
+"
+    fi
+  done
+  # How many fd lists were read, and 1 when Jellyfin's own was among them.
+  echo @@fdok; echo "$ok $rootok"
+  echo @@media; printf '%s' "$media" | grep -v '^$' | sort -u
 fi
 echo @@end
 """
-# One "<size> <mtime>" or "missing" line per path read from stdin.
-STAT_SCRIPT = (r'while IFS= read -r p; do s=$(stat -c "%s %Y" -- "' + rules.SHARE_ROOT
-               + r'$p" 2>/dev/null) || s=missing; echo "$s"; done')
+
+
+def stat_script(root=rules.SHARE_ROOT):
+    """One "<size> <mtime>" or "missing" line per path read from stdin."""
+    return (r'while IFS= read -r p; do s=$(stat -c "%s %Y" -- ' + sh_quote(root)
+            + r'"$p" 2>/dev/null) || s=missing; echo "$s"; done')
 
 
 class Unreachable(Exception):
     """A source did not answer."""
+
+
+class Fatal(Exception):
+    """The run must stop without saving the state."""
+
+
+class Busy(Exception):
+    """Another run holds the state lock."""
 
 
 def log(text):
@@ -145,17 +186,36 @@ def crud(collection, mode, doc=None):
 
 def file_rows(paths):
     """{census path: Tdarr FileJSONDB row or None} (read-only getById)."""
-    return {p: crud("FileJSONDB", "getById", rules.tdarr_id(p)) or None for p in paths}
+    rows = {p: crud("FileJSONDB", "getById", rules.tdarr_id(p)) or None for p in paths}
+    if not all(r is None or isinstance(r, dict) for r in rows.values()):
+        raise Unreachable("Tdarr answered file rows of an unexpected shape")
+    return rows
 
 
 def fetch_tdarr(batch_paths):
     """What a run reads from Tdarr 3.12: table1 is the queue, table3 the
-    transcode errors (newest first), StagedJSONDB the files being processed."""
-    return {"nodes": http("/api/v2/get-nodes") or {},
-            "queue": table("table1", 1),
-            "staged": crud("StagedJSONDB", "getAll") or [],
-            "errors": table("table3", ERROR_ROWS, "lastTranscodeDate").get("array") or [],
-            "rows": file_rows(batch_paths)}
+    transcode errors (newest first), StagedJSONDB the files being processed.
+    The batch rows come first: a batch file that errors between the two reads
+    then shows in both, and its error row is the batch's, not news. A reply of
+    an unexpected shape is Unreachable: the run skips."""
+    rows = file_rows(batch_paths)
+    found = {"rows": rows,
+             "nodes": http("/api/v2/get-nodes") or {},
+             "queue": table("table1", 1),
+             "staged": crud("StagedJSONDB", "getAll") or [],
+             "errors": table("table3", ERROR_ROWS, "lastTranscodeDate")}
+    if isinstance(found["errors"], dict):
+        found["errors"] = found["errors"].get("array") or []
+    shapes = {"nodes": dict, "queue": dict, "staged": list, "errors": list}
+    for key, kind in shapes.items():
+        if not isinstance(found[key], kind):
+            raise Unreachable(f"Tdarr {key}: a {type(found[key]).__name__}, "
+                              f"expected a {kind.__name__}")
+    if not all(isinstance(n, dict) for n in found["nodes"].values()) \
+            or not all(isinstance(r, dict) for r in found["errors"]) \
+            or not all(r is None or isinstance(r, dict) for r in rows.values()):
+        raise Unreachable("Tdarr answered rows of an unexpected shape")
+    return found
 
 
 def submit(paths):
@@ -163,6 +223,16 @@ def submit(paths):
     http("/api/v2/bulk-update-files", {"data": {
         "fileIds": [rules.tdarr_id(p) for p in paths],
         "updatedObj": {"TranscodeDecisionMaker": "Queued"}}}, raw=True)
+
+
+def never_sent(error):
+    """True when a failed submit cannot have reached Tdarr: the connection was
+    refused or the name did not resolve. Any other failure (a timeout, an HTTP
+    error) may have come after Tdarr applied the update."""
+    cause = error.__cause__
+    if isinstance(cause, urllib.error.URLError) and not isinstance(cause, urllib.error.HTTPError):
+        cause = cause.reason
+    return isinstance(cause, (ConnectionRefusedError, socket.gaierror))
 
 
 # ---------------------------------------------------------------- mother
@@ -199,7 +269,7 @@ def stat_files(paths):
     """{census path: (size, mtime) or None} as the NAS sees the files now."""
     if not paths:
         return {}
-    out = ssh_mother(f"timeout {SSH_TIMEOUT - 5} bash -c {sh_quote(STAT_SCRIPT)}",
+    out = ssh_mother(f"timeout {SSH_TIMEOUT - 5} bash -c {sh_quote(stat_script())}",
                      "".join(p + "\n" for p in paths)).splitlines()
     if len(out) != len(paths):
         raise Unreachable(f"stat answered {len(out)} lines for {len(paths)} files")
@@ -225,12 +295,47 @@ def state_path():
     return STATE_DIR / "state.json"
 
 
+def lock_path():
+    return STATE_DIR / "lock"
+
+
+@contextmanager
+def locked(wait):
+    """Hold the state lock: one writer at a time (an order run, or --pause,
+    --resume, --import-census by hand). Busy when it is still held after wait
+    seconds."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(lock_path(), "a") as handle:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise Busy(f"{lock_path()} is held by another run") from None
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def load_backlog():
+    """The imported backlog entries, None when nothing was imported. Fatal when
+    backlog.jsonl cannot be read."""
     try:
         lines = backlog_path().read_text().splitlines()
     except FileNotFoundError:
         return None
-    return [json.loads(line) for line in lines if line.strip()]
+    try:
+        entries = [json.loads(line) for line in lines if line.strip()]
+        if not all(isinstance(e, dict) and isinstance(e.get("path"), str)
+                   and isinstance(e.get("size"), int) for e in entries):
+            raise ValueError("a line lacks path or size")
+    except ValueError as e:
+        raise Fatal(f"cannot read {backlog_path()}: {clip(e, 200)}") from e
+    return entries
 
 
 def load_state(now, dry_run):
@@ -251,8 +356,8 @@ def load_state(now, dry_run):
         try:
             shutil.copy2(path, path.with_name("state.json.bad"))
             warn("kept the bad state as state.json.bad")
-        except OSError as e:
-            warn(f"cannot keep a copy of the bad state: {e}")
+        except OSError as e:  # never overwrite the only copy
+            raise Fatal(f"cannot keep a copy of the bad state, so it stays as it is: {e}") from e
     state = rules.fresh_state()
     note = rules.pause(state, f"the state file was unreadable ({problem}); a copy is "
                               f"state.json.bad and the new state starts empty", now)
@@ -261,10 +366,19 @@ def load_state(now, dry_run):
 
 
 def write_atomic(path, text):
+    """Write, fsync and rename, so a crash leaves the old file or the new one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
     tmp.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def save_state(state):
@@ -306,15 +420,15 @@ def stop(state, reason, now):
 
 # ---------------------------------------------------------------- one run
 
-def check_errors(state, tdarr, batch, now):
-    """New error rows outside the batch pause; the first run sets the baseline."""
+def check_errors(state, tdarr, now):
+    """New error rows for files the controller never submitted pause; the
+    first run (and the first after a resume) sets the baseline."""
     rows = tdarr["errors"]
     if state["errors_seen_ms"] is None:
         state["errors_seen_ms"] = rules.newest(rows)
-        log(f"error baseline: {len(rows)} rows, newest {state['errors_seen_ms']}")
+        log(f"error baseline: {len(rows)} rows, newest {state['errors_seen_ms']:.0f}")
         return
-    ids = {rules.tdarr_id(p) for p in (batch["files"] if batch else [])}
-    new = rules.new_errors(rows, state["errors_seen_ms"], ids)
+    new = rules.new_errors(rows, state["errors_seen_ms"], rules.submitted_ids(state))
     state["errors_seen_ms"] = max(state["errors_seen_ms"], rules.newest(rows))
     if new:
         named = "; ".join(f"{clip(r.get('transcodeErrorReason') or 'no reason', 120)} "
@@ -323,18 +437,69 @@ def check_errors(state, tdarr, batch, now):
                     f"batch: {named}", now)
 
 
+def taken(row, batch):
+    """True when Tdarr's row shows it took the submit: Queued, or written since."""
+    return bool(row) and (row.get("TranscodeDecisionMaker") == "Queued"
+                          or rules.ms(row.get("lastTranscodeDate"))
+                          >= batch["submitted_ms"] - rules.SUBMIT_SLACK_MS)
+
+
+def verify_submit(state, batch, rows, now):
+    """Check from the file rows that Tdarr took the batch. None of it taken:
+    drop the batch (after a failed submit, quietly: it never reached Tdarr;
+    after a submit Tdarr answered, with a pause). Part of it: keep the files
+    Tdarr took, give the rest back to the backlog and pause. Returns a line
+    for the log when it dropped or cut the batch."""
+    took = [p for p in batch["files"] if taken(rows.get(p), batch)]
+    batch["verified"] = True
+    batch["seen_queued"] = [p for p in batch["files"]
+                            if (rows.get(p) or {}).get("TranscodeDecisionMaker") == "Queued"]
+    if len(took) == len(batch["files"]):
+        return None
+    left = [p for p in batch["files"] if p not in took]
+    for path in left:
+        state["files"].pop(path, None)
+    if not took:
+        state["batches"].remove(batch)
+        if batch.get("submit_error"):
+            return f"submit failed and Tdarr did not take batch {batch['n']}, dropped: " \
+                   f"{batch['submit_error']}"
+        stop(state, f"Tdarr answered the submit of batch {batch['n']} but queued none "
+                    f"of its {len(left)} files", now)
+        return f"batch {batch['n']} dropped: Tdarr queued none of it"
+    batch["files"] = took
+    batch["bytes"] = None
+    stop(state, f"Tdarr queued only {len(took)} of the {len(took) + len(left)} files of batch "
+                f"{batch['n']}; the others go back to the backlog: "
+                + "; ".join(left[:rules.SHOWN]), now)
+    return f"batch {batch['n']} cut to the {len(took)} files Tdarr took"
+
+
 def check_batch(state, batch, rows, entries, now):
     """Record what Tdarr did with the batch's files; close it when all ended."""
+    if not batch.get("verified"):
+        line = verify_submit(state, batch, rows, now)
+        if line:
+            log(line)
+        if batch not in state["batches"] or state["paused"]:
+            return
     census = {e["path"]: e for e in entries}
+    seen = batch.setdefault("seen_queued", [])
     ended = {}
     for path in batch["files"]:
         if path not in batch["outcomes"]:
-            kind, reason = rules.classify(rows.get(path), batch["submitted_ms"])
+            row = rows.get(path)
+            if (row or {}).get("TranscodeDecisionMaker") == "Queued" and path not in seen:
+                seen.append(path)
+            kind, reason = rules.classify(row, batch["submitted_ms"], path in seen)
             if kind != "pending":
                 ended[path] = (kind, reason)
     finished = [p for p, (k, _) in ended.items() if k in rules.FINISHED]
     sizes = stat_files(finished) if finished else {}  # Unreachable: try again next run
-    for path, (kind, reason) in ended.items():
+    # In the order Tdarr ended them, so "in a row" means in a row.
+    order = sorted(ended, key=lambda p: rules.ms((rows.get(p) or {}).get("lastTranscodeDate")))
+    for path in order:
+        kind, reason = ended[path]
         record = {"batch": batch["n"], "at": now.isoformat()}
         if kind in rules.FINISHED:
             stat = sizes.get(path)
@@ -372,6 +537,10 @@ def check_batch(state, batch, rows, entries, now):
         stop(state, f"batch {batch['n']} is not done after "
                     f"{rules.STUCK_AFTER.total_seconds() / 3600:.0f} hours "
                     f"({len(batch['outcomes'])} of {len(batch['files'])} files ended)", now)
+
+
+def elapsed():
+    return timedelta(seconds=time.monotonic() - RUN_START)
 
 
 def next_batch(state, entries, tdarr, now, dry_run):
@@ -418,33 +587,70 @@ def next_batch(state, entries, tdarr, now, dry_run):
         return "no candidate matched the census this time"
     total = sum(e["size"] for e in chosen)
     n = max([b["n"] for b in state["batches"]] or [0]) + 1
+    # The checks took time: the clock and the actual batch, once more, now.
+    at = now + elapsed()
+    late = rules.early_gates([], at.astimezone(ZONE), total)
+    if late:
+        return "skip: " + "; ".join(late)
+    left = time_left()
+    if left is not None and left < SUBMIT_NEEDS:
+        return f"skip: {left:.0f} s left in this run, a submit needs {SUBMIT_NEEDS}"
     if dry_run:
         for entry in chosen:
             log(f"would queue {rules.tdarr_id(entry['path'])} ({rules.gb(entry['size'])})")
         return f"would submit batch {n}: {len(chosen)} files, {rules.gb(total)}"
-    batch = {"n": n, "submitted": now.isoformat(), "submitted_ms": int(now.timestamp() * 1000),
+    batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
-             "closed": None}
+             "closed": None, "verified": False}
     state["batches"].append(batch)
     for entry in chosen:
-        state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": now.isoformat()}
+        state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat()}
     save_state(state)  # recorded before the submit: never a batch Tdarr has and we lack
     try:
         submit(batch["files"])
     except Unreachable as e:
-        state["batches"].remove(batch)
-        for entry in chosen:
-            del state["files"][entry["path"]]
-        return f"submit failed, batch {n} dropped: {e}"
+        if never_sent(e):
+            state["batches"].remove(batch)
+            for entry in chosen:
+                del state["files"][entry["path"]]
+            return f"submit failed before it reached Tdarr, batch {n} dropped: {e}"
+        batch["submit_error"] = clip(e, 200)  # Tdarr may have it: the rows tell
+        warn(f"submit of batch {n} failed, checking whether Tdarr took it: {e}")
+    state["last_submit"] = at.isoformat()
+    try:
+        line = verify_submit(state, batch, file_rows(batch["files"]), now)
+    except Unreachable as e:
+        return f"submitted batch {n} ({len(chosen)} files, {rules.gb(total)}); " \
+               f"the next run checks Tdarr took it ({e})"
+    if line:
+        return line
     return f"submitted batch {n}: {len(chosen)} files, {rules.gb(total)}"
 
 
 def tick(now, dry_run):
-    entries = load_backlog()
-    if entries is None:
+    if dry_run:  # a dry run reads only, so it takes no lock
+        return tick_locked(now, dry_run)
+    if not STATE_DIR.exists() or not backlog_path().exists():
         log(f"no backlog imported in {STATE_DIR}; see --import-census")
         return 0
-    state, _problem = load_state(now, dry_run)
+    try:
+        with locked(0):
+            return tick_locked(now, dry_run)
+    except Busy as e:
+        log(f"skip: {e}")  # an earlier run, or a pause by hand, is still at work
+        return 0
+
+
+def tick_locked(now, dry_run):
+    try:
+        entries = load_backlog()
+        if entries is None:
+            log(f"no backlog imported in {STATE_DIR}; see --import-census")
+            return 0
+        state, _problem = load_state(now, dry_run)
+    except Fatal as e:
+        warn(str(e))
+        return 1
     did = "paused"
     if not state["paused"]:
         batch = rules.open_batch(state)
@@ -453,7 +659,7 @@ def tick(now, dry_run):
         except Unreachable as e:
             tdarr, did = None, f"skip: Tdarr: {e}"
         if tdarr is not None:
-            check_errors(state, tdarr, batch, now)
+            check_errors(state, tdarr, now)
             if batch:
                 try:
                     check_batch(state, batch, tdarr["rows"], entries, now)
@@ -531,10 +737,32 @@ def do_status(now):
 
 
 def do_pause(now, reason, resume, dry_run):
-    if load_backlog() is None:
+    if not backlog_path().exists():
         warn(f"no backlog imported in {STATE_DIR}")
         return 2
-    state, _ = load_state(now, dry_run)
+    if dry_run:
+        return pause_locked(now, reason, resume, dry_run)
+    try:
+        with locked(LOCK_WAIT):
+            return pause_locked(now, reason, resume, dry_run)
+    except Busy as e:
+        warn(f"{e}; try again when the run is done")
+        return 2
+
+
+def pause_locked(now, reason, resume, dry_run):
+    path = state_path()
+    state = rules.fresh_state()
+    if path.exists():
+        try:
+            state = rules.check_state(json.loads(path.read_text()))
+        except (OSError, ValueError) as e:
+            # Never resume (or pause) over a state nobody has looked at: the next
+            # order run keeps it as state.json.bad and starts a paused one.
+            warn(f"cannot read {path}: {clip(e, 200)}. The next run keeps it as "
+                 f"state.json.bad and starts a paused state; read the .bad copy, then "
+                 f"--resume")
+            return 2
     if resume:
         if not rules.resume(state, now):
             log("not paused")
@@ -561,11 +789,23 @@ def main(argv=None, now=None):
     group.add_argument("--import-census", metavar="FILE")
     args = parser.parse_args(argv)
     now = now or datetime.now(timezone.utc)
+    global RUN_START
+    RUN_START = time.monotonic()
     if args.import_census:
-        return do_import(args.import_census, now, args.dry_run)
+        if args.dry_run:
+            return do_import(args.import_census, now, args.dry_run)
+        try:
+            with locked(LOCK_WAIT):
+                return do_import(args.import_census, now, args.dry_run)
+        except Busy as e:
+            warn(f"{e}; try again when the run is done")
+            return 2
     if args.status:
         return do_status(now)
-    if args.resume or args.pause:
+    if args.pause is not None and not args.pause.strip():
+        warn("--pause needs a reason")
+        return 2
+    if args.resume or args.pause is not None:
         return do_pause(now, args.pause, args.resume, args.dry_run)
     return tick(now, args.dry_run)
 

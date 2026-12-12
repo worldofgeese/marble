@@ -151,5 +151,5 @@
    "workers": {}
   }
  },
- "mother_gate": "@@load\n3.94 3.00 3.25 1/1468 15066\n@@df\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9582976000 7287563264      57% /volume1\n@@cache\n107277676\t/volume1/video/tdarr-cache\n@@snaplist\nThere has 0 snapshots of share [video]\n@@snaptask\n            State: [disabled]\n@@jellyfin\ntrue 30932\n@@media\n@@end\n"
+ "mother_gate": "@@load\n3.94 3.00 3.25 1/1468 15066\n@@df\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9582976000 7287563264      57% /volume1\n@@cache\n107277676\t/volume1/video/tdarr-cache\n@@snaplist\nThere has 0 snapshots of share [video]\n@@snaptask\n            State: [disabled]\n@@jellyfin\ntrue 30932\n@@mounts\n/data/movies\n/data/tvshows\n@@fdok\n1 1\n@@media\n@@end\n"
 }

@@ -13,7 +13,7 @@ the caller converts to Europe/Copenhagen (`local`) before the window rules.
 from __future__ import annotations
 
 import json
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 STATE_VERSION = 1
 
@@ -144,8 +144,21 @@ def check_state(data):
         raise ValueError("state field 'paused' is not an object")
     for batch in data["batches"]:
         if not isinstance(batch, dict) or not isinstance(batch.get("files"), list) \
-                or not isinstance(batch.get("outcomes"), dict):
-            raise ValueError("a batch has no files or outcomes")
+                or not isinstance(batch.get("outcomes"), dict) \
+                or not isinstance(batch.get("n"), int) \
+                or not isinstance(batch.get("submitted_ms"), int) \
+                or not isinstance(batch.get("submitted"), str):
+            raise ValueError("a batch lacks n, submitted, submitted_ms, files or outcomes")
+        datetime.fromisoformat(batch["submitted"])  # ValueError when it is not a time
+    for path, record in data["files"].items():
+        if not isinstance(record, dict) or not isinstance(record.get("status"), str):
+            raise ValueError(f"file {path!r} has no status")
+    for note in data["outbox"]:
+        if not isinstance(note, dict) or not all(isinstance(note.get(k), str)
+                                                 for k in ("subject", "text", "key")):
+            raise ValueError("an outbox mail lacks subject, text or key")
+    if data.get("paused") and not isinstance(data["paused"].get("reason"), str):
+        raise ValueError("the pause has no reason")
     return data
 
 
@@ -187,6 +200,9 @@ def resume(state, now):
     state["resumes"].append({"at": now.isoformat(), "was": state["paused"]})
     state["paused"] = None
     state["streak"] = 0  # back to small batches after any stop
+    # Error rows written during the pause are not news: the next run takes a
+    # new baseline instead of pausing again on them.
+    state["errors_seen_ms"] = None
     return True
 
 
@@ -197,12 +213,13 @@ def quiet(local):
 
 
 def seconds_to_quiet(local):
-    """Wall-clock seconds from local to the next QUIET_START."""
+    """Real seconds from local to the next QUIET_START (in UTC, so a night
+    when the clocks change counts the hour it gains or loses)."""
     start = local.replace(hour=QUIET_START.hour, minute=QUIET_START.minute,
                           second=0, microsecond=0)
-    if local >= start:
-        start += timedelta(days=1)
-    return (start.replace(tzinfo=None) - local.replace(tzinfo=None)).total_seconds()
+    if local.replace(tzinfo=None) >= start.replace(tzinfo=None):
+        start = (start.replace(tzinfo=None) + timedelta(days=1)).replace(tzinfo=local.tzinfo)
+    return (start.astimezone(timezone.utc) - local.astimezone(timezone.utc)).total_seconds()
 
 
 def estimate_seconds(total_bytes):
@@ -273,13 +290,17 @@ def snapshot_state(sections):
 
 def playing(sections):
     """How many library files Jellyfin and its children hold open (0 when it is
-    not running), or None when that could not be read."""
+    not running), or None when that could not be read: the fd list of the
+    Jellyfin process itself must have been read (`@@fdok <read> <root read>`)
+    and the container must mount the video share somewhere (`@@mounts`)."""
     state = (sections.get("jellyfin") or [""])[0].split()
     if not state or state[0] not in ("true", "false") or "end" not in sections:
         return None
     if state[0] == "false":
         return 0
-    if "media" not in sections or "nosudo" in sections:
+    fdok = (sections.get("fdok") or [""])[0].split()
+    if len(fdok) != 2 or fdok[1] != "1" or "media" not in sections \
+            or not [m for m in sections.get("mounts") or [] if m.strip()]:
         return None
     return len([line for line in sections["media"] if line.strip()])
 
@@ -351,14 +372,26 @@ def pick(entries, files, limit):
     return first + [e for e in pending if e["path"] not in chosen][:limit - len(first)]
 
 
-def classify(row, submitted_ms):
+def ms(value):
+    """A Tdarr time field as a number; 0 when it is missing or not a number."""
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def classify(row, submitted_ms, seen_queued=False):
     """(kind, reason) of one batch file's Tdarr row: pending, ok, not-required,
-    verify-error, error or gone (Tdarr no longer has the file)."""
+    verify-error, error or gone (Tdarr no longer has the file). A row ends the
+    file when Tdarr wrote it after the submit, or when the controller saw the
+    file Queued after the submit and it no longer is (a decision Tdarr wrote
+    without a new lastTranscodeDate)."""
     if not row:
         return "gone", "Tdarr has no row for the file"
     decision = row.get("TranscodeDecisionMaker") or ""
-    when = row.get("lastTranscodeDate") or 0
-    if when < submitted_ms - SUBMIT_SLACK_MS:
+    if decision == "Queued":
+        return "pending", ""
+    if ms(row.get("lastTranscodeDate")) < submitted_ms - SUBMIT_SLACK_MS and not seen_queued:
         return "pending", ""
     if decision in DONE:
         return DONE[decision], ""
@@ -389,12 +422,18 @@ def verify_breach(history):
 
 def new_errors(rows, seen_ms, batch_ids):
     """Error rows Tdarr wrote after seen_ms for files outside the open batch."""
-    return [r for r in rows if (r.get("lastTranscodeDate") or 0) > seen_ms
+    return [r for r in rows if ms(r.get("lastTranscodeDate")) > seen_ms
             and r.get("_id") not in batch_ids]
 
 
 def newest(rows):
-    return max([r.get("lastTranscodeDate") or 0 for r in rows] or [0])
+    return max([ms(r.get("lastTranscodeDate")) for r in rows] or [0])
+
+
+def submitted_ids(state):
+    """Tdarr IDs of every file the controller ever submitted: their errors are
+    batch outcomes (or needs-attention files Tdarr retried), not news."""
+    return {tdarr_id(p) for p, f in state["files"].items() if f.get("batch") is not None}
 
 
 # ---------------------------------------------------------------- reports
@@ -453,7 +492,11 @@ def summary_text(state, entries, now):
                          if p["eta"] is not None else "not measured yet")]
     if state["paused"]:
         lines.append(f"Paused since {state['paused']['since'][:16]}: {state['paused']['reason']}")
-    return ". ".join(lines) + "."
+    if state.get("last_submit"):
+        lines.append(f"Last batch submitted {state['last_submit'][:16]} UTC")
+    if state.get("last_run"):
+        lines.append(f"Last run: {state['last_run']['did']}")
+    return ". ".join(line.rstrip(".") for line in lines) + "."
 
 
 def summary_due(state, local):

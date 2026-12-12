@@ -8,6 +8,7 @@ inside their temporary directories.
 """
 import contextlib
 import copy
+import fcntl
 import importlib.util
 import io
 import json
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -137,6 +139,17 @@ class Window(unittest.TestCase):
         self.assertIn("quiet hours", rules.early_gates([], local(5, 0), 1)[0])
 
 
+class Clock(unittest.TestCase):
+    def test_time_to_the_quiet_hours_counts_real_seconds_across_a_clock_change(self):
+        self.assertEqual(rules.seconds_to_quiet(local(1)), 3 * 3600)
+        spring = datetime(2027, 3, 28, 1, 0, tzinfo=CPH)  # 02:00 jumps to 03:00
+        self.assertEqual(rules.seconds_to_quiet(spring), 2 * 3600)
+        autumn = datetime(2026, 10, 25, 1, 0, tzinfo=CPH)  # 03:00 goes back to 02:00
+        self.assertEqual(rules.seconds_to_quiet(autumn), 4 * 3600)
+        self.assertEqual(rules.seconds_to_quiet(local(23)), 5 * 3600)
+        self.assertEqual(rules.seconds_to_quiet(local(6, 30)), 21.5 * 3600)
+
+
 class Busy(unittest.TestCase):
     def test_live_fixture_with_working_nodes_is_busy(self):
         tdarr = idle_tdarr()
@@ -172,10 +185,17 @@ class Mother(unittest.TestCase):
         open_file = "@@media\n/data/tvshows/Show/S01E01.mp4\n/data/movies/X/X.mp4\n@@end"
         self.assertEqual(self.gate("@@media\n@@end", open_file)["playing"], 2)
         self.assertIn("Jellyfin has 2", rules.nas_gates(self.gate("@@media\n@@end", open_file))[0])
-        self.assertEqual(self.gate("true 30932\n@@media\n", "false 0\n")["playing"], 0)
-        self.assertIsNone(self.gate("true 30932\n@@media\n", "error\n")["playing"])
-        self.assertIsNone(self.gate("@@jellyfin", "@@nosudo\n@@jellyfin")["playing"])
+        self.assertEqual(self.gate("true 30932\n", "false 0\n")["playing"], 0)
+        self.assertIsNone(self.gate("true 30932\n", "error\n")["playing"])
         self.assertIsNone(self.gate("@@end", "")["playing"])  # cut short
+
+    def test_playback_unknown_when_the_fd_lists_were_not_read(self):
+        # sudo refused, or Jellyfin's own fd list unreadable, or ps failed (no pid read)
+        for fdok in ("0 0", "3 0", "", "x"):
+            with self.subTest(fdok=fdok):
+                self.assertIsNone(self.gate("@@fdok\n1 1", f"@@fdok\n{fdok}")["playing"])
+        self.assertIsNone(self.gate("@@fdok\n1 1\n", "")["playing"])
+        self.assertIsNone(self.gate("/data/movies\n/data/tvshows\n", "")["playing"])  # no mounts
 
     def test_snapshots(self):
         self.assertEqual(self.gate("[disabled]", "[enabled]")["snapshots"], "on")
@@ -240,6 +260,16 @@ class Batches(unittest.TestCase):
         self.assertEqual(rules.classify(live, live["lastTranscodeDate"]),
                          ("error", live["transcodeErrorReason"]))
         self.assertEqual(rules.classify(None, sent)[0], "gone")
+        # Not required without a new date: done once the file was seen Queued
+        self.assertEqual(rules.classify(row("a", "Not required", sent - 10**9), sent)[0],
+                         "pending")
+        self.assertEqual(rules.classify(row("a", "Not required", sent - 10**9), sent, True)[0],
+                         "not-required")
+        self.assertEqual(rules.classify(row("a", "Queued", sent + 1), sent, True)[0], "pending")
+        self.assertEqual(rules.classify(row("a", "Transcode success", "soon"), sent)[0],
+                         "pending")  # a date that is not a number
+        self.assertEqual(rules.classify(row("a", "Transcode success", str(sent + 1)), sent)[0],
+                         "ok")
         # a clock difference up to the slack still counts
         self.assertEqual(rules.classify(row("a", "Transcode success", sent - 60_000), sent)[0],
                          "ok")
@@ -284,8 +314,16 @@ class PauseAndState(unittest.TestCase):
 
     def test_check_state_rejects_wrong_shapes(self):
         rules.check_state(rules.fresh_state())
+        batch = {"n": 1, "submitted": NOW.isoformat(), "submitted_ms": 1, "files": [],
+                 "outcomes": {}}
+        rules.check_state(dict(rules.fresh_state(), batches=[batch]))
         for broken in ([], {"version": 1}, dict(rules.fresh_state(), version=2),
                        dict(rules.fresh_state(), batches=[{"files": []}]),
+                       dict(rules.fresh_state(), batches=[dict(batch, submitted_ms=None)]),
+                       dict(rules.fresh_state(), batches=[dict(batch, submitted="soon")]),
+                       dict(rules.fresh_state(), files={"a": {"batch": 1}}),
+                       dict(rules.fresh_state(), outbox=[{"subject": "x"}]),
+                       dict(rules.fresh_state(), paused={"since": "x"}),
                        dict(rules.fresh_state(), paused="yes")):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 rules.check_state(broken)
@@ -668,6 +706,167 @@ class Run(unittest.TestCase):
         self.assertIn("pace: about", self.out)
         self.assertIn("paused: no", self.out)
 
+    # submits Tdarr may or may not have taken
+    def test_a_submit_that_times_out_after_tdarr_took_it_keeps_the_batch(self):
+        def slow(paths):
+            self.fake_submit(paths)
+            raise script.Unreachable("/api/v2/bulk-update-files: timed out")
+        with patch.object(script, "submit", slow):
+            self.main()
+        batch = self.state()["batches"][0]
+        self.assertTrue(batch["verified"])
+        self.assertIn("timed out", batch["submit_error"])
+        self.assertIsNone(self.state()["paused"])
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertIn("batch 1 in flight", self.out)
+
+    def test_a_refused_connection_drops_the_batch_without_asking_tdarr(self):
+        def refused(paths):
+            raise script.Unreachable("refused") from ConnectionRefusedError()
+        with patch.object(script, "submit", refused):
+            self.main()
+        self.assertEqual(self.state()["batches"], [])
+        self.assertIn("before it reached Tdarr", self.out)
+
+    def test_tdarr_queued_part_of_the_batch_cuts_it_and_pauses(self):
+        def part(paths):
+            self.fake_submit(paths[:3])
+        with patch.object(script, "submit", part):
+            self.main()
+        state = self.state()
+        sent = self.submitted[0]
+        self.assertEqual(state["batches"][0]["files"], sent)
+        self.assertEqual(len(sent), 3)
+        self.assertIn("queued only 3 of the 5", state["paused"]["reason"])
+        self.assertEqual(sum(1 for f in state["files"].values() if f["status"] == "queued"), 3)
+        self.assertEqual(len(self.mails), 1)
+
+    def test_tdarr_answered_but_queued_nothing_pauses(self):
+        with patch.object(script, "submit", lambda paths: None):
+            self.main()
+        state = self.state()
+        self.assertEqual(state["batches"], [])
+        self.assertEqual(state["files"], {})
+        self.assertIn("queued none", state["paused"]["reason"])
+
+    def test_the_next_run_checks_the_submit_when_this_one_could_not(self):
+        reads = []
+
+        def flaky(paths):
+            reads.append(paths)
+            if len(reads) == 2:  # the read after the submit
+                raise script.Unreachable("getById: timed out")
+            return self.fake_rows(paths)
+        with patch.object(script, "file_rows", flaky):
+            self.main()
+        self.assertFalse(self.state()["batches"][0]["verified"])
+        self.assertIn("the next run checks", self.out)
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertTrue(self.state()["batches"][0]["verified"])
+        self.assertIsNone(self.state()["paused"])
+
+    def test_not_required_without_a_new_date_ends_the_file(self):
+        self.main()
+        for p in self.submitted[0]:  # Tdarr wrote the decision but kept the old date
+            self.rows[p] = row(p, "Not required", 1782057175068)
+        self.main(now=NOW + timedelta(minutes=30))
+        state = self.state()
+        self.assertTrue(state["batches"][0]["closed"])
+        self.assertEqual({state["files"][p]["status"] for p in self.submitted[0]},
+                         {"not-required"})
+
+    def test_too_little_time_left_waits_for_the_next_run(self):
+        with patch.object(script, "time_left", lambda: 10.0):
+            self.main()
+        self.assertEqual(self.submitted, [])
+        self.assertIn("s left in this run", self.out)
+        self.assertEqual(self.state()["batches"], [])
+
+    def test_the_quiet_hours_are_checked_again_just_before_the_submit(self):
+        almost = datetime(2026, 12, 12, 2, 59, tzinfo=timezone.utc)  # 03:59 in Copenhagen
+        with patch.object(rules, "SECONDS_PER_GB", 0.001), \
+                patch.object(script, "elapsed", lambda: timedelta(seconds=90)):
+            self.main(now=almost)
+        self.assertEqual(self.submitted, [])
+        self.assertIn("quiet hours", self.out)
+        with patch.object(rules, "SECONDS_PER_GB", 0.001):
+            self.main(now=almost)
+        self.assertEqual(len(self.submitted), 1)
+
+    # errors that are not news
+    def test_an_error_row_for_a_submitted_file_seen_late_does_not_pause(self):
+        self.main()
+        self.seed_history(["ok"] * 50)
+        later = NOW + timedelta(minutes=30)
+        self.finish(self.submitted[0], later, size=1.0)
+        self.finish(self.submitted[0][:1], later, decision="Transcode error",
+                    reason="Verify_Output: moov not first")
+        self.main(now=later)  # the row ends the file; table3 does not show it yet
+        self.assertIsNone(self.state()["paused"])
+        late = copy.deepcopy(self.rows[self.submitted[0][0]])
+        self.tdarr["errors"].insert(0, late)
+        self.main(now=later + timedelta(minutes=15))
+        self.assertIsNone(self.state()["paused"])
+
+    def test_resume_takes_a_new_error_baseline(self):
+        self.main(["--pause", "maintenance"])
+        other = copy.deepcopy(FIXTURE["table3"]["array"][0])
+        other.update(_id="/media/tv/Other/x.mkv",
+                     lastTranscodeDate=int((NOW + timedelta(hours=1)).timestamp() * 1000))
+        self.tdarr["errors"].insert(0, other)
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(hours=2))
+        state = self.state()
+        self.assertIsNone(state["paused"])
+        self.assertEqual(state["errors_seen_ms"], other["lastTranscodeDate"])
+        self.assertEqual(len(self.submitted), 1)
+
+    # one writer, and states nobody has looked at
+    def hold_lock(self):
+        handle = open(self.dir / "lock", "a")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+
+    def test_a_run_skips_while_another_holds_the_lock(self):
+        self.hold_lock()
+        self.assertEqual(self.main(), 0)
+        self.assertIn("held by another run", self.out)
+        self.assertEqual(self.submitted, [])
+        self.assertEqual(self.calls, [])
+        with patch.object(script, "LOCK_WAIT", 0):
+            self.assertEqual(self.main(["--pause", "x"]), 2)
+        self.assertFalse((self.dir / "state.json").exists())
+
+    def test_resume_refuses_an_unreadable_state(self):
+        (self.dir / "state.json").write_text("{")
+        self.assertEqual(self.main(["--resume"]), 2)
+        self.assertEqual((self.dir / "state.json").read_text(), "{")
+        self.assertIn("read the .bad copy", self.err)
+
+    def test_an_unreadable_state_that_cannot_be_copied_is_left_alone(self):
+        (self.dir / "state.json").write_text("{")
+        with patch.object(script.shutil, "copy2", side_effect=OSError("disk full")):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual((self.dir / "state.json").read_text(), "{")
+        self.assertEqual(self.submitted, [])
+
+    def test_a_pause_needs_a_reason(self):
+        self.assertEqual(self.main(["--pause", " "]), 2)
+        self.assertEqual(self.submitted, [])
+
+    def test_an_unreadable_backlog_stops_the_run(self):
+        (self.dir / "backlog.jsonl").write_text("{not json\n")
+        self.assertEqual(self.main(), 1)
+        self.assertIn("cannot read", self.err)
+        self.assertEqual(self.submitted, [])
+
+    def test_the_summary_names_the_last_run(self):
+        self.main(now=datetime(2026, 12, 12, 7, 15, tzinfo=timezone.utc))
+        self.main(now=datetime(2026, 12, 13, 7, 15, tzinfo=timezone.utc))
+        summary = [m for m in self.mails if "daily summary" in m["subject"]][-1]
+        self.assertIn("Last batch submitted 2026-12-12T07:15", summary["text"])
+        self.assertIn("Last run: submitted batch 1: 5 files", summary["text"])
+
 
 class Order(unittest.TestCase):
     def test_the_order_runs_the_script_every_15_minutes(self):
@@ -687,7 +886,69 @@ class Order(unittest.TestCase):
         for word in (" rm ", " mv ", "create", "delete", "set ", ">"):
             with self.subTest(word=word):
                 self.assertNotIn(word, script.GATE_SCRIPT.replace("2>/dev/null", "")
-                                 .replace("set -- $j", "").replace("->", ""))
+                                 .replace("set -- $j", "").replace("set -o pipefail", "")
+                                 .replace("->", ""))
+
+
+class Adapters(unittest.TestCase):
+    """The real I/O helpers, with a local bash and a fake HTTP."""
+
+    def test_the_stat_script_takes_any_path_from_stdin(self):
+        root = Path(tempfile.mkdtemp(prefix="tdarr-backlog-stat-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        names = ["tv/A Show/it's \"q\" & $HOME.mp4", "-lead/x\\back.mp4", "plain.mp4"]
+        for i, name in enumerate(names):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(b"x" * (i + 1))
+        out = subprocess.run(["bash", "-c", script.stat_script(str(root) + "/")],
+                             input="".join(n + "\n" for n in names + ["gone.mp4"]),
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual([line.split()[0] for line in out[:3]], ["1", "2", "3"])
+        self.assertEqual(out[3], "missing")
+
+    def fake_http(self, answers):
+        def http(path, payload=None, raw=False):
+            data = (payload or {}).get("data", {})
+            if path == "/api/v2/get-nodes":
+                return answers.get("nodes", FIXTURE["nodes"])
+            if path == "/api/v2/client/status-tables":
+                return answers.get(data["opts"]["table"], FIXTURE[data["opts"]["table"]])
+            if path == "/api/v2/cruddb" and data["collection"] == "StagedJSONDB":
+                return answers.get("staged", [])
+            if path == "/api/v2/cruddb" and data["mode"] == "getById":
+                return FIXTURE["file"] if data["docID"] == FIXTURE["file"]["_id"] else None
+            raise AssertionError(path)
+        return http
+
+    def test_fetch_tdarr_reads_the_live_shapes(self):
+        path = FIXTURE["file"]["_id"][len(rules.TDARR_ROOT):]
+        with patch.object(script, "http", self.fake_http({})):
+            found = script.fetch_tdarr([path, "tv/none.mp4"])
+        self.assertEqual(found["rows"], {path: FIXTURE["file"], "tv/none.mp4": None})
+        self.assertEqual(found["errors"], FIXTURE["table3"]["array"])
+        self.assertIn("2 Tdarr workers busy", rules.tdarr_busy(found, script.NODE_NAME))
+
+    def test_an_unexpected_shape_is_unreachable(self):
+        for answers in ({"nodes": [1]}, {"table3": [1]}, {"table1": "x"}, {"staged": {"a": 1}},
+                        {"table3": {"array": ["x"]}}):
+            with self.subTest(answers=answers), \
+                    patch.object(script, "http", self.fake_http(answers)), \
+                    self.assertRaises(script.Unreachable):
+                script.fetch_tdarr([])
+
+    def test_a_submit_that_never_left_is_told_apart_from_a_timeout(self):
+        def wrapped(cause):
+            try:
+                raise script.Unreachable("x") from cause
+            except script.Unreachable as e:
+                return e
+        self.assertTrue(script.never_sent(wrapped(urllib.error.URLError(ConnectionRefusedError()))))
+        self.assertTrue(script.never_sent(wrapped(ConnectionRefusedError())))
+        self.assertFalse(script.never_sent(wrapped(TimeoutError("timed out"))))
+        self.assertFalse(script.never_sent(wrapped(urllib.error.URLError(TimeoutError()))))
+        self.assertFalse(script.never_sent(wrapped(
+            urllib.error.HTTPError("u", 500, "boom", {}, io.BytesIO()))))
+        self.assertFalse(script.never_sent(script.Unreachable("budget")))
 
 
 if __name__ == "__main__":
