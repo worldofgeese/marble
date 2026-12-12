@@ -81,6 +81,9 @@ UNIT_CLEANUP = ("exec >/dev/null 2>&1; podman exec marble pkill -f ^marble-rehea
 # runs its cleanup and waits for it, so attempts never overlap) or refuse
 # (--rehearse-only: leave a running rehearsal alone). $rehearse and $cleanup
 # are set before it. Prints the rehearsal's lines, or one `fail` line of its own.
+# Every `fail` line of its own exits 0: verdict() reads a nonzero exit as hard.
+# --expand-environment=no: systemd would otherwise expand each ${...} in the
+# rehearsal script itself (${PIPESTATUS[@]} became empty, so every copy failed).
 LAUNCH = r"""
 set -u
 limit=$1 new=$2 old=$3 mode=$4
@@ -96,24 +99,40 @@ systemctl --user reset-failed "$u" >/dev/null 2>&1
 case $(state) in ''|inactive) ;; *) echo "fail an earlier rehearsal is still stopping"; exit 0 ;; esac
 run=$((limit - (SECONDS - started) - __LAUNCH_MARGIN__))
 [ "$run" -ge __MIN_REHEARSAL__ ] || { echo "fail no time left to rehearse"; exit 0; }
+# systemd-run's output goes to files first, so a unit that never started (it
+# printed nothing) can be told apart from one that was stopped.
+mkdir -p "$HOME/.cache"
+find "$HOME/.cache" -maxdepth 1 -name 'marble-rehearsal-launch.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
+d=$(mktemp -d "$HOME/.cache/marble-rehearsal-launch.XXXXXX" 2>&1) ||
+  { echo "fail the rehearsal unit did not start: cannot create a scratch directory: $d"; exit 0; }
+trap 'rm -rf "$d"' EXIT
+show() { cat "$d/out" 2>/dev/null; cat "$d/err" >&2 2>/dev/null; }
 # Killed from outside (host(1)'s timeout): the unit stops and cleans up on its own.
-trap 'systemctl --user stop --no-block "$u" >/dev/null 2>&1; echo "fail the rehearsal took over $run s"; exit 0' TERM
+trap 'systemctl --user stop --no-block "$u" >/dev/null 2>&1; show; echo "fail the rehearsal took over $run s"; exit 0' TERM
 t0=$SECONDS
-systemd-run --user --wait --pipe --collect --quiet --unit="$u" --setenv=PATH --setenv=HOME \
+systemd-run --user --wait --pipe --collect --quiet --expand-environment=no --unit="$u" --setenv=PATH --setenv=HOME \
   -p RuntimeMaxSec="$run" -p KillSignal=SIGKILL -p TimeoutStopSec=90 \
   -p "ExecStopPost=-/bin/bash -c '$cleanup'" \
-  /bin/bash -c "$rehearse" rehearse "$new" "$old" "$run" &
+  /bin/bash -c "$rehearse" rehearse "$new" "$old" "$run" >"$d/out" 2>"$d/err" &
 wait $!
 rc=$?
+show
 # systemd-run exits 1 both for a rehearsal that exits 1 and for one RuntimeMaxSec killed.
 if [ "$rc" -ne 0 ] && [ $((SECONDS - t0)) -ge "$run" ]; then
   echo "fail the rehearsal took over $run s"
   exit 0
 fi
+# A unit that never started: systemd-run failed at once and printed nothing
+# (a D-Bus or user-manager error, or the unit name still taken).
+if [ "$rc" -ne 0 ] && [ $((SECONDS - t0)) -le 2 ] && [ ! -s "$d/out" ]; then
+  why=$(head -n 1 "$d/err")
+  echo "fail the rehearsal unit did not start: ${why:-exit $rc}"
+  exit 0
+fi
 # The rehearsal itself exits 0 on a failed check, so this is a unit stopped
 # from outside: a later attempt stopped it, as it stops any earlier one.
-[ "$rc" -ne 0 ] && echo "fail the rehearsal was stopped before it finished"
-exit "$rc"
+[ "$rc" -ne 0 ] && { echo "fail the rehearsal was stopped before it finished"; exit 0; }
+exit 0
 """.replace("__UNIT__", UNIT).replace("__LAUNCH_MARGIN__", str(LAUNCH_MARGIN)) \
     .replace("__MIN_REHEARSAL__", str(MIN_REHEARSAL))
 
@@ -353,6 +372,7 @@ def classify_rehearsal(lines, tag, previous):
         ("fail no time left to rehearse", "rehearsal_busy"),
         ("fail a rehearsal is already running", "rehearsal_busy"),
         ("fail the rehearsal was stopped before it finished", "rehearsal_busy"),
+        ("fail the rehearsal unit did not start", "rehearsal_unit_start_failed"),
         (f"fail cannot copy the factory's volumes: the copy took over {COPY_LIMIT} s",
          "rehearsal_timeout"),
         ("fail cannot copy the factory's volumes: podman could not run the copy",
@@ -381,7 +401,7 @@ def classify_rehearsal(lines, tag, previous):
         ("cannot read the live checkout", "claim_check_failed"),
         ("the push failed", "push_failed"),
         ("did not fast-forward", "fast_forward_failed"),
-        ("did not start", "upgrade_unit_start_failed"),
+        (".service did not start", "upgrade_unit_start_failed"),
     )
     for pattern, reason in hard:
         if any(pattern in line for line in lines):
@@ -563,10 +583,13 @@ def main():
     try:
         start = host(f"systemctl --user start --no-block {shlex.quote(unit)}", timeout=60)
         why = None if start.returncode == 0 else _text(start.stderr).strip()[-200:]
+        what = f"{unit} did not start: {why}"
     except subprocess.TimeoutExpired:
+        # ssh is killed first: the host may still have started the unit.
         why = "the step ran out of time"
+        what = f"{unit} may have started; check `systemctl --user status {unit}`: {why}"
     if why is not None:
-        done("fail", f"factory: image {tag}: pushed as {link}, but {unit} did not start: {why}",
+        done("fail", f"factory: image {tag}: pushed as {link}, but {what}",
              {**meta, "marble.result": "failed", "gc.failure_class": "hard",
               "gc.failure_reason": "upgrade_unit_start_failed"})
     done("pass", f"factory: image {tag} ({state['what']}), rehearsed on a copy of the factory's data. Commit "

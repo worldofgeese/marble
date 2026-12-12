@@ -22,8 +22,9 @@ A failing pass is loud when failures start and again whenever the set of
 failure causes differs from the previous pass's (bead home-manager-832c.11.35:
 ma-e5fhd failed for four new reasons and said nothing because ma-c3510 had
 already failed); the same causes again stay quiet. One failure waits a pass:
-a transient factory-upgrade failure in a pass that changed nothing, when the
-previous pass of the same kind did not fail factory-upgrade (quiet_failures).
+a transient factory-upgrade failure in a pass that changed nothing, when none
+of the last QUIET_WINDOW passes of the same kind failed factory-upgrade
+(quiet_failures).
 A failed pass always mails
 its Report, changed or not. The first pass that works again says so, silently. A pass that ended on a temporary model error, or for
 lack of a free model, counts as neither for that streak, but it still mails its
@@ -174,6 +175,10 @@ def failing(root_meta, steps, quiet=()):
 # The one retried step whose first transient failure may wait a pass before it
 # is loud (bead home-manager-832c.28). Every other step's failure stays loud.
 QUIET_FIRST = frozenset({"factory-upgrade"})
+# How many earlier counted passes of the same kind must not have failed that
+# step: with only the previous one, a failure every other morning (fail, pass,
+# fail; or fail, skip, fail) stayed quiet for good.
+QUIET_WINDOW = 3
 # A bead with one of these left a change behind, whole or in part.
 CHANGED_RESULTS = frozenset({"applied", "queued", "undone", "undo-failed"})
 
@@ -221,14 +226,14 @@ def quiet_failures(root_meta, steps, roots=None):
 
     A failure is quiet only when all of these hold (bead home-manager-832c.28):
     the step is factory-upgrade; every failure of it is transient; the pass
-    applied no change, whole or in part; and the previous counted pass of the
-    same kind (gc.var.kind) did not fail that step at all, for any reason or
-    class. Pass gcg-202033 alerted on one slow disk morning: all three
+    applied no change, whole or in part; and none of the last QUIET_WINDOW
+    counted passes of the same kind (gc.var.kind) failed that step at all, for
+    any reason or class. Pass gcg-202033 alerted on one slow disk morning: all three
     rehearsal attempts timed out. A failure that alternates its reasons is
     loud the second time. roots: a callable that returns counted_roots(),
     so main() reads them once (bead home-manager-832c.28 L1).
 
-    When the previous pass cannot be read, nothing is quiet."""
+    When an earlier pass cannot be read, nothing is quiet."""
     current = retried_transients(steps)
     if not current:
         return set(), set()
@@ -237,9 +242,13 @@ def quiet_failures(root_meta, steps, roots=None):
         same = [b for b in (roots or counted_roots)() if (b.get("metadata") or {}).get("gc.var.kind") == kind]
         if not same:
             return current, set()
-        last = max(same, key=lambda b: b.get("created_at") or "")
-        before = failed_steps(bd_json("list", "--all", "--metadata-field",
-                                      f"gc.root_bead_id={last['id']}", "--limit", "0"))
+        window = sorted(same, key=lambda b: b.get("created_at") or "", reverse=True)[:QUIET_WINDOW]
+        before = set()
+        for root in window:  # newest first; stop once every step has failed before
+            before |= failed_steps(bd_json("list", "--all", "--metadata-field",
+                                           f"gc.root_bead_id={root['id']}", "--limit", "0"))
+            if current <= before:
+                break
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         print(f"report: cannot read the previous pass, so every failure is loud: {e}", file=sys.stderr)
         return set(), set()

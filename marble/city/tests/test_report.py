@@ -1113,6 +1113,43 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
         self.assertEqual(len(self.loud(calls)), 1, calls)
         self.assertNotEqual(meta["marble.failing_causes"], "[]")
 
+    def passes_then(self, earlier, steps, reads=None):
+        """A post-update pass with `steps` after the counted passes `earlier`
+        (each a list of steps, oldest first). Returns its mail calls. reads:
+        the store's answers to its reads of earlier passes, newest first."""
+        _, failed = self.run_pass("gcg-e", self.rehearsal_timeout(), [], self.POST)
+        clean = {"marble.failing": "no", "marble.failing_causes": "[]"}
+        roots = [self.root(f"gcg-e{i}", failed if report.failed_steps(e) else clean,
+                           f"2026-12-0{i + 1}T05:15:00Z") for i, e in enumerate(earlier)]
+        calls, _ = self.run_pass("gcg-now", steps, roots, self.POST,
+                                 extra=reads if reads is not None else list(reversed(earlier)))
+        return calls
+    SKIPPED = [{"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "pass", "marble.result": "skipped"},
+                "close_reason": "nothing to upgrade"}]
+    def test_a_transient_failure_two_passes_after_another_is_loud(self):
+        # F4: fail, pass, fail. The pass in between shipped the image.
+        shipped = [{"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "pass"},
+                    "close_reason": "shipped"}]
+        calls = self.passes_then([self.rehearsal_timeout(), shipped], self.rehearsal_timeout())
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+    def test_a_transient_failure_after_a_skip_after_a_failure_is_loud(self):
+        # F4: fail, skip, fail: factory-build built nothing on the skip day.
+        calls = self.passes_then([self.rehearsal_timeout(), self.SKIPPED], self.rehearsal_timeout())
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+    def test_a_transient_failure_after_three_clean_passes_is_quiet(self):
+        # Only the last QUIET_WINDOW passes count: a failure four passes back is forgotten.
+        calls = self.passes_then([self.rehearsal_timeout(), self.SKIPPED, self.SKIPPED, self.SKIPPED],
+                                 self.rehearsal_timeout())
+        self.assertEqual(self.loud(calls), [], calls)
+        self.assertEqual(len([r for r in self.bead_reads if any("gc.root_bead_id=gcg-e" in a for a in r)]),
+                         report.QUIET_WINDOW, self.bead_reads)
+    def test_a_failed_read_of_an_older_pass_in_the_window_makes_the_failure_loud(self):
+        err = subprocess.CalledProcessError(1, ["gc", "ready"])
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            calls = self.passes_then([self.SKIPPED, self.SKIPPED], self.rehearsal_timeout(),
+                                     reads=[self.SKIPPED, err])
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+        self.assertIn("cannot read the previous pass", stderr.getvalue())
     def test_a_hard_failure_in_the_previous_pass_makes_a_transient_one_loud(self):
         calls, _ = self.second_pass([self.upgrade_failure("rollback_failed", "hard")],
                                     [self.upgrade_failure("rehearsal_timeout")])

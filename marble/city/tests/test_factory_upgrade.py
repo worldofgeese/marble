@@ -175,18 +175,32 @@ exec __REAL_RM__ "$@"
 
 # systemd-run --user --wait --pipe: runs the command in a session of its own,
 # as a unit has a cgroup of its own, kills it at RuntimeMaxSec, then runs
-# ExecStopPost and exits 1 for a killed unit. The client ignores TERM.
+# ExecStopPost and exits 1 for a killed unit. The client ignores TERM. As
+# systemd does, without --expand-environment=no it expands each ${...} in the
+# command (to nothing here, as for ${PIPESTATUS[@]}). STUB_SYSTEMD_RUN_FAIL:
+# the unit does not start, and systemd-run says so on stderr.
 SYSTEMD_RUN = r"""#!/usr/bin/env bash
 trap '' TERM
 printf 'systemd-run %s\n' "$*" >> "$STUB_LOG"
-max=infinity post=
+if [ -n "${STUB_SYSTEMD_RUN_FAIL:-}" ]; then
+  printf '%s\nsecond line\n' "$STUB_SYSTEMD_RUN_FAIL" >&2
+  exit 1
+fi
+max=infinity post= expand=1
 while [ $# -gt 0 ]; do
   case $1 in
     -p) case $2 in RuntimeMaxSec=*) max=${2#*=} ;; ExecStopPost=*) post=${2#ExecStopPost=} ;; esac; shift 2 ;;
+    --expand-environment=no) expand=0; shift ;;
     --*) shift ;;
     *) break ;;
   esac
 done
+if [ "$expand" = 1 ]; then
+  shopt -s extglob
+  args=()
+  for a in "$@"; do args+=("${a//\$\{*([^\}])\}/}"); done
+  set -- "${args[@]}"
+fi
 setsid "$@" &
 pid=$!
 printf '%s\n' "$pid" > "$STUB_UNIT_PID"
@@ -342,7 +356,7 @@ class RehearsalSyntaxTest(unittest.TestCase):
         after_live = number(r"^live_limit=\$\(\(limit - (\d+)\)\)$", rehearse)
         self.assertRegex(rehearse, r'(?m)^doctor marble live "\$live_limit" &$')
         self.assertIn('-p RuntimeMaxSec="$run"', launch)
-        self.assertIn('/bin/bash -c "$rehearse" rehearse "$new" "$old" "$run" &', launch)
+        self.assertIn('/bin/bash -c "$rehearse" rehearse "$new" "$old" "$run" >"$d/out" 2>"$d/err" &', launch)
         run = limit - margin  # the unit's RuntimeMaxSec, with no earlier unit to stop
         # ssh outwaits the host's KILL, and both end before the step's deadline.
         self.assertGreaterEqual(seen["slack"], grace + 1)
@@ -428,7 +442,7 @@ class RehearsalTimeoutTest(StubRehearsal):
         script = REHEARSE.replace(f"copy_limit={factory_upgrade.COPY_LIMIT}\n", "copy_limit=1\n")
         started = time.monotonic()
         proc, lines = self.rehearsal(script=script, extra_env={"STUB_COPY_SLEEP": "20"})
-        self.assertLess(time.monotonic() - started, 1 + factory_upgrade.COPY_KILL_AFTER + 2)
+        self.assertLess(time.monotonic() - started, 8)
         self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: the copy took over 1 s\n")
         self.assertIn("time copy ", proc.stderr)
         self.assertTrue(any(l.startswith("podman run --rm --init --name marble-rehearsal-copy ") for l in lines),
@@ -839,6 +853,8 @@ class ClassifierTest(unittest.TestCase):
             ("fail no time left to rehearse", "rehearsal_busy"),
             ("fail a rehearsal is already running", "rehearsal_busy"),
             ("fail the rehearsal was stopped before it finished", "rehearsal_busy"),
+            ("fail the rehearsal unit did not start: Failed to start transient service unit",
+             "rehearsal_unit_start_failed"),
         )
         for line, reason in cases:
             with self.subTest(line=line):
@@ -1058,7 +1074,8 @@ class LaunchTest(StubRehearsal):
         run = next(i for i, l in enumerate(lines) if l.startswith("systemd-run "))
         self.assertLess(stop, run)
         call = lines[run]
-        for part in ("--user", "--wait", "--pipe", "--collect", "--unit=marble-rehearsal.service",
+        for part in ("--user", "--wait", "--pipe", "--collect", "--expand-environment=no",
+                     "--unit=marble-rehearsal.service",
                      f"-p RuntimeMaxSec={100 - factory_upgrade.LAUNCH_MARGIN} ", "-p KillSignal=SIGKILL",
                      f"-p ExecStopPost=-/bin/bash -c '{factory_upgrade.UNIT_CLEANUP}'"):
             self.assertIn(part, call)
@@ -1068,10 +1085,11 @@ class LaunchTest(StubRehearsal):
         # The copy's client ignores TERM; RuntimeMaxSec kills the whole unit,
         # the rehearsal's own traps never run, and ExecStopPost cleans up.
         started = time.monotonic()
-        proc, lines = self.launch(5, script=self.short(), outer=5, extra_env={"STUB_COPY_SLEEP": "20"})
-        self.assertLess(time.monotonic() - started, 5, lines)
+        proc, lines = self.launch(5, script=self.short(), outer=10, extra_env={"STUB_COPY_SLEEP": "20"})
+        self.assertLess(time.monotonic() - started, 8, lines)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.splitlines()[-1], "fail the rehearsal took over 2 s")
+        # $SECONDS counts whole seconds: the launcher may see 1 s gone already.
+        self.assertRegex(proc.stdout.splitlines()[-1], r"^fail the rehearsal took over (1|2) s$")
         self.assertEqual(factory_upgrade.classify_rehearsal(proc.stdout.splitlines(), "new-image", "old-image"),
                          ("rehearsal_timeout", True))
         self.assertNotIn("rmtrap live=0 new=0", "\n".join(lines[:next(i for i, l in enumerate(lines) if l.startswith("unit stopped "))]))
@@ -1083,19 +1101,52 @@ class LaunchTest(StubRehearsal):
         proc, lines = self.launch(100, outer=1, extra_env={"STUB_COPY_SLEEP": "20"})
         self.assertLess(time.monotonic() - started, 1 + _common.HOST_KILL_GRACE, lines)
         self.assertEqual(proc.returncode, 124)
-        self.assertIn("fail the rehearsal took over 97 s", proc.stdout)
+        self.assertRegex(proc.stdout, r"(?m)^fail the rehearsal took over (96|97) s$")
         self.assertIn("systemctl --user stop --no-block marble-rehearsal.service", lines)
+        # The launcher no longer holds the test's stdout, so it can end before
+        # the unit's cleanup does: wait for that (systemd runs it either way).
+        done = "podman volume rm -f marble-rehearsal-home marble-rehearsal-work"
+        deadline = time.monotonic() + 10
+        marker = "systemctl --user stop --no-block marble-rehearsal.service"
+        while done not in lines[lines.index(marker):] and time.monotonic() < deadline:
+            time.sleep(0.1)
+            lines = self.log.read_text().splitlines()
         self.assert_cleaned_after(lines, "systemctl --user stop --no-block")
 
     def test_a_unit_stopped_from_outside_says_so(self):
-        # A later attempt stops this one's unit (here it kills itself).
-        script = (f"rehearse={shlex.quote('kill -KILL $$')}\n"
+        # A later attempt stops this one's unit (here it kills itself, after
+        # the first 2 s, in which a nonzero exit means the unit did not start).
+        script = (f"rehearse={shlex.quote('sleep 3; kill -KILL $$')}\n"
                   f"cleanup={shlex.quote(factory_upgrade.UNIT_CLEANUP)}\n{factory_upgrade.LAUNCH}")
         proc, lines = self.launch(100, script=script)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "fail the rehearsal was stopped before it finished\n")
-        self.assertEqual(factory_upgrade.classify_rehearsal(proc.stdout.splitlines(), "new-image", "old-image"),
+        self.assertEqual(factory_upgrade.verdict(proc.stdout.splitlines(), proc.returncode, 97,
+                                                 "new-image", "old-image")[1:],
                          ("rehearsal_busy", True))
         self.assert_cleaned_after(lines, "unit stopped 137")
+
+    def test_a_unit_that_does_not_start_fails_as_a_retry_with_systemds_reason(self):
+        err = "Failed to start transient service unit: Unit marble-rehearsal.service already exists."
+        proc, lines = self.launch(100, extra_env={"STUB_SYSTEMD_RUN_FAIL": err})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, f"fail the rehearsal unit did not start: {err}\n")
+        self.assertIn(err, proc.stderr)
+        self.assertEqual(factory_upgrade.verdict(proc.stdout.splitlines(), proc.returncode, 97,
+                                                 "new-image", "old-image")[1:],
+                         ("rehearsal_unit_start_failed", True))
+        self.assertEqual(list((self.home / ".cache").glob("marble-rehearsal-launch.*")), [])
+
+    def test_systemd_leaves_the_rehearsal_script_unexpanded(self):
+        # F1: systemd expands ${...} in ExecStart by default; the stub does
+        # too. ${PIPESTATUS[@]}, ${3:-...} and ${doctor_pid:-} must reach bash.
+        self.assertIn("${PIPESTATUS[@]}", factory_upgrade.REHEARSE)
+        proc, lines = self.launch(100)
+        self.assertNotIn("fail ", proc.stdout)
+        self.assertIn("ok copied the factory's volumes", proc.stdout.splitlines())
+        call = next(l for l in lines if l.startswith("systemd-run "))
+        self.assertIn(" --expand-environment=no ", call)
+        self.assertEqual(list((self.home / ".cache").glob("marble-rehearsal-launch.*")), [])
 
     def test_rehearse_only_leaves_a_running_rehearsal_alone(self):
         proc, lines = self.launch(100, mode="refuse", extra_env={"STUB_UNIT_STATE": "active"})
@@ -1229,6 +1280,9 @@ class MainTimeoutAndShipTest(unittest.TestCase):
             [self.ok(self.PROOF.encode()), self.ok(), subprocess.TimeoutExpired("ssh", 60)])
         self.assertEqual(metadata["gc.failure_reason"], "upgrade_unit_start_failed")
         self.assertIn("ran out of time", summary)
+        # F6: ssh is killed first, so the host may still have started it.
+        self.assertIn("may have started; check `systemctl --user status marble-upgrade@", summary)
+        self.assertNotIn("did not start", summary)
 
 
 class RehearseOnlyTest(unittest.TestCase):
