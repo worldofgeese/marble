@@ -1,0 +1,155 @@
+{
+ "_note": "Trimmed read-only answers from the live Tdarr 3.12 server on mother, 2026-12-12 (zv28.11). No secrets. mother_gate is the gate script output from mother (read-only).",
+ "table1": {
+  "array": [],
+  "totalCount": 0
+ },
+ "table2": {
+  "array": [
+   {
+    "_id": "/media/tv/Merlin/Season 4/Merlin.-.S04E06.-.A.Servant.of.Two.Masters.Bluray-1080p.mp4",
+    "file": "/media/tv/Merlin/Season 4/Merlin.-.S04E06.-.A.Servant.of.Two.Masters.Bluray-1080p.mp4",
+    "DB": "tv_lib",
+    "TranscodeDecisionMaker": "Transcode success",
+    "HealthCheck": "Queued",
+    "lastTranscodeDate": 1797060660533,
+    "file_size": 1594.9477472305298,
+    "statSync": {
+     "mtimeMs": 1797060655013.9883,
+     "ctimeMs": 1797060660411.079,
+     "nlink": 1
+    },
+    "oldSize": 0.9550212435424328,
+    "newSize": 1.5575661594048142,
+    "container": "mp4",
+    "bumped": false
+   }
+  ],
+  "totalCount": 6647
+ },
+ "table3": {
+  "array": [
+   {
+    "_id": "/media/tv/Big Love/Season 4/Big.Love.-.S04E08.-.Next.Ticket.Out.WEBDL-1080p.mkv",
+    "file": "/media/tv/Big Love/Season 4/Big.Love.-.S04E08.-.Next.Ticket.Out.WEBDL-1080p.mkv",
+    "DB": "tv_lib",
+    "TranscodeDecisionMaker": "Transcode error",
+    "HealthCheck": "Queued",
+    "lastTranscodeDate": 1797016389460,
+    "file_size": 540.2357177734375,
+    "statSync": {
+     "mtimeMs": 1797016282986.6716,
+     "ctimeMs": 1797016338571.632,
+     "nlink": 1
+    },
+    "oldSize": 0.5275739431381226,
+    "newSize": 0,
+    "container": "mkv",
+    "bumped": false,
+    "transcodeErrorReason": "H264 QSV 8-bit AAC Direct Play: Failed to install import-fresh@3.3.1 (exit code: 254)"
+   },
+   {
+    "_id": "/media/tv/Buffy the Vampire Slayer/Season 7/Buffy.the.Vampire.Slayer.-.S07E22.-.Chosen.HDTV-720p.mkv",
+    "file": "/media/tv/Buffy the Vampire Slayer/Season 7/Buffy.the.Vampire.Slayer.-.S07E22.-.Chosen.HDTV-720p.mkv",
+    "DB": "tv_lib",
+    "TranscodeDecisionMaker": "Transcode error",
+    "HealthCheck": "Queued",
+    "lastTranscodeDate": 1797002957761,
+    "file_size": 359.7393741607666,
+    "statSync": {
+     "mtimeMs": 1593880554000.0,
+     "ctimeMs": 1797002882596.9773,
+     "nlink": 1
+    },
+    "oldSize": 0.35130798257887363,
+    "newSize": 0,
+    "container": "mkv",
+    "bumped": false,
+    "transcodeErrorReason": "H264 QSV 8-bit AAC Direct Play: Failed to install import-fresh@3.3.1 (exit code: 254)"
+   },
+   {
+    "_id": "/media/tv/Big Love/Season 3/Big.Love.-.S03E10.-.Sacrament.WEBDL-1080p.mkv",
+    "file": "/media/tv/Big Love/Season 3/Big.Love.-.S03E10.-.Sacrament.WEBDL-1080p.mkv",
+    "DB": "tv_lib",
+    "TranscodeDecisionMaker": "Transcode error",
+    "HealthCheck": "Queued",
+    "lastTranscodeDate": 1796991112837,
+    "file_size": 424.7063512802124,
+    "statSync": {
+     "mtimeMs": 1796988677509.2417,
+     "ctimeMs": 1796988721269.017,
+     "nlink": 1
+    },
+    "oldSize": 0.4147522961720824,
+    "newSize": 0,
+    "container": "mkv",
+    "bumped": false,
+    "transcodeErrorReason": "H264 QSV 8-bit AAC Direct Play: Failed to install import-fresh@3.3.1 (exit code: 254)"
+   }
+  ],
+  "totalCount": 7
+ },
+ "file": {
+  "_id": "/media/movies/28 Days Later (2002)/28.Days.Later.2002.Bluray-1080p.mp4",
+  "file": "/media/movies/28 Days Later (2002)/28.Days.Later.2002.Bluray-1080p.mp4",
+  "DB": "movies_lib",
+  "TranscodeDecisionMaker": "Transcode success",
+  "HealthCheck": "Queued",
+  "lastTranscodeDate": 1782057175068,
+  "file_size": 2899.5437574386597,
+  "statSync": {
+   "mtimeMs": 1782057163146.2583,
+   "ctimeMs": 1782057172287.465
+  },
+  "oldSize": 7.948290470987558,
+  "newSize": 2.831585700623691,
+  "container": "mp4",
+  "bumped": false
+ },
+ "nodes": {
+  "3XH8uXT": {
+   "_id": "3XH8uXT",
+   "nodeName": "LovingKypris",
+   "nodePaused": false,
+   "workerLimits": {
+    "healthcheckcpu": 0,
+    "healthcheckgpu": 0,
+    "transcodecpu": 1,
+    "transcodegpu": 2
+   },
+   "workers": {
+    "jaded-jay": {
+     "_id": "jaded-jay",
+     "workerType": "transcodegpu",
+     "idle": false,
+     "file": "/media/tv/Buffy the Vampire Slayer/Season 4/Buffy.the.Vampire.Slayer.-.S04E02.-.Living.Conditions.HDTV-1080p.mkv",
+     "percentage": 17.16,
+     "status": "Processing",
+     "ETA": "0:09:14"
+    },
+    "tan-teal": {
+     "_id": "tan-teal",
+     "workerType": "transcodegpu",
+     "idle": false,
+     "file": "/media/tv/Merlin/Season 4/Merlin.-.S04E08.-.Lamia.Bluray-1080p.mkv",
+     "percentage": 20.82,
+     "status": "Processing",
+     "ETA": "0:09:24"
+    }
+   }
+  },
+  "5Iwpdnc": {
+   "_id": "5Iwpdnc",
+   "nodeName": "InternalNode",
+   "nodePaused": false,
+   "workerLimits": {
+    "healthcheckcpu": 0,
+    "healthcheckgpu": 0,
+    "transcodecpu": 0,
+    "transcodegpu": 0
+   },
+   "workers": {}
+  }
+ },
+ "mother_gate": "@@load\n3.94 3.00 3.25 1/1468 15066\n@@df\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9582976000 7287563264      57% /volume1\n@@cache\n107277676\t/volume1/video/tdarr-cache\n@@snaplist\nThere has 0 snapshots of share [video]\n@@snaptask\n            State: [disabled]\n@@jellyfin\ntrue 30932\n@@media\n@@end\n"
+}

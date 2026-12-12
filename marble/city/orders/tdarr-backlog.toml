@@ -1,0 +1,13 @@
+# Marble's Tdarr backlog controller (bead home-manager-zv28.11): every 15
+# minutes, feed a few files of the census backlog to Tdarr by explicit ID, and
+# only when Tdarr is idle, nobody plays in Jellyfin, it is outside 04:00-06:30
+# Copenhagen time and the NAS has load, space and cache room. A script with no
+# model. Its calls are short: a few Tdarr reads (10 s each), two ssh calls to
+# mother (30 s each) and a few mails (20 s each), all cut to the order's
+# deadline. Pause and resume: docs/runbooks/marble.md, "Tdarr backlog".
+[order]
+description = "Feed the census backlog to Tdarr in small, gated batches"
+trigger = "cooldown"
+interval = "15m"
+exec = "assets/tdarr-backlog.py"
+timeout = "120s"
