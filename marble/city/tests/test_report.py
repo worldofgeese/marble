@@ -63,6 +63,7 @@ class TestFailing(unittest.TestCase):
         steps = [{"metadata": {"marble.step": "freshness", "gc.outcome": "pass",
                                "marble.freshness_errors": 0, "marble.freshness_warnings": 1}}]
         self.assertEqual(report.failing({}, steps), [])
+
     def test_freshness_warnings_are_shown_in_the_report(self):
         """The Report lists freshness warnings from freshness.json."""
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as d:
@@ -73,6 +74,30 @@ class TestFailing(unittest.TestCase):
                 "Freshness warnings: openclaw-gateway.service: its local image is not known."])
             (Path(d) / "freshness" / "freshness.json").write_text(json.dumps({"warnings": []}))
             self.assertEqual(report.freshness_warning_lines(d), [])
+
+    def test_the_report_mail_carries_the_freshness_warnings(self):
+        """main() puts the warnings of freshness.json in the Report body."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pass_dir = Path(tmp)
+            (pass_dir / "freshness").mkdir()
+            (pass_dir / "freshness" / "freshness.json").write_text(json.dumps(
+                {"warnings": ["openclaw-gateway.service: its local image is not known"]}))
+            root = {"id": "ma-warn", "metadata": {"marble.model": "m", "gc.outcome": "pass"}}
+            steps = [{"metadata": {"marble.step": "deploy", "marble.result": "applied",
+                                   "marble.change": "c1", "marble.title": "Quiet the timer"},
+                      "notes": "log-noise: Quiet the timer.", "close_reason": ""}]
+            with patch.object(report, "bd_json", side_effect=[[root], steps, []]), \
+                 patch.object(report, "mail") as mail, \
+                 patch.object(report, "done"), \
+                 patch.object(report, "previous_verdict", return_value=(False, None)), \
+                 patch.object(report, "ranking_line", lambda *a, **k: None), \
+                 patch.object(report, "PASS", "ma-warn"), \
+                 patch.object(report, "PASS_DIR", pass_dir):
+                report.main()
+        body = mail.call_args_list[0][0][1]
+        self.assertIn("Freshness warnings: openclaw-gateway.service: its local image is not known.",
+                      body.splitlines())
+
     def test_freshness_invalid_count(self):
         """failing handles invalid freshness error count."""
         root_meta = {}

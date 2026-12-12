@@ -64,12 +64,13 @@ podman ps -a --format '{{.ImageID}}' </dev/null | sort -u > "$d/ids"
 xargs podman image inspect < "$d/ids" > "$d/images.json" 2>/dev/null || echo '[]' > "$d/images.json"
 tar -C "$d" -cf - autoupdate.json autoupdate.err autoupdate.exit containers.json images.json
 """
-# The dry-run alone, for the one retry after exit 125. SECONDS is its limit.
+# The dry-run alone, for the one retry after exit 125. SECONDS is its limit;
+# a podman that ignores TERM is killed 5 s later.
 RETRY_AUTOUPDATE = r"""
 set -u
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-timeout SECONDS podman auto-update --dry-run --format json </dev/null > "$d/autoupdate.json" 2> "$d/autoupdate.err"
+timeout -k 5 SECONDS podman auto-update --dry-run --format json </dev/null > "$d/autoupdate.json" 2> "$d/autoupdate.err"
 echo $? > "$d/autoupdate.exit"
 tar -C "$d" -cf - autoupdate.json autoupdate.err autoupdate.exit
 """
@@ -128,6 +129,11 @@ STARTED = time.time()
 AFTER_RETRY_RESERVE = 90
 RETRY_MIN_SECONDS = 30
 HOST_OVERHEAD = 10  # ssh and tar around the retried dry-run
+RETRY_KILL_GRACE = 5  # the -k of the retried dry-run's timeout
+DRY_RUN_SECONDS = 150  # the first dry-run's limit, in GATHER
+# A dry-run that hit the registry's rate limit is not retried: a retry only
+# spends more of the allowance.
+RATE_LIMITED = re.compile(r"toomanyrequests|\b429\b|rate limit", re.I)
 
 errors = []
 
@@ -165,53 +171,144 @@ def read_autoupdate(files):
     return entries, (files.get("autoupdate.exit") or "").strip() or "?", lines
 
 
+def retry_wanted(exit_code, failures, lines):
+    """Whether a first dry-run is worth one retry: podman's own error (exit
+    125) with at least one real failure, and no rate limit in its stderr."""
+    return (exit_code == "125" and bool(failures)
+            and not any(RATE_LIMITED.search(line) for line in lines))
+
+
 def retry_autoupdate():
-    """The dry-run run once more, inside the step's deadline with time kept for
-    the rest of the step, or None when that leaves too little time."""
-    left = step_deadline() - time.time() - AFTER_RETRY_RESERVE - HOST_OVERHEAD
-    seconds = int(min(150, left))
+    """(answer, status, limit) of the dry-run run once more, inside the step's
+    deadline with time kept for the rest of the step. answer is None when the
+    retry was skipped or failed; status says which, or is the retry's exit
+    code. A failed retry is an error, never a crash."""
+    left = (step_deadline() - time.time() - AFTER_RETRY_RESERVE
+            - HOST_OVERHEAD - RETRY_KILL_GRACE)
+    seconds = int(min(DRY_RUN_SECONDS, left))
     if seconds < RETRY_MIN_SECONDS:
-        return None
-    proc = host(RETRY_AUTOUPDATE.replace("SECONDS", str(seconds)),
-                timeout=seconds + HOST_OVERHEAD)
+        return None, "skipped: deadline", seconds
+    try:
+        proc = host(RETRY_AUTOUPDATE.replace("SECONDS", str(seconds)),
+                    timeout=seconds + RETRY_KILL_GRACE + HOST_OVERHEAD)
+    except subprocess.TimeoutExpired:
+        errors.append(f"the dry-run retry timed out after {seconds} s;"
+                      " the first run's answer is kept")
+        return None, "timed out", seconds
     if proc.returncode != 0 or not proc.stdout:
-        return None
+        errors.append(f"the dry-run retry failed (ssh exit {proc.returncode}): "
+                      f"{proc.stderr.decode(errors='replace').strip()[-200:] or 'no answer'};"
+                      " the first run's answer is kept")
+        return None, f"failed: ssh exit {proc.returncode}", seconds
+    before = len(errors)
     files = safe_untar(proc.stdout, "the dry-run retry")
-    return read_autoupdate(files) if "autoupdate.exit" in files else None
+    if "autoupdate.exit" not in files:
+        if len(errors) == before:
+            errors.append("the dry-run retry gave no exit code; the first run's answer is kept")
+        return None, "failed: unreadable answer", seconds
+    answer = read_autoupdate(files)
+    return answer, answer[1], seconds
 
 
-def names(line, entry):
-    """Whether a stderr line names a dry-run entry, by container ID or image."""
+def image_named(line, image):
+    """Whether a stderr line names an image as a whole word:
+    docker.io/x/r:latest is not named by docker.io/x/r:latest-alpine."""
+    return bool(image) and re.search(
+        r"(?<![\w./:@-])" + re.escape(image) + r"(?=:\s|[\s\"',;)]|$)", line) is not None
+
+
+def named_by(line, entries):
+    """The indexes of the entries a stderr line names: by container ID when it
+    holds one, else by image."""
+    by_id = [i for i, u in enumerate(entries)
+             if (u.get("ContainerID") or "")[:12] and u["ContainerID"][:12] in line]
+    return by_id or [i for i, u in enumerate(entries) if image_named(line, u.get("Image") or "")]
+
+
+def unit_name(entry):
     cid = (entry.get("ContainerID") or "")[:12]
-    image = entry.get("Image") or ""
-    return bool((cid and cid in line) or (image and image in line))
+    return (entry.get("Unit") or entry.get("ContainerName") or entry.get("Image")
+            or (f"container {cid}" if cid else "a container"))
 
 
-def autoupdate_problems(entries, exit_code, lines):
-    """(failures, warnings) of one dry-run. A failing unit counts once, however
-    many lines name it. A failed command counts once more only when no failing
-    unit explains it. A local-policy unit whose image is not known is a warning:
-    nothing is pulled for it, and its build unit makes the image again."""
+def autoupdate_problems(entries, exit_code, lines, limit=DRY_RUN_SECONDS):
+    """(failures, missing) of one dry-run; missing maps a unit to its local
+    image. A failing unit counts once, however many lines name it. The command
+    counts once more when lines that name no unit are left that no failing unit
+    took as its message. A local-policy unit is missing, not failed, when every
+    line that names it says its image is not known: nothing is pulled for it,
+    and its build unit makes the image again."""
     failed = [u for u in entries if u.get("Updated") == "failed"]
-    unmatched = [line for line in lines if not any(names(line, u) for u in failed)]
-    failures, warnings = {}, {}
-    for u in failed:
-        unit = u.get("Unit") or u.get("ContainerName") or u.get("Image") or "a container"
-        said = [line for line in lines if names(line, u)]
-        if u.get("Policy") == "local" and any("image not known" in line for line in said):
-            warnings.setdefault(unit, f"{unit}: its local image {u.get('Image')} is not known;"
-                                      " its build unit will make the image again")
-        else:
-            failures.setdefault(unit, f"{unit}: " + ("; ".join(said or unmatched[:3])[-300:]
-                                                     or "its update check failed"))
+    said = [[] for _ in failed]
+    unmatched = []
+    for line in lines:
+        hit = named_by(line, failed)
+        for i in hit:
+            said[i].append(line)
+        if not hit:
+            unmatched.append(line)
+    failures, missing = {}, {}
+    took_unmatched = False
+    for u, own in zip(failed, said):
+        unit = unit_name(u)
+        if u.get("Policy") == "local" and own and all("image not known" in line for line in own):
+            missing.setdefault(unit, u.get("Image") or "unknown")
+            continue
+        if unit in failures:
+            continue
+        took_unmatched = took_unmatched or (not own and bool(unmatched))
+        failures[unit] = f"{unit}: " + ("; ".join(own or unmatched[:3])[-300:]
+                                       or "its update check failed")
     out = list(failures.values())
-    if not entries or (exit_code != "0" and not failures and (unmatched or not warnings)):
-        what = ("gave no answer" + (" within 150 s" if exit_code == "124" else f" (exit {exit_code})")
+    if not entries or (exit_code != "0" and ((unmatched and not took_unmatched)
+                                             or (not failures and not missing))):
+        what = ("gave no answer" + (f" within {limit} s" if exit_code == "124" else f" (exit {exit_code})")
                 if not entries else f"failed (exit {exit_code})")
         shown = lines if not entries else unmatched
         out.insert(0, f"podman auto-update --dry-run {what}"
                    + (": " + "; ".join(shown[:10])[-600:] if shown else ""))
-    return out, list(warnings.values())
+    return out, missing
+
+
+def previous_freshness():
+    """freshness.json of the newest earlier pass that ran this step, by the
+    file's mtime, as survey.pass_history orders its passes; {} when there is
+    none or its file cannot be read: then nothing is known about it."""
+    found = []
+    for path in PASS_DIR.parent.glob("*/freshness/freshness.json"):
+        if path.parent.parent.name == PASS_DIR.name:
+            continue
+        try:
+            found.append((path.stat().st_mtime, str(path)))
+        except OSError:
+            continue
+    if not found:
+        return {}
+    try:
+        data = json.loads(Path(max(found)[1]).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def local_image_problems(missing, before, this_pass):
+    """(failures, warnings, local_missing) for the local images not known. A
+    unit missing in the previous pass too fails now, with the pass since which
+    it has been missing; a newly missing one is a warning. local_missing maps
+    each unit to that first pass, for the next pass to read."""
+    before = before if isinstance(before, dict) else {}
+    failures, warnings, since_of = [], [], {}
+    for unit, image in missing.items():
+        since = before.get(unit)
+        if isinstance(since, str) and since:
+            failures.append(f"{unit}: its local image {image} has not been known since pass"
+                            f" {since}; its build unit has not made it again")
+        else:
+            since = this_pass
+            warnings.append(f"{unit}: its local image {image} is not known;"
+                            " its build unit will make the image again")
+        since_of[unit] = since
+    return failures, warnings, since_of
 
 
 def shape(tag):
@@ -255,11 +352,13 @@ def docker_hub(image):
     return "/" not in name or name.startswith("docker.io/")
 
 
-def floating_lookup_cap(hub_units, hub_exact_tag_repos):
+def floating_lookup_cap(hub_units, hub_exact_tag_repos, gathers=1):
     """The candidate manifests one pass may read. Two passes of this size must
     fit Docker Hub's 6 h allowance together with their gathers; exhausting it
-    would make `podman auto-update` itself fail and report nothing."""
-    spent_by_two_gathers = 2 * (hub_units + hub_exact_tag_repos)
+    would make `podman auto-update` itself fail and report nothing. gathers is
+    the dry-runs this pass made (two when it retried); the next pass is
+    counted with one."""
+    spent_by_two_gathers = (gathers + 1) * hub_units + 2 * hub_exact_tag_repos
     return max(0, min(FLOATING_LOOKUP_MAX,
                       (DOCKER_HUB_PULLS_PER_6H - REGISTRY_READ_MARGIN
                        - spent_by_two_gathers) // 2))
@@ -489,8 +588,12 @@ def inspect_candidates(refs):
     so a slow registry cannot push the step past STEP_TIMEOUT (270 s)."""
     if not refs:
         return {}
-    proc = host(with_args(INSPECT, refs),
-                timeout=min(60 + 15 * len(refs), 90))
+    try:
+        proc = host(with_args(INSPECT, refs),
+                    timeout=min(60 + 15 * len(refs), 90))
+    except subprocess.TimeoutExpired:
+        errors.append("the registry lookups ran out of time")
+        return {}
     if proc.returncode != 0:
         errors.append(f"the registry lookups exited {proc.returncode}: "
                       f"{proc.stderr.decode(errors='replace').strip()[-200:]}")
@@ -517,7 +620,7 @@ def running_digest(repo, local):
     return None
 
 
-def floating_updates(pending, containers, images, sources, exact_tag_repos=()):
+def floating_updates(pending, containers, images, sources, exact_tag_repos=(), gathers=1):
     """One freshness entry per pending AutoUpdate=registry unit, with the
     running and candidate versions, the candidate digest and release notes."""
     def norm(ref):
@@ -553,7 +656,8 @@ def floating_updates(pending, containers, images, sources, exact_tag_repos=()):
     # that cannot afford every lookup does not starve the same tail each time.
     needed.sort(key=lambda image: cached_at(cache, image))
     cap = floating_lookup_cap(sum(1 for image in wanted if docker_hub(image)),
-                              sum(1 for repo in exact_tag_repos if docker_hub(repo)))
+                              sum(1 for repo in exact_tag_repos if docker_hub(repo)),
+                              gathers)
     held_back = needed[cap:]
     needed = needed[:cap]
     if held_back:
@@ -773,7 +877,10 @@ def render_release_notes(releases):
 
 
 def main():
-    proc = host(GATHER, timeout=200)
+    try:
+        proc = host(GATHER, timeout=200)
+    except subprocess.TimeoutExpired:
+        done("fail", "Freshness failed: the host query ran out of time.")
     if proc.returncode != 0:
         done("fail", f"Freshness failed: the host query exited {proc.returncode}: "
                      f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
@@ -784,15 +891,21 @@ def main():
     containers = json.loads(files["containers.json"])
     images = {i["Id"]: i for i in json.loads(files["images.json"] or "[]")}
     autoupdate, au_exit, au_lines = read_autoupdate(files)
-    au_exits = [au_exit]
-    # Exit 125 is podman's own error, often one container's: run it once more.
-    if au_exit == "125":
-        again = retry_autoupdate()
-        if again is not None:
-            autoupdate, au_exit, au_lines = again
-        au_exits.append(au_exit if again is not None else "not retried")
-    au_failures, warnings = autoupdate_problems(autoupdate, au_exit, au_lines)
-    errors[0:0] = au_failures
+    au_exits, au_limit, gathers, first_err = [au_exit], DRY_RUN_SECONDS, 1, None
+    # Exit 125 is podman's own error, often one container's: run it once more,
+    # but only when it failed for real and not on the registry's rate limit.
+    if retry_wanted(au_exit, autoupdate_problems(autoupdate, au_exit, au_lines)[0], au_lines):
+        again, status, seconds = retry_autoupdate()
+        au_exits.append(status)
+        if status != "skipped: deadline":
+            gathers, first_err = 2, au_lines
+        # A retry with no entries keeps the first run's answer.
+        if again is not None and again[0]:
+            (autoupdate, au_exit, au_lines), au_limit = again, seconds
+    au_failures, missing = autoupdate_problems(autoupdate, au_exit, au_lines, au_limit)
+    still_missing, warnings, local_missing = local_image_problems(
+        missing, previous_freshness().get("local_missing"), _common.PASS)
+    errors[0:0] = au_failures + still_missing
 
     pending = [u for u in autoupdate if u.get("Updated") == "pending"]
     failed_checks = [u for u in autoupdate if u.get("Updated") == "failed"]
@@ -823,8 +936,12 @@ def main():
                    | set(holds.repos_needed(held)))
     tags = {}
     if repos:
-        listed = host(with_args(LIST_TAGS, repos), timeout=200)
-        lf = safe_untar(listed.stdout, "the tag lists") if listed.stdout else {}
+        try:
+            listed = host(with_args(LIST_TAGS, repos), timeout=200)
+        except subprocess.TimeoutExpired:
+            errors.append("the tag lists ran out of time")
+            listed = None
+        lf = safe_untar(listed.stdout, "the tag lists") if listed and listed.stdout else {}
         for key, repo in ((k, v) for k, v in lf.items() if k.endswith(".repo")):
             stem = key[:-5]
             try:
@@ -873,7 +990,8 @@ def main():
     for t in tools:
         releases += t["skipped"]
 
-    floating, floating_notes = floating_updates(pending, containers, images, load_sources(), repos)
+    floating, floating_notes = floating_updates(pending, containers, images, load_sources(), repos,
+                                                gathers)
     releases += floating_notes
     seen, unique = set(), []
     for r in releases:
@@ -886,6 +1004,8 @@ def main():
     report = {"pass": _common.PASS, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
               "pending_digests": pending, "failed_checks": failed_checks,
               "autoupdate_exits": au_exits, "warnings": warnings,
+              "local_missing": local_missing,
+              **({"autoupdate_first_err": first_err} if first_err is not None else {}),
               "floating": floating,
               "exact_tags": sorted(exact_tags.values(), key=lambda p: p["image"]),
               "holds": held,

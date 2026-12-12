@@ -4,12 +4,15 @@ replayed from a recorded fixture; nothing here touches the network."""
 import importlib.util
 import io
 import json
+import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -105,6 +108,8 @@ class FloatingFreshness(unittest.TestCase):
             mock.patch.object(freshness, "build_units", lambda: []),
             mock.patch.object(freshness, "marble_tools", lambda: []),
             mock.patch.object(freshness._common, "PASS", "scratch"),
+            # The step's clock starts with each test, not when the suite imported it.
+            mock.patch.object(freshness, "STARTED", time.time()),
         ]
         for p in patchers:
             p.start()
@@ -611,16 +616,24 @@ class FloatingFreshness(unittest.TestCase):
                    b"openclaw-gateway:latest: image not known\n")
 
     def dry_runs(self, *answers):
-        """A host whose dry-runs answer in turn with (entries, exit, stderr)."""
+        """A host whose dry-runs answer in turn with (entries, exit, stderr). An
+        answer that is an exception is raised; a CompletedProcess is returned."""
         answers = list(answers)
         self.dry_run_timeouts = []
+        self.dry_run_scripts = []
         fake = self.host
 
         def host(script, timeout=180):
             if "podman auto-update" not in script:
                 return fake(script, timeout)
             self.dry_run_timeouts.append(timeout)
-            entries, code, err = answers.pop(0)
+            self.dry_run_scripts.append(script)
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            if isinstance(answer, subprocess.CompletedProcess):
+                return answer
+            entries, code, err = answer
             files = {"autoupdate.json": json.dumps(entries).encode(),
                      "autoupdate.err": err, "autoupdate.exit": code.encode()}
             if "podman ps" in script:
@@ -636,7 +649,7 @@ class FloatingFreshness(unittest.TestCase):
                      Image="docker.io/example/gateway:latest")
         err = (b"Error: checking image updates for container e819f4b10672327919e8f786"
                b"0b3ab0599d07a6fc8022b4b535d60597f6bfb60b: docker.io/example/gateway:latest:"
-               b" toomanyrequests\n")
+               b" manifest unknown\n")
         self.dry_runs(([entry], "125", err), ([entry], "125", err))
         report = self.run_step()
 
@@ -646,10 +659,14 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(report["autoupdate_exits"], ["125", "125"])
 
     def test_a_local_image_that_is_not_known_is_a_warning(self):
-        """A local-policy image with no tag is its build unit's, not a lookup failure."""
-        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR),
-                      ([self.GATEWAY], "125", self.GATEWAY_ERR))
+        """A local-policy image with no tag is its build unit's, not a lookup
+        failure, and a run with only warnings is not retried."""
+        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR))
         report = self.run_step()
+
+        self.assertEqual(len(self.dry_run_timeouts), 1)
+        self.assertEqual(report["autoupdate_exits"], ["125"])
+        self.assertEqual(report["local_missing"], {"openclaw-gateway.service": "scratch"})
 
         self.assertEqual(self.outcome, "pass")
         self.assertEqual(self.metadata["marble.freshness_errors"], 0)
@@ -725,13 +742,291 @@ class FloatingFreshness(unittest.TestCase):
         retry = self.dry_run_timeouts[1]
         self.assertLessEqual(retry, 150 - freshness.AFTER_RETRY_RESERVE)
         self.assertGreaterEqual(retry, freshness.RETRY_MIN_SECONDS)
+        # The ssh call outlasts the dry-run, its kill grace and the overhead.
+        limit = int(self.dry_run_scripts[1].split("timeout -k 5 ", 1)[1].split()[0])
+        self.assertEqual(retry, limit + 5 + freshness.HOST_OVERHEAD)
 
         with mock.patch.object(freshness._common, "DEADLINE", __import__("time").time() + 100):
             self.dry_runs(([], "125", b"Error: x\n"), ([ok], "0", b""))
             report = self.run_step()
         self.assertEqual(len(self.dry_run_timeouts), 1)
-        self.assertEqual(report["autoupdate_exits"], ["125", "not retried"])
+        self.assertEqual(report["autoupdate_exits"], ["125", "skipped: deadline"])
         self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+
+    # Review of ad075be (home-manager-832c.29): retry, counts and escalation.
+    OK = {"Unit": "a.service", "ContainerName": "a", "Image": "docker.io/x/a:latest",
+          "Policy": "registry", "Updated": "false"}
+
+    def failed(self, unit, image, cid="", policy="registry"):
+        return {"Unit": unit, "ContainerName": unit.split(".")[0], "ContainerID": cid,
+                "Image": image, "Policy": policy, "Updated": "failed"}
+
+    def test_a_rate_limited_dry_run_is_not_retried(self):
+        """A retry after toomanyrequests or 429 only spends more of the allowance."""
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        for err in (b"Error: docker.io/x/g:latest: toomanyrequests: slow down\n",
+                    b"Error: docker.io/x/g:latest: 429 Too Many Requests\n",
+                    b"Error: docker.io/x/g:latest: you have reached your pull rate limit\n"):
+            self.dry_runs(([entry], "125", err), ([self.OK], "0", b""))
+            report = self.run_step()
+            self.assertEqual(len(self.dry_run_timeouts), 1, err)
+            self.assertEqual(report["autoupdate_exits"], ["125"])
+            self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+
+    def test_a_retried_pass_spends_two_gathers_of_the_allowance(self):
+        """The lookup cap counts the dry-runs the pass really made."""
+        self.assertEqual(freshness.floating_lookup_cap(30, 0), 12)
+        self.assertEqual(freshness.floating_lookup_cap(30, 0, gathers=2), 0)
+        self.assertEqual(freshness.floating_lookup_cap(20, 5), 17)
+        self.assertEqual(freshness.floating_lookup_cap(20, 5, gathers=2), 7)
+        seen = []
+        real = freshness.floating_lookup_cap
+
+        def cap(*args):
+            seen.append(args)
+            return real(*args)
+        p = pending("p.service", "p", "docker.io/x/p:latest")
+        with mock.patch.object(freshness, "floating_lookup_cap", cap):
+            self.dry_runs(([], "125", b"Error: x\n"), ([p], "0", b""))
+            self.run_step()
+            self.dry_runs(([p], "0", b""))
+            self.run_step()
+            self.dry_runs(([], "125", b"Error: x\n"), ([p], "0", b""))
+            with mock.patch.object(freshness._common, "DEADLINE", time.time() + 100):
+                self.run_step()
+        self.assertEqual([a[2] for a in seen], [2, 1, 1])
+
+    def test_a_retry_that_times_out_keeps_the_first_answer(self):
+        """The retry's TimeoutExpired is an error, not a crash of the step."""
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        self.dry_runs(([entry], "125", b"Error: docker.io/x/g:latest: manifest unknown\n"),
+                      subprocess.TimeoutExpired("ssh", 60))
+        report = self.run_step()
+
+        self.assertEqual(self.outcome, "pass")
+        self.assertEqual(report["autoupdate_exits"], ["125", "timed out"])
+        self.assertEqual(report["failed_checks"], [entry])
+        self.assertEqual(len(report["errors"]), 2)
+        self.assertIn("g.service: Error: docker.io/x/g:latest: manifest unknown", report["errors"])
+        self.assertTrue(any("retry timed out" in e for e in report["errors"]))
+        self.assertEqual(report["autoupdate_first_err"],
+                         ["Error: docker.io/x/g:latest: manifest unknown"])
+
+    def test_a_retry_whose_ssh_fails_keeps_the_first_answer(self):
+        """An ssh failure of the retry is its own error, and says so in the
+        exits, even when some output came back."""
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        self.dry_runs(([entry], "125", b"Error: docker.io/x/g:latest: manifest unknown\n"),
+                      completed(stdout=tarbytes({"autoupdate.json": b"[]", "autoupdate.err": b"",
+                                                 "autoupdate.exit": b"0"}),
+                                returncode=255, stderr=b"ssh: connection refused"))
+        report = self.run_step()
+
+        self.assertEqual(report["autoupdate_exits"], ["125", "failed: ssh exit 255"])
+        self.assertEqual(report["failed_checks"], [entry])
+        self.assertTrue(any("retry failed (ssh exit 255): ssh: connection refused" in e
+                            for e in report["errors"]))
+        self.assertEqual(self.metadata["marble.freshness_errors"], 2)
+
+    def test_a_retry_with_an_unreadable_answer_keeps_the_first_answer(self):
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        self.dry_runs(([entry], "125", b"Error: docker.io/x/g:latest: manifest unknown\n"),
+                      completed(stdout=b"not a tar"))
+        report = self.run_step()
+
+        self.assertEqual(report["autoupdate_exits"], ["125", "failed: unreadable answer"])
+        self.assertEqual(report["failed_checks"], [entry])
+        self.assertTrue(any("the dry-run retry" in e for e in report["errors"]))
+
+    def test_a_retry_with_no_entries_keeps_the_first_answer(self):
+        """An empty retry does not throw away the first run's units."""
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        p = pending("p.service", "p", "docker.io/x/p:latest")
+        self.dry_runs(([entry, p], "125", b"Error: docker.io/x/g:latest: manifest unknown\n"),
+                      ([], "125", b"Error: worse\n"))
+        report = self.run_step()
+
+        self.assertEqual(report["autoupdate_exits"], ["125", "125"])
+        self.assertEqual(report["failed_checks"], [entry])
+        self.assertEqual([u["Unit"] for u in report["pending_digests"]], ["p.service"])
+        self.assertEqual(report["errors"][0], "g.service: Error: docker.io/x/g:latest: manifest unknown")
+
+    def test_exit_124_with_no_entries_says_it_ran_out_of_time(self):
+        self.dry_runs(([], "124", b""))
+        report = self.run_step()
+
+        self.assertEqual(report["errors"], ["podman auto-update --dry-run gave no answer within 150 s"])
+        self.assertEqual(report["autoupdate_exits"], ["124"])
+        out, _ = freshness.autoupdate_problems([], "124", [], 45)
+        self.assertEqual(out, ["podman auto-update --dry-run gave no answer within 45 s"])
+
+    def test_a_registry_failure_does_not_hide_an_error_that_names_no_unit(self):
+        """A line no failing unit took is one more failure, and is shown."""
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        err = b"Error: docker.io/x/g:latest: manifest unknown\nError: something else\n"
+        self.dry_runs(([entry], "125", err), ([entry], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 2)
+        self.assertEqual(report["errors"],
+                         ["podman auto-update --dry-run failed (exit 125): Error: something else",
+                          "g.service: Error: docker.io/x/g:latest: manifest unknown"])
+
+    def test_a_warning_and_a_registry_failure_in_one_run(self):
+        entry = self.failed("g.service", "docker.io/x/g:latest")
+        err = self.GATEWAY_ERR + b"Error: docker.io/x/g:latest: manifest unknown\n"
+        self.dry_runs(([self.GATEWAY, entry], "125", err), ([self.GATEWAY, entry], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(self.metadata["marble.freshness_warnings"], 1)
+        self.assertEqual(report["errors"], ["g.service: Error: docker.io/x/g:latest: manifest unknown"])
+        self.assertIn("openclaw-gateway.service", report["warnings"][0])
+
+    def test_two_failing_units_are_two_failures(self):
+        a = self.failed("a.service", "docker.io/x/a:latest")
+        b = self.failed("b.service", "docker.io/x/b:latest")
+        err = b"Error: docker.io/x/a:latest: denied\nError: docker.io/x/b:latest: denied\n"
+        self.dry_runs(([a, b], "125", err), ([a, b], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(report["errors"], ["a.service: Error: docker.io/x/a:latest: denied",
+                                            "b.service: Error: docker.io/x/b:latest: denied"])
+
+    def test_failing_units_with_no_name_count_once_each(self):
+        a = {"ContainerID": "aaaaaaaaaaaa1111", "Updated": "failed"}
+        b = {"ContainerID": "bbbbbbbbbbbb2222", "Updated": "failed"}
+        out, _ = freshness.autoupdate_problems(
+            [a, b], "125", ["Error: aaaaaaaaaaaa: no", "Error: bbbbbbbbbbbb: no"])
+        self.assertEqual(out, ["container aaaaaaaaaaaa: Error: aaaaaaaaaaaa: no",
+                               "container bbbbbbbbbbbb: Error: bbbbbbbbbbbb: no"])
+
+    def test_a_local_image_not_known_and_another_error_is_a_failure(self):
+        """The warning does not hide a different error for the same container."""
+        err = self.GATEWAY_ERR + b"Error: e819f4b10672: permission denied\n"
+        self.dry_runs(([self.GATEWAY], "125", err), ([self.GATEWAY], "125", err))
+        report = self.run_step()
+
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(report["warnings"], [])
+        self.assertIn("permission denied", report["errors"][0])
+        self.assertTrue(report["errors"][0].startswith("openclaw-gateway.service: "))
+
+    def test_an_image_is_named_only_as_a_whole_word(self):
+        """docker.io/x/r:latest-alpine does not name docker.io/x/r:latest."""
+        r = self.failed("r.service", "docker.io/x/r:latest")
+        alpine = self.failed("alpine.service", "docker.io/x/r:latest-alpine")
+        out, _ = freshness.autoupdate_problems(
+            [r, alpine], "125", ["Error: docker.io/x/r:latest-alpine: denied"])
+        self.assertEqual(out, ["r.service: its update check failed",
+                               "alpine.service: Error: docker.io/x/r:latest-alpine: denied"])
+        self.assertTrue(freshness.image_named('pulling "docker.io/x/r:latest"', "docker.io/x/r:latest"))
+        self.assertFalse(freshness.image_named("ghcr.io/docker.io/x/r:latest", "docker.io/x/r:latest"))
+
+    def test_a_line_names_a_unit_by_its_container_id_alone(self):
+        gateway_err = ("Error: checking image updates for container e819f4b10672: "
+                       "image not known")
+        _out, missing = freshness.autoupdate_problems([self.GATEWAY], "125", [gateway_err])
+        self.assertEqual(list(missing), ["openclaw-gateway.service"])
+
+    def test_a_line_names_a_unit_by_its_image_alone(self):
+        entry = dict(self.GATEWAY, ContainerID="")
+        _out, missing = freshness.autoupdate_problems(
+            [entry], "125", ["Error: localhost/openclaw-docker-openclaw-gateway:latest: image not known"])
+        self.assertEqual(list(missing), ["openclaw-gateway.service"])
+
+    def test_a_container_id_beats_a_shared_image(self):
+        """Two containers on one image: a line with one's ID is only that one's."""
+        image = "localhost/shared:latest"
+        a = self.failed("a.service", image, cid="aaaaaaaaaaaa1111", policy="local")
+        b = self.failed("b.service", image, cid="bbbbbbbbbbbb2222", policy="local")
+        out, missing = freshness.autoupdate_problems([a, b], "125", [
+            f"Error: container aaaaaaaaaaaa1111: {image}: image not known",
+            f"Error: container bbbbbbbbbbbb2222: {image}: permission denied"])
+        self.assertEqual(list(missing), ["a.service"])
+        self.assertEqual(out, [f"b.service: Error: container bbbbbbbbbbbb2222: {image}: permission denied"])
+
+    def write_pass(self, pass_id, data, age):
+        path = self.pass_dir.parent / pass_id / "freshness" / "freshness.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(data))
+        when = time.time() - age
+        os.utime(path, (when, when))
+
+    def test_a_local_image_missing_in_the_previous_pass_too_fails(self):
+        """A missing local image is a warning once; the next pass counts it."""
+        self.write_pass("gcg-1", {"local_missing": {"openclaw-gateway.service": "gcg-0"}}, 600)
+        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR))
+        report = self.run_step()
+
+        self.assertEqual(report["warnings"], [])
+        self.assertEqual(report["errors"], [
+            "openclaw-gateway.service: its local image localhost/openclaw-docker-openclaw-gateway:latest"
+            " has not been known since pass gcg-0; its build unit has not made it again"])
+        self.assertEqual(self.metadata["marble.freshness_errors"], 1)
+        self.assertEqual(report["local_missing"], {"openclaw-gateway.service": "gcg-0"})
+        self.assertEqual(len(self.dry_run_timeouts), 1)
+
+    def test_only_the_newest_earlier_pass_counts_for_a_missing_image(self):
+        """An older pass that missed it, or this pass's own file, does not."""
+        self.write_pass("gcg-old", {"local_missing": {"openclaw-gateway.service": "gcg-old"}}, 900)
+        self.write_pass("gcg-new", {"local_missing": {}}, 300)
+        (self.pass_dir / "freshness").mkdir()
+        (self.pass_dir / "freshness" / "freshness.json").write_text(json.dumps(
+            {"local_missing": {"openclaw-gateway.service": "ma-test"}}))
+        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR))
+        report = self.run_step()
+
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertEqual(report["local_missing"], {"openclaw-gateway.service": "scratch"})
+
+    def test_an_unreadable_previous_pass_leaves_a_warning(self):
+        self.write_pass("gcg-1", {}, 600)
+        (self.pass_dir.parent / "gcg-1" / "freshness" / "freshness.json").write_text("{")
+        self.dry_runs(([self.GATEWAY], "125", self.GATEWAY_ERR))
+        report = self.run_step()
+
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(len(report["warnings"]), 1)
+
+    def test_the_default_deadline_is_run_steps_limit_less_its_margin(self):
+        """With no deadline set the step keeps to run-step.py's own limit."""
+        text = (STEPS.parent / "run-step.py").read_text()
+        timeout = int(re.search(r"^STEP_TIMEOUT = (\d+)", text, re.M).group(1))
+        margin = int(re.search(r"^STEP_MARGIN = (\d+)", text, re.M).group(1))
+        with mock.patch.object(freshness._common, "DEADLINE", None):
+            self.assertEqual(freshness.step_deadline(), freshness.STARTED + timeout - margin)
+
+    def test_a_host_call_that_runs_out_of_time_is_an_error_not_a_crash(self):
+        """Tag lists and registry lookups that time out become errors."""
+        self.containers = [container("db", "docker.io/library/postgres:16.1", "sha256:pg")]
+        self.images = {"sha256:pg": local("sha256:pg", "docker.io/library/postgres", {}, "sha256:1")}
+        self.autoupdate = [pending("p.service", "p", "docker.io/x/p:latest")]
+        fake = self.host
+
+        def host(script, timeout=180):
+            if "skopeo" in script:
+                raise subprocess.TimeoutExpired("ssh", timeout)
+            return fake(script, timeout)
+        self.host = host
+        report = self.run_step()
+
+        self.assertEqual(self.outcome, "pass")
+        self.assertIn("the tag lists ran out of time", report["errors"])
+        self.assertIn("the registry lookups ran out of time", report["errors"])
+
+    def test_a_host_query_that_runs_out_of_time_fails_the_step(self):
+        freshness.errors[:] = []
+
+        def host(script, timeout=180):
+            raise subprocess.TimeoutExpired("ssh", timeout)
+        with mock.patch.object(freshness, "host", host), \
+                mock.patch.object(freshness, "done", self.record):
+            with self.assertRaises(DoneCalled):
+                freshness.main()
+        self.assertEqual(self.outcome, "fail")
+        self.assertIn("ran out of time", self.summary)
 
     def test_marble_holds_is_the_number_of_holds(self):
         """A held-back floating lookup does not replace the holds count."""
