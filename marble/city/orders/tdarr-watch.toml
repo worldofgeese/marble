@@ -1,12 +1,12 @@
 # Marble's Tdarr watch (bead home-manager-zv28.10): every 15 minutes, check the
 # Tdarr server, its node on loving-kypris, Jellyfin's transcode space and the
 # NAS, and mail human once per problem (the telegram relay sends it on). A
-# script with no model. Its calls are short: the Tdarr API stops at its first
-# failure (10 s), two ssh calls (25 s each) and a few mails (20 s each), all
-# cut to the order's deadline.
+# script with no model. Each source gets a share of the time left (the Tdarr
+# API and kypris up to 25 s each, mother and its drift check up to 80 s), and
+# 40 s stay for the mails, all inside the order's deadline.
 [order]
 description = "Alert on Tdarr, node, Jellyfin transcode and NAS space problems"
 trigger = "cooldown"
 interval = "15m"
 exec = "assets/tdarr-watch.py"
-timeout = "120s"
+timeout = "180s"

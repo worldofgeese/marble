@@ -6,35 +6,46 @@ The tdarr-watch order runs this every 15 minutes, with no model. Each run reads
 three sources, all read-only:
 
 - the Tdarr server's API on mother (http://192.168.99.200:8265, no auth),
-- loving-kypris over `ssh host`: the tdarr-node log and media-conform-v2,
-- mother over `ssh mother`: Jellyfin's /transcode and the NAS's /volume1.
+- loving-kypris over `ssh host`: the tdarr-node log,
+- mother over `ssh mother`: Jellyfin's /transcode, the NAS's /volume1 and the
+  Tdarr drift check (tdarr/drift-check.py from kypris/mother-stack).
 
 Each check is a small function in CHECKS. It reads what the sources returned
 and gives back findings: an id, a title and a text. A finding that lasts is an
-episode: the watch records when it first saw it, mails it once (`gc mail send
-human ... --dedup tdarr-<id>-<start>`) and mails a silent all-clear when it ends.
-A finding that is an event (new errors, new node log lines) mails once with its
-own key and is not kept. A source that does not answer is its own episode, and
-the checks that need it are skipped: their open episodes stay as they were, so
-an outage is never read as a recovery.
+episode. It opens after CONFIRM runs in a row find it (so the 05:04 Tdarr
+self-update, the node's midnight image update or a container restart do not
+mail), mails once (`gc mail send human ... --dedup tdarr-<id>-<start>`), and
+ends with a silent all-clear after CONFIRM clean runs in a row. A finding that
+is an event (new error rows, new node log lines) mails at once with its own
+key and is not kept; the baseline it moves is saved only once the mail went.
 
-To add a check, write a function of (data, state, now) that returns findings and
-add it to CHECKS with the sources it needs.
+A source that does not answer, exits non-zero (a host-side timeout is 124) or
+cuts its output short is its own episode, and the checks that need it are
+skipped. A check that misses a section it needs is skipped too. A skipped
+check leaves its open episodes as they were, so an outage is never read as a
+recovery.
+
+To add a check, write a function of (data, state, now) that returns findings
+(or raises Missing when its input is not there) and add it to CHECKS with the
+sources it needs.
 
 `--dry-run` reads everything, prints the mails it would send and writes nothing.
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 sys.path.insert(0, str(Path(__file__).resolve().parent / "steps"))
-from workflows import budget, deadline, run  # noqa: E402
+from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip, host_command, sentences  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
@@ -43,8 +54,8 @@ NODE_NAME = "LovingKypris"
 # change there (or a node that re-registers with the defaults) shows up here.
 EXPECTED_LIMITS = {"healthcheckcpu": 0, "healthcheckgpu": 0,
                    "transcodecpu": 1, "transcodegpu": 2}
-WORKER_MAX_AGE = timedelta(hours=6)
-WORKER_STALE = timedelta(minutes=30)
+WORKER_NO_PROGRESS = timedelta(hours=1)  # percentage unchanged this long
+WORKER_STALE = timedelta(minutes=30)  # statusTs older than this
 STAGED_MAX_AGE = timedelta(hours=2)
 NODE_STALE = timedelta(minutes=5)
 QUEUE_STALL = timedelta(hours=2)
@@ -53,91 +64,142 @@ TRANSCODE_FULL_PCT = 80
 NAS_FREE_MIN_PCT = 10
 ERROR_ROWS = 10  # the newest error rows read each run, to name new messages
 SHOWN = 5  # error messages or log lines named in one mail
+CONFIRM = 2  # runs in a row that open an episode, and clean runs that end it
 
-NODE_LOG = "/app/logs/Tdarr_Node_Log.txt"
+# StagedJSONDB holds every job in flight (status "processing", "queued:..."),
+# not only files waiting for a person. These are the statuses of a held job
+# whose transcode is done: the Tdarr 3.12 UI offers Accept for the first two
+# and Reviewed for the third (public/static/js/main.*.js, renderActions).
+WAITING = {"transcodeSuccess": "transcoded", "conditionsMet": "meets the conditions",
+           "requireReview": "needs review"}
+
+NODE_LOG = "/app/logs/Tdarr_Node_Log.txt"  # rotated by rename at 10 MiB to .txt.1
 BAD_LOG = "Failed to install|pnpm add|EEXIST|ENOENT"
 PLUGINS_DONE = "Finished downloading plugins"
-CONFORM_UNIT = "media-conform-v2.service"
+DOCKER_DIR = "/volume1/homes/taohansen/docker"  # kypris/mother-stack on mother
+DRIFT_TIMEOUT = 60
+DRIFT_LINES = 6  # report lines named in a drift mail
 
-# Every timeout here fits the order's 120 s (less the 10 s deadline margin):
-# Tdarr stops at its first failed request (one 10 s wait when it is down),
-# then two ssh calls (25 s each) and the mails (20 s each), all cut to the
-# deadline by workflows.deadline().
-ORDER_TIMEOUT = 120  # orders/tdarr-watch.toml timeout
+# The run fits the order's 180 s (less the 10 s deadline margin). The sources
+# run one after the other; each gets its weight's share of what is left after
+# MAIL_RESERVE (time the mails keep), at most its cap, so a slow Tdarr cannot
+# starve the ssh calls. Mother's share holds the drift check's 60 s.
+ORDER_TIMEOUT = 180  # orders/tdarr-watch.toml timeout
 HTTP_TIMEOUT = 10
-SSH_TIMEOUT = 25
 MAIL_TIMEOUT = 20
+MAIL_RESERVE = 40
+MIN_SHARE = 5  # below this a source is skipped for the run, not called down
+SHARES = (("tdarr", 1, 25), ("kypris", 1, 25), ("mother", 3, 80))  # weight, cap (s)
+REMOTE_MARGIN = 5  # the remote timeout ends this long before the local one
 
 # /srv/marble is the openclaw_marble_work volume: it outlives the container and
 # sits outside the city tree that city-apply rewrites.
 STATE = Path(os.environ.get("MARBLE_TDARR_STATE") or "/srv/marble/state/tdarr-watch.json")
-STAMP = re.compile(r"^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)")
+STAMP = re.compile(r"^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)")
+GREP_B = re.compile(r"^(\d+):(.*)$")  # grep -b: "<byte offset>:<line>"
 
 
 class Unreachable(Exception):
-    """A source did not answer."""
+    """A source did not answer, or did not answer whole."""
+
+
+class NeedsAuth(Unreachable):
+    """The Tdarr API asked for credentials."""
+
+
+class Missing(Exception):
+    """A check's input is not in what the source returned: skip the check."""
 
 
 class Finding:
-    def __init__(self, id, title, text, event=False, key=None):
+    def __init__(self, id, title, text, event=False, key=None, commit=None):
         self.id, self.title, self.text, self.event, self.key = id, title, text, event, key
+        self.commit = commit  # run once the mail went
 
 
 # ---------------------------------------------------------------- sources
 
-def http(path, payload=None):
+def http(path, payload=None, end=None):
+    """One Tdarr API call, cut to the source's share (end, monotonic)."""
+    timeout = HTTP_TIMEOUT
+    if end is not None:
+        left = end - time.monotonic()
+        if left < 1:
+            raise Unreachable(f"{path}: no time left in this source's share")
+        timeout = min(timeout, left)
     data = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request(TDARR + path, data=data,
                                      headers={"content-type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=budget(HTTP_TIMEOUT)) as response:
+        with urllib.request.urlopen(request, timeout=budget(timeout)) as response:
             return json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise NeedsAuth(f"{path}: HTTP {e.code}") from e
+        raise Unreachable(f"{path}: HTTP {e.code}") from e
     except (OSError, ValueError) as e:  # URLError, timeouts and bad JSON
         raise Unreachable(f"{path}: {e}") from e
 
 
-def crud(collection, mode, doc=None):
-    data = {"collection": collection, "mode": mode}
-    if doc:
-        data["docID"] = doc
-    return http("/api/v2/cruddb", {"data": data})
-
-
-def table(name, sort, size):
-    """The newest rows of one status table (the one the Tdarr UI pages)."""
-    return http("/api/v2/client/status-tables", {"data": {
-        "start": 0, "pageSize": size, "filters": [],
-        "sorts": [{"id": sort, "desc": True}], "opts": {"table": name}}}) or {}
-
-
-def fetch_tdarr():
+def fetch_tdarr(limit):
     """Everything the checks read from the Tdarr server. The table numbers, from
     the live server (3.12): table1 is the transcode queue, table2 transcode
     success or not required, table3 transcode errors, table6 health errors."""
-    http("/api/v2/status")
-    settings = crud("SettingsGlobalJSONDB", "getById", "globalsettings") or {}
-    return {
+    end = time.monotonic() + limit
+
+    def crud(collection, mode, doc=None):
+        data = {"collection": collection, "mode": mode}
+        if doc:
+            data["docID"] = doc
+        return http("/api/v2/cruddb", {"data": data}, end)
+
+    def table(name, sort, size):
+        """The newest rows of one status table (the one the Tdarr UI pages)."""
+        return http("/api/v2/client/status-tables", {"data": {
+            "start": 0, "pageSize": size, "filters": [],
+            "sorts": [{"id": sort, "desc": True}], "opts": {"table": name}}}, end) or {}
+
+    http("/api/v2/status", end=end)
+    staged = crud("StagedJSONDB", "getAll") or []
+    found = {
         "stats": crud("StatisticsJSONDB", "getById", "statistics") or {},
-        "staged": crud("StagedJSONDB", "getAll") or [],
-        "nodes": http("/api/v2/get-nodes") or {},
-        # One setting only: the document also holds the server's secret key.
-        "auto_accept": bool(settings.get("autoAcceptTranscodes")),
+        "staged": staged,
+        "nodes": http("/api/v2/get-nodes", end=end) or {},
         "done": table("table2", "lastTranscodeDate", 1).get("array") or [],
         "transcode_errors": table("table3", "lastTranscodeDate", ERROR_ROWS).get("array") or [],
         "health_errors": table("table6", "lastHealthCheckDate", ERROR_ROWS).get("array") or [],
+        "auto_accept": None,
     }
+    # The API has no lighter read of one setting, so the settings document (it
+    # also holds the server's secret key, never kept) is read only when a staged
+    # file waits, the one time autoAcceptTranscodes matters.
+    if any(waiting(e) for e in staged):
+        settings = crud("SettingsGlobalJSONDB", "getById", "globalsettings") or {}
+        found["auto_accept"] = bool(settings.get("autoAcceptTranscodes"))
+    return found
 
 
-def ssh(host, command):
+def ssh(host, script, limit):
+    """sections() of script run on host under timeout(1), the ssh call itself
+    cut to limit. Anything but a whole answer is Unreachable."""
     try:
-        out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                              host, command], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=budget(SSH_TIMEOUT))
+        out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                              host_command(script, max(limit - REMOTE_MARGIN, 1))],
+                             stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=budget(limit))
     except subprocess.TimeoutExpired as e:
         raise Unreachable(f"ssh {host}: no answer within {e.timeout:.0f} s") from e
+    err = (out.stderr.strip().splitlines() or [""])[-1]
+    if out.returncode == 124:
+        raise Unreachable(f"ssh {host}: the command ran out of time on the host (exit 124)")
     if out.returncode == 255:  # ssh's own failure: the host did not let us in
-        raise Unreachable(f"ssh {host}: {(out.stderr.strip().splitlines() or ['exit 255'])[-1]}")
-    return out.stdout
+        raise Unreachable(f"ssh {host}: {err or 'exit 255'}")
+    if out.returncode:
+        raise Unreachable(f"ssh {host}: exit {out.returncode}" + (f": {err}" if err else ""))
+    found = sections(out.stdout)
+    if "end" not in found:
+        raise Unreachable(f"ssh {host}: the answer was cut short")
+    return found
 
 
 def sections(text):
@@ -151,21 +213,36 @@ def sections(text):
     return found
 
 
-def fetch_kypris():
-    """The node log's bad lines and last plugin download, by the node's own clock
-    (the log has local times with no zone), and media-conform-v2's state."""
+def fetch_kypris(limit):
+    """The node log's bad lines (with byte offsets) and last plugin download,
+    by the node's own clock (the log has local times with no zone), the log
+    files' identity."""
     node = (f"echo @@now; date +%Y-%m-%dT%H:%M:%S; "
-            f"echo @@bad; grep -E '{BAD_LOG}' {NODE_LOG} | tail -n 200; "
-            f"echo @@plugins; grep -F '{PLUGINS_DONE}' {NODE_LOG} | tail -n 1")
-    script = (f"podman exec tdarr-node sh -c \"{node}\"; "
-              f"echo @@conform; systemctl --user is-active {CONFORM_UNIT}; true")
-    return sections(ssh("host", host_command(script, SSH_TIMEOUT - 5)))
+            f"echo @@stat; stat -c '%i %s' {NODE_LOG}; "
+            f"echo @@stat1; stat -c '%i %s' {NODE_LOG}.1 2>/dev/null; "
+            f"echo @@bad; grep -bE '{BAD_LOG}' {NODE_LOG} | tail -n 200; "
+            f"echo @@bad1; grep -bE '{BAD_LOG}' {NODE_LOG}.1 2>/dev/null | tail -n 200; "
+            f"echo @@plugins; cat {NODE_LOG}.1 {NODE_LOG} 2>/dev/null "
+            f"| grep -F '{PLUGINS_DONE}' | tail -n 1")
+    script = (f"podman exec tdarr-node sh -c \"{node}\"; echo @@node-rc; echo $?; echo @@end")
+    return ssh("host", script, limit)
 
 
-def fetch_mother():
-    return sections(ssh("mother", "echo @@transcode; "
-                                  "sudo -n /usr/local/bin/docker exec jellyfin df -P /transcode; "
-                                  "echo @@nas; df -P /volume1"))
+def fetch_mother(limit):
+    drift = max(min(DRIFT_TIMEOUT, int(limit - REMOTE_MARGIN - 10)), 0)
+    if drift >= 10:
+        check = (f"if [ -f {DOCKER_DIR}/tdarr/drift-check.py ]; then "
+                 f"out=$(cd {DOCKER_DIR} && timeout {drift} python3 tdarr/drift-check.py "
+                 f"--node-ssh \"\" 2>&1); rc=$?; "
+                 # the report ends at the first blank line; the JSON after it is not read
+                 f"echo @@drift-rc; echo $rc; echo @@drift; "
+                 f"printf '%s\\n' \"$out\" | sed -n '1,/^$/p' | head -n 40; "
+                 f"else echo @@drift-rc; echo missing; fi; ")
+    else:
+        check = "echo @@drift-rc; echo skipped; "
+    return ssh("mother", "echo @@transcode; "
+                         "sudo -n /usr/local/bin/docker exec jellyfin df -P /transcode; "
+                         "echo @@nas; df -P /volume1; " + check + "echo @@end", limit)
 
 
 SOURCES = {"tdarr": fetch_tdarr, "kypris": fetch_kypris, "mother": fetch_mother}
@@ -193,6 +270,12 @@ def log_time(text):
         return None
 
 
+def aware(text):
+    """An ISO time with a zone from the state, or None."""
+    value = log_time(text) if isinstance(text, str) else None
+    return value if value is not None and value.tzinfo is not None else None
+
+
 def said(age):
     minutes = int(age.total_seconds() // 60)
     if minutes < 120:
@@ -204,6 +287,17 @@ def said(age):
 
 def plural(count, unit):
     return f"{count} {unit}" + ("" if count == 1 else "s")
+
+
+def need(found, name):
+    """The lines of one section a check cannot do without."""
+    if name not in found:
+        raise Missing(f"no @@{name} section")
+    return found[name]
+
+
+def first(lines):
+    return (lines[0] if lines else "").strip()
 
 
 def df(lines):
@@ -232,6 +326,44 @@ def messages(rows, field, since_ms):
             for reason, files in sorted(counts.items(), key=lambda kv: -len(kv[1]))][:SHOWN]
 
 
+def waiting(entry):
+    return isinstance(entry, dict) and entry.get("status") in WAITING
+
+
+def progress(data, state, now):
+    """[(id, label, worker, moved, advancing)] for every worker, worked out once
+    per run: moved is when its percentage last changed, advancing whether its
+    percentage or statusTs moved since the last run (on first sight: whether
+    its statusTs is fresh). Saves what it saw in state["workers"]."""
+    tdarr = data["tdarr"]
+    if "_progress" in tdarr:
+        return tdarr["_progress"]
+    saved, seen, rows = state.get("workers") or {}, {}, []
+    for node in tdarr["nodes"].values():
+        for wid, worker in (node.get("workers") or {}).items():
+            label = clip(f"{node.get('nodeName')} worker {wid}", 80)
+            file = str(worker.get("file") or "")
+            pct, ts = worker.get("percentage"), worker.get("statusTs")
+            old = saved.get(wid)
+            if old and old.get("file") != file:
+                old = None  # a new file on the same worker
+            fresh = bool(ms_time(ts)) and now - ms_time(ts) <= WORKER_STALE
+            if old is None:
+                moved, advancing = now, fresh
+            else:
+                moved = aware(old.get("moved")) or now
+                if pct != old.get("percentage"):
+                    moved = now
+                newer = isinstance(ts, (int, float)) and ts > (old.get("statusTs") or 0)
+                advancing = pct != old.get("percentage") or (newer and fresh)
+            seen[wid] = {"file": file, "percentage": pct, "statusTs": ts,
+                         "moved": moved.isoformat()}
+            rows.append((wid, label, worker, moved, advancing))
+    state["workers"] = seen
+    tdarr["_progress"] = rows
+    return rows
+
+
 # ---------------------------------------------------------------- checks
 
 ERROR_KINDS = (("transcode", "table3Count", "transcode_errors", "lastTranscodeDate"),
@@ -240,74 +372,85 @@ ERROR_KINDS = (("transcode", "table3Count", "transcode_errors", "lastTranscodeDa
 
 def check_errors(data, state, now):
     """Error counts above the saved baseline, with the new messages. The first
-    run saves the counts and sends one summary."""
-    tdarr, first = data["tdarr"], "errors" not in state
-    saved, found, summary = state.setdefault("errors", {}), [], []
+    run saves the counts and sends one summary. A rise moves the baseline only
+    once its mail went, so a failed mail is sent again next run."""
+    tdarr, first_run = data["tdarr"], "errors" not in state
+    saved, found, summary, pending = state.get("errors") or {}, [], [], {}
     for kind, count_field, rows_field, date_field in ERROR_KINDS:
         count = int(tdarr["stats"].get(count_field) or 0)
         rows = tdarr[rows_field]
         newest = max([r.get(date_field) or 0 for r in rows] or [0])
         base = saved.get(kind) or {"count": count, "newest": newest}
-        if first:
+        mark = {"count": count, "newest": max(newest, base["newest"])}
+        if first_run:
             summary.append(f"{plural(count, kind + ' error')} now")
             summary += messages(rows, date_field, 0)[:2] if count else []
+            pending[kind] = mark
         elif count > base["count"]:
             new = messages(rows, date_field, base["newest"])
             found.append(Finding(
                 f"{kind}-errors", f"{kind} errors rose",
                 sentences([f"Tdarr has {plural(count - base['count'], 'new ' + kind + ' error')}"
                            f", {count} in all"] + (new or ["The new rows do not show yet"])),
-                event=True, key=f"tdarr-{kind}-errors-{count}-{int(newest)}"))
-        saved[kind] = {"count": count, "newest": max(newest, base["newest"])}
-    if first:
+                event=True, key=f"tdarr-{kind}-errors-{count}-{int(newest)}",
+                commit=lambda kind=kind, mark=mark: state.setdefault("errors", {})
+                .__setitem__(kind, mark)))
+        else:
+            saved[kind] = mark
+    if first_run:
         found.append(Finding("baseline", "watch started",
                              sentences(["The Tdarr watch started and saved these counts. "
                                         "It alerts when they rise"] + summary),
-                             event=True, key=f"tdarr-baseline-{int(now.timestamp())}"))
+                             event=True, key=f"tdarr-baseline-{int(now.timestamp())}",
+                             commit=lambda: state.__setitem__("errors", pending)))
+    else:
+        state["errors"] = saved
     return found
 
 
 def check_workers(data, state, now):
-    """A worker active too long or silent too long, a staged entry waiting too
-    long, or anything staged while Tdarr accepts transcodes by itself."""
+    """A worker whose percentage stopped moving or that stopped reporting, a
+    staged file waiting too long for a person, or one waiting while Tdarr
+    accepts transcodes by itself. Elapsed time alone is no problem: a slow
+    transcode that keeps moving runs as long as it needs."""
     tdarr, found = data["tdarr"], []
-    for node in tdarr["nodes"].values():
-        for wid, worker in (node.get("workers") or {}).items():
-            label = clip(f"{node.get('nodeName')} worker {wid}", 80)
-            file = Path(str(worker.get("file") or "")).name
-            started = ms_time(worker.get("startTime"))
-            if started and now - started > WORKER_MAX_AGE:
-                found.append(Finding(f"worker-long-{wid}", "worker running too long", sentences([
-                    f"{label} has run for {said(now - started)}"
-                    + (f", on {clip(file, 100)}" if file else ""),
-                    f"The limit is {said(WORKER_MAX_AGE)}"])))
-            status = ms_time(worker.get("statusTs"))
-            if status and now - status > WORKER_STALE:
-                found.append(Finding(f"worker-stale-{wid}", "worker stopped reporting", sentences([
-                    f"{label} has sent no status for {said(now - status)}",
-                    f"The limit is {said(WORKER_STALE)}"])))
+    for wid, label, worker, moved, _ in progress(data, state, now):
+        file = Path(str(worker.get("file") or "")).name
+        on = f", on {clip(file, 100)}" if file else ""
+        if now - moved > WORKER_NO_PROGRESS:
+            found.append(Finding(f"worker-stuck-{wid}", "worker making no progress", sentences([
+                f"{label} has stayed at {worker.get('percentage')}% for {said(now - moved)}{on}",
+                f"The limit is {said(WORKER_NO_PROGRESS)}"])))
+        status = ms_time(worker.get("statusTs"))
+        if status and now - status > WORKER_STALE:
+            found.append(Finding(f"worker-stale-{wid}", "worker stopped reporting", sentences([
+                f"{label} has sent no status for {said(now - status)}{on}",
+                f"The limit is {said(WORKER_STALE)}"])))
     seen = state.setdefault("staged_seen", {})
-    staged = {str(e.get("_id") or i): e for i, e in enumerate(tdarr["staged"])}
-    for sid, entry in staged.items():
+    staged = {str(e.get("_id") or i): e for i, e in enumerate(tdarr["staged"]) if waiting(e)}
+    for sid in staged:
         seen.setdefault(sid, now.isoformat())
     for sid in list(seen):
         if sid not in staged:
             del seen[sid]
     old = []
     for sid, entry in staged.items():
-        since = ms_time(entry.get("createdAt")) or datetime.fromisoformat(seen[sid])
+        # The wait starts when the job was first seen waiting; `start` (when
+        # the job started) only bounds it, since a long transcode is no wait.
+        since = max(filter(None, [ms_time(entry.get("start")), aware(seen[sid])]))
         if now - since > STAGED_MAX_AGE:
-            old.append(f"{clip(Path(sid).name, 100)} has waited {said(now - since)}")
+            old.append(f"{clip(Path(sid).name, 100)} ({WAITING[entry['status']]}) "
+                       f"has waited {said(now - since)}")
     if old:
         found.append(Finding("staged-old", "staged file waiting", sentences(
             [f"{plural(len(old), 'staged file')} waited more than {said(STAGED_MAX_AGE)} "
              f"for review"] + old[:SHOWN])))
     if staged and tdarr["auto_accept"]:
         found.append(Finding("staged-autoaccept", "staged file while auto-accept is on", sentences([
-            f"{plural(len(staged), 'file')} {'is' if len(staged) == 1 else 'are'} in staging "
-            f"while the global setting "
-            f"autoAcceptTranscodes is on",
-            "Tdarr replaces the originals with no review"])))
+            f"{plural(len(staged), 'finished file')} "
+            f"{'waits' if len(staged) == 1 else 'wait'} in staging for a person "
+            f"while the global setting autoAcceptTranscodes is on",
+            "Tdarr should have accepted them by itself"])))
     return found
 
 
@@ -335,9 +478,12 @@ def check_node(data, state, now):
 
 
 def check_queue(data, state, now):
-    """Files are queued, and nothing finished for a while."""
+    """Files are queued, nothing finished for a while, and no worker moves. A
+    backlog of thousands that workers keep working through is normal."""
     tdarr = data["tdarr"]
     queued = int(tdarr["stats"].get("table1Count") or 0)
+    if any(advancing for *_, advancing in progress(data, state, now)):
+        return []
     last = max([ms_time(r.get("lastTranscodeDate")) for r in tdarr["done"]
                 if ms_time(r.get("lastTranscodeDate"))] or [None], default=None)
     if queued and (last is None or now - last > QUEUE_STALL):
@@ -345,35 +491,69 @@ def check_queue(data, state, now):
             f"{plural(queued, 'file')} {'waits' if queued == 1 else 'wait'} in the transcode queue",
             f"The last file finished {said(now - last)} ago" if last
             else "No finished file is recorded",
+            "No worker is making progress",
             f"The limit is {said(QUEUE_STALL)}"]))]
     return []
 
 
+def stat(lines):
+    """(inode, size) from `stat -c '%i %s'`, or None."""
+    parts = first(lines).split()
+    return (int(parts[0]), int(parts[1])) if len(parts) == 2 and all(
+        p.isdigit() for p in parts) else None
+
+
+def offsets(lines):
+    """[(byte offset, line)] of `grep -b` output, stamped lines only."""
+    found = []
+    for line in lines or []:
+        m = GREP_B.match(line)
+        if m and STAMP.match(m.group(2)):
+            found.append((int(m.group(1)), m.group(2)))
+    return found
+
+
 def check_node_log(data, state, now):
-    """New plugin-install failures in the node log, or no plugin download lately."""
+    """New plugin-install failures in the node log, or no plugin download lately.
+    Lines are new by byte offset in the same file (inode); after a rotation
+    the rest of the rotated file (.txt.1) and the whole new one count."""
     kypris, found = data["kypris"], []
-    clock = log_time((kypris.get("now") or [""])[0].strip())
-    if clock is None:
+    rc = first(need(kypris, "node-rc"))
+    if rc != "0":
         return [Finding("node-log-unreadable", "node log unreadable", sentences([
             "The watch cannot read the tdarr-node log on loving-kypris",
+            f"podman exec tdarr-node exited {clip(rc or '?', 20)}",
             "The tdarr-node container may be stopped"]))]
-    saved = state.setdefault("node_log", {})
-    bad = [line for line in kypris.get("bad") or [] if STAMP.match(line)]
-    newest = STAMP.match(bad[-1]).group(1) if bad else ""
-    if "last_bad" in saved:
-        new = [line for line in bad if STAMP.match(line).group(1) > saved["last_bad"]]
-        if new:
-            found.append(Finding("node-log-errors", "node log errors", sentences(
+    clock = log_time(first(need(kypris, "now")))
+    log = stat(need(kypris, "stat"))
+    if clock is None or log is None:
+        raise Missing("no node clock or log file identity")
+    bad, rotated = offsets(need(kypris, "bad")), stat(kypris.get("stat1"))
+    saved = state.get("node_log")
+    mark = {"inode": log[0], "size": log[1], "offset": bad[-1][0] if bad else -1}
+    if saved is None:
+        new = []  # the first run only saves where the log is
+    elif saved["inode"] == log[0] and log[1] >= saved["size"]:
+        new = [b for b in bad if b[0] > saved["offset"]]
+    elif rotated and rotated[0] == saved["inode"]:
+        new = [b for b in offsets(kypris.get("bad1")) if b[0] > saved["offset"]] + bad
+    else:  # rotated twice, or truncated: all of the current file is new
+        new = bad
+    if new:
+        found.append(Finding(
+            "node-log-errors", "node log errors", sentences(
                 [f"The tdarr-node log has {plural(len(new), 'new error line')}"]
-                + [clip(line, 200) for line in new[-SHOWN:]]),
-                event=True, key=f"tdarr-node-log-{re.sub(r'[^0-9]', '', newest)}"))
-    saved["last_bad"] = max(newest, saved.get("last_bad", ""))
-    plugins = (kypris.get("plugins") or [""])[-1]
+                + [clip(line, 200) for _, line in new[-SHOWN:]]),
+            event=True, key=f"tdarr-node-log-{log[0]}-{new[-1][0]}",
+            commit=lambda: state.__setitem__("node_log", mark)))
+    else:
+        state["node_log"] = mark
+    plugins = first(kypris.get("plugins"))
     last = log_time(STAMP.match(plugins).group(1)) if STAMP.match(plugins) else None
-    if last is None or clock - last > PLUGINS_STALE:
+    # No line in either log file (20 MiB of log) is unknown, not a finding.
+    if last is not None and clock - last > PLUGINS_STALE:
         found.append(Finding("node-plugins", "node plugins not updated", sentences([
-            f"The tdarr-node last finished downloading plugins {said(clock - last)} ago"
-            if last else "The tdarr-node log has no finished plugin download",
+            f"The tdarr-node last finished downloading plugins {said(clock - last)} ago",
             f"The limit is {said(PLUGINS_STALE)}"])))
     return found
 
@@ -381,7 +561,7 @@ def check_node_log(data, state, now):
 def check_space(data, state, now):
     """Jellyfin's transcode space and the NAS's free space."""
     mother, found = data["mother"], []
-    transcode, nas = df(mother.get("transcode")), df(mother.get("nas"))
+    transcode, nas = df(need(mother, "transcode")), df(need(mother, "nas"))
     if transcode is None:
         found.append(Finding("jellyfin-transcode", "Jellyfin transcode space", sentences([
             "The watch cannot read /transcode in the jellyfin container on mother"])))
@@ -399,15 +579,34 @@ def check_space(data, state, now):
     return found
 
 
-def check_conform(data, state, now):
-    """media-conform-v2 must stay stopped while Tdarr does the conforming."""
-    status = ((data["kypris"].get("conform") or ["unknown"])[0] or "unknown").strip()
-    if status == "active":
-        return [Finding("media-conform", "media-conform-v2 running", sentences([
-            f"{CONFORM_UNIT} is active on loving-kypris",
-            "It and Tdarr must not both rewrite the library",
-            f"Stop it with: systemctl --user stop {CONFORM_UNIT}"]))]
-    return []
+def check_drift(data, state, now):
+    """tdarr/drift-check.py on mother: exit 0 clean, 1 drift (its report is
+    mailed), 2 a source it could not read; a missing script or a timeout is
+    the same "cannot check" episode as exit 2."""
+    mother = data["mother"]
+    rc = first(need(mother, "drift-rc"))
+    if rc == "skipped":
+        raise Missing("no time left for the drift check")
+    report = [l.rstrip() for l in mother.get("drift") or [] if l.strip()]
+    if rc == "0":
+        return []
+    if rc == "1":
+        drift = [l.strip() for l in report if l.strip().startswith("DRIFT")]
+        return [Finding("drift", "Tdarr config drift", sentences(
+            [f"The Tdarr drift check on mother found {plural(len(drift), 'difference')} "
+             f"from kypris/mother-stack"] + [clip(l, 200) for l in drift[:DRIFT_LINES]]
+            + ([f"and {len(drift) - DRIFT_LINES} more"] if len(drift) > DRIFT_LINES else [])
+            + [f"Run: cd {DOCKER_DIR} && python3 tdarr/drift-check.py"]))]
+    if rc == "missing":
+        why = [f"{DOCKER_DIR}/tdarr/drift-check.py is not on mother"]
+    elif rc == "124":
+        why = ["It ran out of its time (exit 124)"]
+    else:
+        errors = [l.strip() for l in report if l.strip().startswith(("ERROR", "error:"))]
+        why = [f"It exited {clip(rc or '?', 20)}"] + [clip(l, 200) for l in
+                                                     (errors or report[-2:])[:3]]
+    return [Finding("drift-check", "Tdarr drift check cannot run", sentences(
+        ["The watch cannot check the Tdarr config on mother for drift"] + why))]
 
 
 # (name, sources it needs, function). The state records which check owns each
@@ -419,18 +618,93 @@ CHECKS = [
     ("queue", ("tdarr",), check_queue),
     ("node-log", ("kypris",), check_node_log),
     ("space", ("mother",), check_space),
-    ("conform", ("kypris",), check_conform),
+    ("drift", ("mother",), check_drift),
 ]
 
 
 # ---------------------------------------------------------------- state and mail
 
-def load_state():
+def _int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _number(value):
+    return (_int(value) or isinstance(value, float))
+
+
+def _episode(value):
+    if not (isinstance(value, dict) and aware(value.get("since"))):
+        return None
+    episode = dict(value)
+    episode["check"] = str(episode.get("check") or "")
+    episode["title"] = str(episode.get("title") or "")
+    episode["alerted"] = episode.get("alerted") is True
+    for count in ("bad", "good"):
+        episode[count] = episode[count] if _int(episode.get(count)) else 0
+    return episode
+
+
+def _valid_entries(section, valid):
+    """The entries of a state section that pass valid, and how many did not."""
+    kept = {k: valid(v) for k, v in section.items()}
+    return {k: v for k, v in kept.items() if v is not None}, sum(v is None for v in kept.values())
+
+
+STATE_SECTIONS = {
+    "episodes": _episode,
+    "errors": lambda v: v if isinstance(v, dict) and _int(v.get("count"))
+    and _number(v.get("newest")) else None,
+    "staged_seen": lambda v: v if aware(v) else None,
+    "workers": lambda v: v if isinstance(v, dict) and aware(v.get("moved")) else None,
+}
+
+
+def load_state(dry_run=False):
+    """The saved state, with every part that does not have the expected shape
+    dropped (logged to stderr, the file kept as <state>.bad), so one bad write
+    cannot break every later run."""
     try:
-        data = json.loads(STATE.read_text())
-    except (OSError, ValueError):
+        text = STATE.read_text()
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as e:
+        print(f"tdarr-watch: cannot read the state {STATE}: {e}; starting over",
+              file=sys.stderr)
+        return {}
+    problems = []
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        data, problems = {}, [f"not JSON ({clip(str(e), 80)})"]
+    if not isinstance(data, dict):
+        data, problems = {}, problems or ["not a JSON object"]
+    for name, valid in STATE_SECTIONS.items():
+        if name not in data:
+            continue
+        if not isinstance(data[name], dict):
+            problems.append(f"{name} is not an object")
+            del data[name]
+            continue
+        data[name], dropped = _valid_entries(data[name], valid)
+        if dropped:
+            problems.append(f"{dropped} bad {'entry' if dropped == 1 else 'entries'} in {name}")
+    log = data.get("node_log")
+    if log is not None and not (isinstance(log, dict)
+                                and all(_int(log.get(k)) for k in ("inode", "size", "offset"))):
+        problems.append("node_log has the wrong shape")
+        del data["node_log"]
+    if problems:
+        bad = STATE.with_suffix(STATE.suffix + ".bad")
+        kept = "not kept (dry run)"
+        if not dry_run:
+            try:
+                shutil.copyfile(STATE, bad)
+                kept = f"kept as {bad}"
+            except OSError as e:
+                kept = f"cannot keep a copy: {e}"
+        print(f"tdarr-watch: the state {STATE} was reset in part: {'; '.join(problems)}; "
+              f"the old file is {kept}", file=sys.stderr)
+    return data
 
 
 def save_state(state):
@@ -471,34 +745,59 @@ def why(e):
 
 
 def gather():
-    data, down = {}, {}
-    for name, fetch in SOURCES.items():
+    """Each source, one after the other, within its share of the time left.
+    Returns (data, down, skipped): skipped sources had no time this run."""
+    data, down, skipped = {}, {}, {}
+    weights = sum(weight for _, weight, _ in SHARES)
+    for name, weight, cap in SHARES:
+        left = time_left()
+        limit = cap if left is None else min(cap, (left - MAIL_RESERVE) * weight / weights)
+        weights -= weight
+        if limit < MIN_SHARE:
+            skipped[name] = f"only {max(limit, 0):.0f} s left for it"
+            continue
         try:
-            data[name] = fetch()
+            data[name] = SOURCES[name](limit)
         except Unreachable as e:
-            down[name] = str(e)
-    return data, down
+            down[name] = e
+    return data, down, skipped
+
+
+def down_finding(source, e):
+    if isinstance(e, NeedsAuth):
+        return Finding(f"auth-{source}", "Tdarr API needs auth", sentences([
+            "The Tdarr API on mother asks for credentials, and the watch has none",
+            "The checks that need it wait until it answers without",
+            f"Error: {clip(str(e), 200)}"]))
+    return Finding(f"unreachable-{source}", f"cannot reach {source}", sentences([
+        f"The watch cannot reach {SOURCE_NAMES[source]}",
+        "The checks that need it wait until it answers",
+        f"Error: {clip(str(e), 200)}"]))
 
 
 def main(argv=None, now=None):
     dry_run = "--dry-run" in (argv if argv is not None else sys.argv[1:])
     now = now or datetime.now(timezone.utc)
-    state = load_state()
+    state = load_state(dry_run)
     episodes = state.setdefault("episodes", {})
-    data, down = gather()
-    current, events, ran, failed = {}, [], set(), 0
-    for source, reason in down.items():
-        current[f"unreachable-{source}"] = ("unreachable", Finding(
-            f"unreachable-{source}", f"cannot reach {source}", sentences([
-                f"The watch cannot reach {SOURCE_NAMES[source]}",
-                "The checks that need it wait until it answers",
-                f"Error: {clip(reason, 200)}"])))
-    ran.add("unreachable")
+    data, down, skipped = gather()
+    current, events, ran, failed, notes = {}, [], set(), 0, []
+    for source in SOURCES:
+        if source in skipped:
+            notes.append(f"source {source} skipped: {skipped[source]}")
+            continue
+        ran.add(f"source:{source}")
+        if source in down:
+            f = down_finding(source, down[source])
+            current[f.id] = (f"source:{source}", f)
     for name, needs, check in CHECKS:
-        if any(s in down for s in needs):
+        if any(s not in data for s in needs):
             continue
         try:
             found = check(data, state, now)
+        except Missing as e:
+            notes.append(f"check {name} skipped: {e}")
+            continue
         except Exception as e:  # one broken check must not stop the others
             print(f"tdarr-watch: check {name} failed: {why(e)}", file=sys.stderr)
             failed += 1
@@ -513,14 +812,22 @@ def main(argv=None, now=None):
     for f in events:
         try:
             sent = mail(f"Marble: Tdarr — {f.title}", f.text, f.key, dry_run)
+            if f.commit:
+                f.commit()
             lines.append(f"{f.id}: {said_mail(sent, dry_run)}")
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
             print(f"tdarr-watch: {f.id}: cannot mail: {why(e)}", file=sys.stderr)
             failed += 1
+    pending = []
     for fid, (name, f) in current.items():
         episode = episodes.setdefault(fid, {"since": now.isoformat(), "check": name,
-                                            "alerted": False, "title": f.title})
+                                            "alerted": False, "title": f.title,
+                                            "bad": 0, "good": 0})
+        episode["bad"], episode["good"] = episode.get("bad", 0) + 1, 0
         if episode.get("alerted"):
+            continue
+        if episode["bad"] < CONFIRM:
+            pending.append(fid)
             continue
         try:
             sent = mail(f"Marble: Tdarr — {f.title}", f.text, key(fid, episode["since"]), dry_run)
@@ -532,23 +839,33 @@ def main(argv=None, now=None):
     for fid, episode in list(episodes.items()):
         if fid in current or episode.get("check") not in ran:
             continue  # still on, or its check could not run this time
-        if episode.get("alerted"):
-            try:
-                mail(f"[silent] Marble: Tdarr — {episode.get('title', fid)} is fine again",
-                     sentences([f"The problem \"{episode.get('title', fid)}\" ended",
-                                f"It lasted {said(now - datetime.fromisoformat(episode['since']))}"]),
-                     key(fid, episode["since"]) + "-clear", dry_run)
-                lines.append(f"{fid}: cleared")
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
-                print(f"tdarr-watch: {fid}: cannot mail the all-clear: {why(e)}", file=sys.stderr)
-                failed += 1
-                continue
+        if not episode.get("alerted"):
+            del episodes[fid]  # seen once and gone: never an episode
+            continue
+        episode["good"], episode["bad"] = episode.get("good", 0) + 1, 0
+        if episode["good"] < CONFIRM:
+            continue
+        try:
+            mail(f"[silent] Marble: Tdarr — {episode.get('title') or fid} is fine again",
+                 sentences([f"The problem \"{episode.get('title') or fid}\" ended",
+                            f"It lasted {said(now - datetime.fromisoformat(episode['since']))}"]),
+                 key(fid, episode["since"]) + "-clear", dry_run)
+            lines.append(f"{fid}: cleared")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            print(f"tdarr-watch: {fid}: cannot mail the all-clear: {why(e)}", file=sys.stderr)
+            failed += 1
+            continue
         del episodes[fid]
     if dry_run:
+        for note in notes:
+            print(f"tdarr-watch: {note}")
         print(f"checks run: {', '.join(sorted(ran))}; sources down: "
               f"{', '.join(sorted(down)) or 'none'}; open problems: "
-              f"{', '.join(sorted(current)) or 'none'}")
+              f"{', '.join(sorted(set(current) - set(pending))) or 'none'}; "
+              f"seen once, not yet mailed: {', '.join(sorted(pending)) or 'none'}")
     else:
+        for note in notes:
+            print(f"tdarr-watch: {note}", file=sys.stderr)
         try:
             save_state(state)
         except OSError as e:

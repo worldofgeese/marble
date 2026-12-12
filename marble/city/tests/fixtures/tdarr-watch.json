@@ -1,11 +1,24 @@
 {
-  "_comment": "A healthy Tdarr, node and mother at 2026-12-12T06:00:00Z (1797055200000 ms), shaped like the live answers of Tdarr 3.12 on 2026-12-12 (no secrets). The node log uses the node's local time (Europe/Copenhagen, UTC+1).",
+  "_comment": "A healthy Tdarr, node and mother at 2026-12-12T06:00:00Z (1797055200000 ms), shaped like the live answers of Tdarr 3.12 on 2026-12-12 (no secrets): a backlog of thousands queued, two GPU workers moving, and StagedJSONDB holding the jobs in flight (processing and queued:requireGPU rows with `start`, no createdAt). The node log uses the node's local time (Europe/Copenhagen, UTC+1); bad lines carry grep -b byte offsets.",
   "status": {"status": "good", "isProduction": true, "os": "linux", "version": "3.12.00",
              "serverEngine": "rust"},
   "statistics": {"_id": "statistics", "totalFileCount": 6653, "table0Count": 0,
-                 "table1Count": 0, "table2Count": 6645, "table3Count": 8,
+                 "table1Count": 4210, "table2Count": 6645, "table3Count": 8,
                  "table4Count": 6577, "table5Count": 76, "table6Count": 0},
-  "staged": [],
+  "staged": [
+    {"_id": "/media/tv/Show/S02E01.mkv", "workerType": "transcodegpu", "start": 1797054000000,
+     "status": "processing", "handling": "", "nodeID": "3XH8uXT", "inLimbo": false,
+     "workerGenus": "classic", "orphanedProcessingSince": null, "transcodeErrorReason": null},
+    {"_id": "/media/tv/Show/S02E02.mkv", "workerType": "transcodegpu", "start": 1797054600000,
+     "status": "processing", "handling": "", "nodeID": "3XH8uXT", "inLimbo": false,
+     "workerGenus": "classic", "orphanedProcessingSince": null, "transcodeErrorReason": null},
+    {"_id": "/media/tv/Show/S02E03.mkv", "workerType": "transcodecpu", "start": 1797046800000,
+     "status": "queued:requireGPU", "handling": "", "nodeID": "3XH8uXT", "inLimbo": false,
+     "workerGenus": "classic", "orphanedProcessingSince": null},
+    {"_id": "/media/tv/Show/S02E04.mkv", "workerType": "transcodecpu", "start": 1797046900000,
+     "status": "queued:requireGPU", "handling": "", "nodeID": "3XH8uXT", "inLimbo": false,
+     "workerGenus": "classic"}
+  ],
   "globalsettings": {"_id": "globalsettings", "autoAcceptTranscodes": true,
                      "authSecretKey": "fixture-not-a-secret"},
   "nodes": {
@@ -13,7 +26,15 @@
                 "lastSeenTime": 1797055140000,
                 "workerLimits": {"healthcheckcpu": 0, "healthcheckgpu": 0,
                                  "transcodecpu": 1, "transcodegpu": 2},
-                "workers": {}},
+                "workers": {
+                  "jaded-jay": {"file": "/media/tv/Show/S02E01.mkv", "workerType": "transcodegpu",
+                                "idle": false, "percentage": 68.56, "fps": 142, "ETA": "0:02:54",
+                                "status": "Processing", "statusTs": 1797055198000,
+                                "startTime": 1797054000000},
+                  "tan-teal": {"file": "/media/tv/Show/S02E02.mkv", "workerType": "transcodegpu",
+                               "idle": false, "percentage": 12.11, "fps": 143, "ETA": "0:22:36",
+                               "status": "Processing", "statusTs": 1797055199000,
+                               "startTime": 1797054600000}}},
     "5Iwpdnc": {"_id": "5Iwpdnc", "nodeName": "InternalNode", "nodePaused": false,
                 "lastSeenTime": 1797055140000,
                 "workerLimits": {"healthcheckcpu": 0, "healthcheckgpu": 0,
@@ -27,6 +48,6 @@
               "TranscodeDecisionMaker": "Transcode error", "lastTranscodeDate": 1797016389460,
               "transcodeErrorReason": "H264 QSV 8-bit AAC Direct Play: Failed to install import-fresh@3.3.1 (exit code: 254)"}],
   "table6": [],
-  "kypris": "@@now\n2026-12-12T07:00:00\n@@bad\n[2026-12-11T20:13:09.454] [ERROR] Tdarr_Node - [Plugin deps] Failed to install import-fresh@3.3.1 (exit code: 254)\n@@plugins\n[2026-12-12T06:12:01.660] [INFO] Tdarr_Node - Finished downloading plugins from server\n@@conform\ninactive\n",
-  "mother": "@@transcode\nFilesystem     1024-blocks  Used Available Capacity Mounted on\ntmpfs              6291456     0   6291456       0% /transcode\n@@nas\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9573085808 7297453456      57% /volume1\n"
+  "kypris": "@@now\n2026-12-12T07:00:00\n@@stat\n1103294890 5751424\n@@stat1\n1104466817 10485678\n@@bad\n5734717:[2026-12-11T16:29:17.751] [ERROR] Tdarr_Node - [Plugin deps] Failed to install import-fresh@3.3.1 (exit code: 254)\n5745867:[2026-12-11T20:13:09.454] [ERROR] Tdarr_Node - [Plugin deps] Failed to install import-fresh@3.3.1 (exit code: 254)\n@@bad1\n10000001:[2026-11-25T15:30:00.000] [ERROR] Tdarr_Node - [Plugin deps] Failed to install old@1.0.0 (exit code: 254)\n@@plugins\n[2026-12-12T06:12:01.660] [INFO] Tdarr_Node - Finished downloading plugins from server\n@@node-rc\n0\n@@end\n",
+  "mother": "@@transcode\nFilesystem     1024-blocks  Used Available Capacity Mounted on\ntmpfs              6291456     0   6291456       0% /transcode\n@@nas\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9573085808 7297453456      57% /volume1\n@@drift-rc\n0\n@@drift\nTdarr drift check: OK\n  INFO  image node: could not read (node host not configured (--node-ssh ''))\n  settings, tracked files, plugin root and docker-compose.yml match Git\n\n@@end\n"
 }
