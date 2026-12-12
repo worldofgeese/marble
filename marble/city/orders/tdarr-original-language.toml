@@ -1,0 +1,13 @@
+# Marble's Tdarr original-language lookup (bead home-manager-zv28.17): every
+# hour, run tdarr/original-language/build-lookup.py (kypris/mother-stack) on
+# mother over ssh. It reads Radarr's and Sonarr's originalLanguage and writes
+# /volume1/video/.tdarr/original-language.json for the Tdarr plugin; it writes
+# nothing else and keeps the old file when it fails. A script with no model.
+# Mails human once per failure episode (two failed runs in a row), else silent.
+# The ssh call gets up to 90 s; 20 s stay for the mail, inside the deadline.
+[order]
+description = "Refresh Tdarr's original-language lookup on mother"
+trigger = "cooldown"
+interval = "1h"
+exec = "assets/tdarr-original-language.py"
+timeout = "120s"
