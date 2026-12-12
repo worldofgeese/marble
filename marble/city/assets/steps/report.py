@@ -132,7 +132,9 @@ def mail(subject, body, loud, key=None):
                    cwd=CITY, capture_output=True, timeout=60, check=True)
 
 
-def failing(root_meta, steps):
+def failing(root_meta, steps, quiet=()):
+    """The pass's failures, one line each. quiet names steps to leave out (see
+    first_transients)."""
     if root_meta.get("marble.failure") in QUIET_FAILURES:
         return []
     # Every failed bead of the pass counts: steps by their marble.step, the
@@ -158,10 +160,48 @@ def failing(root_meta, steps):
                 continue
         if m.get("gc.outcome") != "fail" or m.get("marble.step") in ("report", "count"):
             continue
+        if m.get("marble.step") in quiet:
+            continue
         name = m.get("marble.step") or (s.get("title") or s.get("id") or "a bead").strip()
         reason = clip(s.get("close_reason") or "", 160)
         out.append(f"{name}: {reason}" if reason else name)
     return out
+
+
+def transient_causes(steps):
+    """{step: its gc.failure_reasons} for each step that failed only for
+    transient causes, every attempt and the retry's control bead."""
+    out, hard = {}, set()
+    for s in steps:
+        m = s.get("metadata") or {}
+        step = m.get("marble.step")
+        if not step or m.get("gc.outcome") != "fail" or step in ("report", "count"):
+            continue
+        if m.get("gc.failure_class") == "transient" and m.get("gc.failure_reason"):
+            out.setdefault(step, set()).add(m["gc.failure_reason"])
+        else:
+            hard.add(step)
+    return {step: reasons for step, reasons in out.items() if step not in hard}
+
+
+def first_transients(root_meta, steps):
+    """The steps whose failure is transient and new: the previous counted pass
+    of the same kind (gc.var.kind) did not fail that step for the same cause.
+    Their failure goes in the silent Report but sends no loud Notice; the same
+    cause in two such passes in a row does. Pass gcg-202033 alerted on one slow
+    disk morning: all three rehearsal attempts timed out (bead
+    home-manager-832c.28). Hard failures are always loud."""
+    current = transient_causes(steps)
+    if not current:
+        return set()
+    kind = root_meta.get("gc.var.kind")
+    roots = [b for b in counted_roots() if (b.get("metadata") or {}).get("gc.var.kind") == kind]
+    before = {}
+    if roots:
+        last = max(roots, key=lambda b: b.get("created_at") or "")
+        before = transient_causes(bd_json("list", "--all", "--metadata-field",
+                                          f"gc.root_bead_id={last['id']}", "--limit", "0"))
+    return {step for step, reasons in current.items() if not reasons & before.get(step, set())}
 
 
 def failure_reason(root_meta, steps, fails, unanswered=None, stalled=None):
@@ -253,14 +293,19 @@ def previous_failed():
     return previous_verdict()[0]
 
 
+def counted_roots():
+    """The roots of earlier passes that count for the failing verdict."""
+    return [b for b in bd_json("list", "--all", "--metadata-field", "gc.kind=workflow", "--limit", "0")
+            if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.outcome")
+            and (b.get("metadata") or {}).get("marble.model")
+            and not (b.get("metadata") or {}).get("marble.stalled")
+            and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
+
+
 def previous_verdict():
     """(whether the last counted pass failed, its failure causes or None when
     it did not record them)."""
-    roots = [b for b in bd_json("list", "--all", "--metadata-field", "gc.kind=workflow", "--limit", "0")
-             if b.get("id") != PASS and (b.get("metadata") or {}).get("gc.outcome")
-             and (b.get("metadata") or {}).get("marble.model")
-             and not (b.get("metadata") or {}).get("marble.stalled")
-             and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
+    roots = counted_roots()
     if not roots:
         return False, None
     last = max(roots, key=lambda b: b.get("created_at") or "")["metadata"]
@@ -788,8 +833,13 @@ def main():
     for cid, title, note in broken_undoes:
         undo_notice(cid, title, note)
         sent.append(f"undo Notice for {cid}")
-    if failing_notice_due(fails, was_failing, previous_causes):
-        if was_failing:
+    # Only the failures loud enough count for the Notice and the recorded
+    # causes. A pass that failed only quietly recorded no causes, so the same
+    # failure in the next pass says "passes are failing".
+    loud = failing(root_meta, steps, quiet=first_transients(root_meta, steps)) if fails else []
+    loud_before = was_failing and previous_causes != []
+    if failing_notice_due(loud, loud_before, previous_causes):
+        if loud_before:
             mail("passes fail for a new reason", f"Pass {PASS} failed, and not for the previous pass's "
                  "reasons. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         else:
@@ -810,7 +860,7 @@ def main():
     if recovered:
         summary += " " + recovered
     verdict = {"marble.failing": "yes" if fails or (unanswered and not stalled) else "no",
-               "marble.failing_causes": json.dumps(causes(fails))}
+               "marble.failing_causes": json.dumps(causes(loud))}
     reason = failure_reason(root_meta, steps, fails, unanswered, stalled)
     if reason:
         verdict["marble.failure_reason"] = reason

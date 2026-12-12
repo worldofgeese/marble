@@ -936,14 +936,15 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
     pass's, and every failed pass mails its Report (home-manager-832c.11.35:
     ma-e5fhd failed for new reasons after ma-c3510 and said 'Nothing to send')."""
 
-    def run_pass(self, pass_id, steps, previous_roots, root_meta=None):
+    def run_pass(self, pass_id, steps, previous_roots, root_meta=None, extra=()):
         """main() for one pass whose steps are `steps`, after `previous_roots`;
-        returns (mail calls, the root metadata the pass recorded)."""
+        extra answers any later bead store reads. Returns (mail calls, the root
+        metadata the pass recorded)."""
         with tempfile.TemporaryDirectory() as tmp:
             pass_dir = Path(tmp)
             (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
             root = {"id": pass_id, "metadata": root_meta or {"marble.model": "m"}}
-            with patch.object(report, "bd_json", side_effect=[[root], steps, [], previous_roots]), \
+            with patch.object(report, "bd_json", side_effect=[[root], steps, [], previous_roots, *extra]) as bd, \
                  patch.object(report, "mail") as mail, \
                  patch.object(report, "done") as done, \
                  patch.object(report, "ranking_line", lambda *a, **k: None), \
@@ -951,6 +952,7 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
                  patch.object(report, "PASS", pass_id), \
                  patch.object(report, "PASS_DIR", pass_dir):
                 report.main()
+        self.bead_reads = [c.args for c in bd.call_args_list]
         return mail.call_args_list, done.call_args[0][3]
 
     @staticmethod
@@ -1018,6 +1020,66 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
                 # it still counts as neither failing nor working again
                 self.assertEqual([c for c in calls if c[1].get("loud")], [])
                 self.assertEqual(meta["marble.failing"], "no")
+
+    POST = {"marble.model": "m", "gc.var.kind": "post-update"}
+
+    @staticmethod
+    def rehearsal_timeout(failure_class="transient"):
+        """factory-upgrade as pass gcg-202033 ended: three attempts that timed
+        out, then the retry's control bead."""
+        attempt = {"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "fail",
+                                "marble.result": "failed", "gc.failure_class": failure_class,
+                                "gc.failure_reason": "rehearsal_timeout"},
+                   "close_reason": "Factory image localhost/marble:edge-1-2 (tools): not shipped: "
+                                   "the rehearsal took over 230 s."}
+        control = {"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "fail", "gc.kind": "retry",
+                                "gc.failure_class": failure_class, "gc.failure_reason": "rehearsal_timeout"}}
+        return [attempt, attempt, attempt, control]
+
+    def root(self, pass_id, meta, created):
+        return {"id": pass_id, "created_at": created,
+                "metadata": dict(meta, **{"gc.outcome": "pass", "marble.model": "m", "gc.var.kind": "post-update"})}
+
+    def test_a_first_transient_failure_sends_only_the_silent_report(self):
+        calls, meta = self.run_pass("gcg-first", self.rehearsal_timeout(), [], self.POST, extra=[[]])
+        self.assertEqual([c for c in calls if c[1].get("loud")], [])
+        reports = [c for c in calls if c[0][0].startswith("Report for pass")]
+        self.assertEqual(len(reports), 1)
+        self.assertIn("Failed: factory-upgrade: Factory image", reports[0][0][1])
+        self.assertEqual(meta["marble.failing"], "yes")
+        self.assertEqual(meta["marble.failing_causes"], "[]")
+
+    def test_the_same_transient_failure_in_two_passes_in_a_row_is_loud(self):
+        steps = self.rehearsal_timeout()
+        _, first = self.run_pass("gcg-first", steps, [], self.POST, extra=[[]])
+        previous = [self.root("gcg-first", first, "2026-12-11T05:15:00Z")]
+        calls, second = self.run_pass("gcg-second", steps, previous, self.POST, extra=[previous, steps])
+        loud = [c for c in calls if c[1].get("loud")]
+        self.assertEqual(len(loud), 1, calls)
+        self.assertIn("passes are failing", loud[0][0][0])
+        self.assertIn("the rehearsal took over 230 s", loud[0][0][1])
+        # A third such pass in a row stays quiet: its causes are the same again.
+        previous = [self.root("gcg-second", second, "2026-12-12T05:15:00Z")]
+        calls, _ = self.run_pass("gcg-third", steps, previous, self.POST, extra=[previous, steps])
+        self.assertEqual([c for c in calls if c[1].get("loud")], [])
+
+    def test_a_pass_of_another_kind_in_between_does_not_hide_the_repeat(self):
+        steps = self.rehearsal_timeout()
+        _, first = self.run_pass("gcg-first", steps, [], self.POST, extra=[[]])
+        pre = {"id": "gcg-pre", "created_at": "2026-12-11T22:00:00Z",
+               "metadata": {"gc.outcome": "pass", "marble.model": "m", "gc.var.kind": "pre-update",
+                            "marble.failing": "no", "marble.failing_causes": "[]"}}
+        roots = [self.root("gcg-first", first, "2026-12-11T05:15:00Z"), pre]
+        calls, _ = self.run_pass("gcg-second", steps, roots, self.POST, extra=[roots, steps])
+        self.assertEqual(len([c for c in calls if c[1].get("loud")]), 1, calls)
+        self.assertIn("gc.root_bead_id=gcg-first", self.bead_reads[-1])
+
+    def test_a_hard_failure_is_still_loud(self):
+        calls, meta = self.run_pass("gcg-first", self.rehearsal_timeout("hard"), [], self.POST)
+        loud = [c for c in calls if c[1].get("loud")]
+        self.assertEqual(len(loud), 1, calls)
+        self.assertIn("passes are failing", loud[0][0][0])
+        self.assertNotEqual(meta["marble.failing_causes"], "[]")
 
     def test_unrecorded_previous_causes_count_as_different(self):
         self.assertTrue(report.failing_notice_due(["verify: x"], True, None))
@@ -1105,6 +1167,7 @@ class TestRecordedPasses(unittest.TestCase):
         with patch.object(report, "bd_json", side_effect=[[root], steps]), \
              patch.object(report, "self_filed_line", return_value=None), \
              patch.object(report, "previous_verdict", return_value=(False, None)), \
+             patch.object(report, "first_transients", return_value=set()), \
              patch.object(report, "answer_request", return_value=None), \
              patch.object(report, "mail") as mail, \
              patch.object(report, "done") as done, \

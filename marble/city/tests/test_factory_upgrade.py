@@ -27,6 +27,7 @@ factory_upgrade = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(factory_upgrade)
 
 REHEARSE = factory_upgrade.REHEARSE
+import _common  # noqa: E402
 CACHE_GIT = ".gc/cache/repos/7e0c35fafb3deab5f92cb504aa7010b0cbba69e1f677997f275689488ec51a1b/.git"
 FORMULA = Path(__file__).resolve().parents[1] / "formulas" / "maintenance-pass.toml"
 
@@ -47,7 +48,11 @@ case "$1" in
     case "$2" in
       rm|create) exit 0 ;;
     esac ;;
-  rm|stop) exit 0 ;;
+  rm)
+    # A container whose main process ignores TERM keeps `rm -t N` waiting N s.
+    if [ -n "${STUB_RM_WAITS:-}" ] && [ "$3" = "-t" ]; then exec sleep "$4"; fi
+    exit 0 ;;
+  stop) exit 0 ;;
   run)
     if [ "$2" = "--rm" ]; then
       n=0
@@ -56,6 +61,7 @@ case "$1" in
       printf '%s\n' "$n" > "$STUB_COPY_COUNT"
       printf 'copy run %s\n' "$n" >> "$STUB_LOG"
       [ "$n" -le "${STUB_COPY_FAILS:-0}" ] && exit "${STUB_COPY_STATUS:-1}"
+      [ -n "${STUB_COPY_SLEEP:-}" ] && exec sleep "$STUB_COPY_SLEEP"
       if [ -n "${STUB_TAR_ROOT:-}" ]; then
         cmd=
         prev=
@@ -176,7 +182,7 @@ class StubRehearsal(unittest.TestCase):
             stub.chmod(0o755)
 
     def rehearsal(self, copy_fails=0, doctor_sleep="", tar_root=None, changing_noms="",
-                  copy_status=1):
+                  copy_status=1, script=REHEARSE, argv0=(), extra_env=None):
         env = os.environ.copy()
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env.get('PATH', '')}",
@@ -193,8 +199,9 @@ class StubRehearsal(unittest.TestCase):
         env.pop("TAR_OPTIONS", None)
         env["STUB_TAR_ROOT"] = str(tar_root) if tar_root is not None else ""
         env["STUB_CHANGING_NOMS"] = changing_noms
+        env.update(extra_env or {})
         proc = subprocess.run(
-            ["bash", "-c", REHEARSE, "rehearse", "new-image", "old-image"],
+            [*argv0, "bash", "-c", script, "rehearse", "new-image", "old-image"],
             capture_output=True, text=True, env=env, timeout=30,
         )
         return proc, self.log.read_text().splitlines()
@@ -226,8 +233,23 @@ class RehearsalSyntaxTest(unittest.TestCase):
         # The live doctor takes ~100 s idle; 120 s timed out under the copy's load.
         limit = int(re.search(r"^doctor marble live (\d+) &$", REHEARSE, re.M).group(1))
         self.assertGreater(limit, 120)
-        self.assertLess(limit, 250)
-        self.assertIn("timeout=250", (STEPS / "factory-upgrade.py").read_text())
+        self.assertLess(limit, factory_upgrade.REHEARSAL_TIMEOUT)
+        self.assertIn("timeout=REHEARSAL_TIMEOUT", (STEPS / "factory-upgrade.py").read_text())
+    def test_the_rehearsal_limits_fit_inside_the_step_deadline(self):
+        # run-step.py sets MARBLE_STEP_DEADLINE STEP_TIMEOUT - STEP_MARGIN after the
+        # step starts; host() kills HOST_KILL_GRACE after its timeout. Measured
+        # (bead home-manager-832c.28): up to 12 s before the rehearsal starts,
+        # 48-66 s after the copy, and a 248 s copy under contention that now copies
+        # about 53% of the bytes (about 131 s).
+        run_step = (STEPS.parent / "run-step.py").read_text()
+        value = lambda name: int(re.search(rf"^{name} = (\d+)", run_step, re.M).group(1))  # noqa: E731
+        deadline = value("STEP_TIMEOUT") - value("STEP_MARGIN")
+        grace = _common.HOST_KILL_GRACE
+        limit, copy = factory_upgrade.REHEARSAL_TIMEOUT, factory_upgrade.COPY_LIMIT
+        self.assertLessEqual(12 + limit + grace, deadline)
+        self.assertLessEqual(copy + 66, limit)
+        self.assertGreaterEqual(copy, 1.2 * 131)
+        self.assertIn(f"copy_limit={copy}\n", REHEARSE)
 
 
 class CopyOnceTest(StubRehearsal):
@@ -238,7 +260,7 @@ class CopyOnceTest(StubRehearsal):
         segments = self.copy_segments(lines)
         self.assertEqual(len(segments), 1, segments)
         segment = segments[0]
-        container_rm = self.indexes(segment, "podman rm -f -t 10 ")
+        container_rm = [i for i, line in enumerate(segment) if line == "podman rm -f -t 0 marble-rehearsal"]
         volume_rm = self.indexes(segment, "podman volume rm -f ")
         home_create = self.indexes(segment, "podman volume create marble-rehearsal-home")
         work_create = self.indexes(segment, "podman volume create marble-rehearsal-work")
@@ -275,9 +297,39 @@ class CopyOnceTest(StubRehearsal):
         self.assertGreaterEqual(time.monotonic() - started, 0.35)
 
 
+class RehearsalTimeoutTest(StubRehearsal):
+    """Bead home-manager-832c.28: pass gcg-202033 timed out on a slow disk and
+    left marble-rehearsal and both scratch volumes behind."""
+    def test_a_copy_over_its_limit_fails_as_a_retry_and_cleans_up(self):
+        script = REHEARSE.replace(f"copy_limit={factory_upgrade.COPY_LIMIT}\n", "copy_limit=1\n")
+        proc, lines = self.rehearsal(script=script, extra_env={"STUB_COPY_SLEEP": "20"})
+        self.assertEqual(proc.stdout, "fail cannot copy the factory's volumes: the copy took over 1 s\n")
+        self.assertEqual(factory_upgrade.classify_rehearsal(
+            [f"fail cannot copy the factory's volumes: the copy took over {factory_upgrade.COPY_LIMIT} s"],
+            "new-image", "old-image"), ("rehearsal_timeout", True))
+        after = lines[lines.index("copy run 1"):]
+        self.assertIn("podman rm -f -t 0 marble-rehearsal-copy", after)
+        self.assertIn("podman volume rm -f marble-rehearsal-home marble-rehearsal-work", after)
+    def test_cleanup_runs_after_the_step_timeout_within_the_kill_grace(self):
+        # As host() runs it: TERM at the timeout, KILL HOST_KILL_GRACE later. The
+        # copy and the live doctor are still running, and each scratch container
+        # takes its full `rm -t` to stop.
+        grace = _common.HOST_KILL_GRACE
+        started = time.monotonic()
+        proc, lines = self.rehearsal(
+            doctor_sleep="20", argv0=("timeout", f"--kill-after={grace}", "1"),
+            extra_env={"STUB_COPY_SLEEP": "20", "STUB_RM_WAITS": "1"})
+        self.assertLess(time.monotonic() - started, 1 + grace, lines)
+        after = lines[lines.index("copy run 1"):]
+        self.assertIn("podman rm -f -t 0 marble-rehearsal", after)
+        self.assertIn("podman volume rm -f marble-rehearsal-home marble-rehearsal-work", after)
+
+
 class RehearsalExclusionTest(StubRehearsal):
-    HOME_EXCLUDED = ("./.beads/eventsData", "./.gc/cache", "./.gc/*.sock", "./.gc/events.jsonl.rotating-*")
+    HOME_EXCLUDED = ("./.cache/blot-src", "./.npm", "./.beads/eventsData", "./.gc/cache", "./.gc/*.sock",
+                     "./.gc/events.jsonl.rotating-*")
     WORK_EXCLUDED = (
+        "./passes",
         "*/.beads/dolt/server.log",
         "*/.beads/dolt/proxy.log",
         "./city/.gc/runtime/session-reconciler-trace",
@@ -298,6 +350,7 @@ class RehearsalExclusionTest(StubRehearsal):
     PROTECTED = (
         ("home", ".gc/supervisor.toml"),
         ("home", ".gc/cities.toml"),
+        ("home", ".local/share/opencode/opencode.db"),
         ("home", ".beads/issues.jsonl"),
         ("home", ".beads/dolt/config.yaml"),
         ("work", NOMS),
@@ -321,7 +374,8 @@ class RehearsalExclusionTest(StubRehearsal):
             (root / "from" / volume).mkdir(parents=True)
         (root / "to").mkdir()
         files = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
-                 ("home", CACHE_GIT + "/HEAD"),
+                 ("home", CACHE_GIT + "/HEAD"), ("home", ".cache/blot-src/.git/HEAD"),
+                 ("home", ".npm/_cacache/index"),
                  ("work", "city/.beads/dolt/proxy.log"),
                  ("work", "openclaw-config/.beads/dolt/server.log"),
                  ("work", "mother-stack/.beads/dolt/proxy.log"),
@@ -367,7 +421,8 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertIn("ok copied the factory's volumes", proc.stdout)
         self.assertNotIn("fail ", proc.stdout)
         excluded = [("home", ".beads/eventsData/evtq"), ("home", ".gc/supervisor.sock"),
-                    ("home", CACHE_GIT + "/HEAD"),
+                    ("home", CACHE_GIT + "/HEAD"), ("home", ".cache/blot-src/.git/HEAD"),
+                    ("home", ".npm/_cacache/index"),
                     ("work", "city/.beads/dolt/proxy.log"),
                  ("work", "openclaw-config/.beads/dolt/server.log"),
                     ("work", "mother-stack/.beads/dolt/proxy.log"),
@@ -612,7 +667,7 @@ class ClassifierTest(unittest.TestCase):
 
     def test_transient_allowlist(self):
         cases = (
-            ("the rehearsal took over 250 s", "rehearsal_timeout"),
+            (f"the rehearsal took over {factory_upgrade.REHEARSAL_TIMEOUT} s", "rehearsal_timeout"),
             ("fail cannot copy the factory's volumes: podman could not run the copy",
              "volume_copy_unavailable"),
             (STORE_WRITE.strip(), "volume_copy_store_write"),

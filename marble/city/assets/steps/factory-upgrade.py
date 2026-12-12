@@ -35,14 +35,31 @@ import native_worktree as wt  # noqa: E402
 FILES = {"marble/Containerfile", "openclaw.quadlets"}
 TUI_FLAGS = ("--model", "--session", "--prompt")
 
+# The rehearsal's time limits (bead home-manager-832c.28). A step attempt has
+# 255 s before run-step's MARBLE_STEP_DEADLINE (STEP_TIMEOUT 270 s less its 15 s
+# margin), and up to about 12 s of that go before the rehearsal starts.
+# Measured 12-09 to 12-12: the volume copy took 144-159 s on a quiet disk and
+# 215-248 s under storage contention (pass gcg-202033 timed out all three
+# attempts at 250 s); the work after it took 48-66 s. The copy now leaves out
+# about half of what it read, so the contended worst case is about 130 s.
+# COPY_LIMIT gives it 160 s; the copy, the rest (66 s) and the cleanup fit in
+# REHEARSAL_TIMEOUT, and that with the 12 s and the 5 s kill grace fits in 255 s.
+REHEARSAL_TIMEOUT = 230
+COPY_LIMIT = 160
+
 # Runs on the host. Prints `ok <what>` or `fail <what>` lines; any fail fails the rehearsal.
 REHEARSE = r"""
 set -u -o pipefail
 new=$1 old=$2
 c=marble-rehearsal
 health='curl -fsS -o /dev/null --max-time 5 --retry 30 --retry-connrefused --retry-delay 3 http://127.0.0.1:8372/health'
+copy_limit=__COPY_LIMIT__
 cleanup() {
-  podman rm -f -t 10 "$c" >/dev/null 2>&1 || :
+  # -t 0: the scratch containers hold nothing worth a clean stop. After a
+  # timeout, timeout(1) kills the script 5 s after its TERM, and pass gcg-202033
+  # left marble-rehearsal and both volumes behind: "rm -t 10" outlived those 5 s.
+  podman rm -f -t 0 "$c" >/dev/null 2>&1 || :
+  podman rm -f -t 0 "$c-copy" >/dev/null 2>&1 || :
   podman volume rm -f "$c-home" "$c-work" >/dev/null 2>&1 || :
 }
 copy_volumes() {
@@ -57,8 +74,16 @@ copy_volumes() {
   #   failed on the orders' state in city/.gc/runtime/packs, which the city
   #   rebuilds; city/.beads/eventsData is the same telemetry as home's;
   #   bead home-manager-832c.11.31);
+  # - the copy took over $copy_limit s: 75, a slow disk (pass gcg-202033).
   # - tar failed otherwise: 1; podman could not create the volumes or run the
   #   copy (podman's own 125-127): 75.
+  # The copy also leaves out bulk the rehearsal does not test and gc rebuilds or
+  # never reads, half of the 13 GB it copied on 12-12 (bead home-manager-832c.28):
+  # home's .cache/blot-src (a 5 GB git checkout only blot/build.sh uses), .npm
+  # (npm's download cache) and work's passes (the report files of past passes;
+  # neither gc, bd nor gc doctor read them). The bead stores, the city and the
+  # rigs are still copied whole, so the migration, gc doctor and the rollback
+  # still run on the factory's real data.
   # Dolt changes only a store's manifest, journal index and chunk journal
   # (noms/vvvv…); its table files never change. The big copy leaves those three
   # out and a second tar takes them last, in that order, within about a second.
@@ -75,7 +100,8 @@ copy_volumes() {
   cleanup
   copy_why="podman could not run the copy"
   podman volume create "$c-home" >/dev/null && podman volume create "$c-work" >/dev/null || return 75
-  podman run --rm --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
+  timeout --foreground --kill-after=10 "$copy_limit" \
+  podman run --rm --name "$c-copy" --network none --user 0 --entrypoint bash -v openclaw_marble_home:/from/home:ro \
     -v openclaw_marble_work:/from/work:ro -v "$c-home":/to/home -v "$c-work":/to/work "$new" \
     -c 'set -o pipefail; err=$(mktemp) || exit 1;
         # The reading side decides, even when the extracting side then fails too.
@@ -89,8 +115,8 @@ copy_volumes() {
           exit 75
         };
         tol="tar: \./\(city/\)\?\.gc/events\.jsonl: file changed as we read it";
-        tar -C /from/home -cf - --exclude=./.beads/eventsData --exclude=./.gc/cache --exclude=./.gc/*.sock --exclude=./.gc/events.jsonl.rotating-* . 2>"$err" | tar -C /to/home -xpf -; st "${PIPESTATUS[@]}";
-        tar -C /from/work -cf - --exclude=*/.beads/dolt/server.log --exclude=*/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/runtime/core.control-dispatcher-trace.log --exclude=./city/.gc/runtime/packs --exclude=./city/.beads/eventsData --exclude=./city/.gc/*.sock --exclude=./city/.gc/events.jsonl.rotating-* --exclude=*/.dolt-backup --exclude=*/.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv --exclude=*/.dolt/noms/journal.idx --exclude=*/.dolt/noms/manifest . 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}";
+        tar -C /from/home -cf - --exclude=./.cache/blot-src --exclude=./.npm --exclude=./.beads/eventsData --exclude=./.gc/cache --exclude=./.gc/*.sock --exclude=./.gc/events.jsonl.rotating-* . 2>"$err" | tar -C /to/home -xpf -; st "${PIPESTATUS[@]}";
+        tar -C /from/work -cf - --exclude=./passes --exclude=*/.beads/dolt/server.log --exclude=*/.beads/dolt/proxy.log --exclude=./city/.gc/runtime/session-reconciler-trace --exclude=./city/.gc/runtime/core.control-dispatcher-trace.log --exclude=./city/.gc/runtime/packs --exclude=./city/.beads/eventsData --exclude=./city/.gc/*.sock --exclude=./city/.gc/events.jsonl.rotating-* --exclude=*/.dolt-backup --exclude=*/.dolt/noms/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv --exclude=*/.dolt/noms/journal.idx --exclude=*/.dolt/noms/manifest . 2>"$err" | tar -C /to/work -xpf -; st "${PIPESTATUS[@]}";
         for f in /to/home/.gc/events.jsonl /to/work/city/.gc/events.jsonl; do
           if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then truncate -s "-$(tail -n 1 "$f" | wc -c)" "$f" || exit 1; fi;
         done;
@@ -103,6 +129,7 @@ copy_volumes() {
     75) copy_why="the live bead store wrote while tar read it"; return 75 ;;
     78) copy_why="a live file changed while tar read it"; return 78 ;;
     1) copy_why="tar failed"; return 1 ;;
+    124) copy_why="the copy took over $copy_limit s"; return 75 ;;
   esac
   return 75
 }
@@ -147,9 +174,12 @@ doctor() {
 doctor_pid=
 doctor_dir=$(mktemp -d) || { echo "fail cannot create doctor scratch directory"; exit 1; }
 trap 'if [ -n "${doctor_pid:-}" ]; then wait "$doctor_pid" 2>/dev/null || :; fi; cleanup; rm -f -- "$doctor_dir/live" "$doctor_dir/new"; rmdir -- "$doctor_dir"' EXIT
+# On the step's timeout, stop the live doctor instead of waiting for it, so the
+# cleanup runs inside the 5 s before KILL.
+trap 'if [ -n "${doctor_pid:-}" ]; then kill "$doctor_pid" 2>/dev/null || :; fi; exit 143' TERM
 # The live factory's gc doctor takes about 100 s when idle and longer while the
 # copy reads its volumes: 120 s timed it out in a scratch rehearsal (bead
-# home-manager-832c.11.31). 200 s still ends inside the step's 250 s.
+# home-manager-832c.11.31). 200 s still ends inside REHEARSAL_TIMEOUT.
 doctor marble live 200 &
 doctor_pid=$!
 copy_volumes
@@ -178,7 +208,7 @@ podman stop -t 120 $c >/dev/null; podman rm $c >/dev/null
 start "$old" && in_city timeout 60 bd list --all --limit 1 --json >/dev/null 2>&1 \
   && echo "ok the previous image $old runs on the migrated copy" \
   || echo "fail the previous image $old does not run on the migrated copy: no rollback"
-""".replace("__FLAGS__", " ".join(TUI_FLAGS))
+""".replace("__FLAGS__", " ".join(TUI_FLAGS)).replace("__COPY_LIMIT__", str(COPY_LIMIT))
 
 
 def rehearsal_failures(lines, tag, previous):
@@ -203,7 +233,9 @@ def classify_rehearsal(lines, tag, previous):
     lines; classifying its result would miss every real failure pattern.
     """
     transient = (
-        ("the rehearsal took over 250 s", "rehearsal_timeout"),
+        (f"the rehearsal took over {REHEARSAL_TIMEOUT} s", "rehearsal_timeout"),
+        (f"fail cannot copy the factory's volumes: the copy took over {COPY_LIMIT} s",
+         "rehearsal_timeout"),
         ("fail cannot copy the factory's volumes: podman could not run the copy",
          "volume_copy_unavailable"),
         ("fail cannot copy the factory's volumes: the live bead store wrote while tar read it",
@@ -282,9 +314,10 @@ def main():
 
     script = f"bash -c {shlex.quote(REHEARSE)} rehearse {shlex.quote(tag)} {shlex.quote(previous)}"
     try:
-        proc = host(script, timeout=250)
+        proc = host(script, timeout=REHEARSAL_TIMEOUT)
     except subprocess.TimeoutExpired:
-        fail_attempt(state, "the rehearsal took over 250 s", "rehearsal_timeout", transient=True)
+        fail_attempt(state, f"the rehearsal took over {REHEARSAL_TIMEOUT} s", "rehearsal_timeout",
+                     transient=True)
     lines = proc.stdout.decode(errors="replace").splitlines()
     (PASS_DIR / "factory-rehearsal.txt").write_text("\n".join(lines) + "\n" + proc.stderr.decode(errors="replace"))
     failed = rehearsal_failures(lines, tag, previous)
