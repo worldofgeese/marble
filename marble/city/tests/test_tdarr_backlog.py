@@ -188,6 +188,78 @@ class Window(unittest.TestCase):
         self.assertIn("quiet hours", rules.early_gates([], local(5, 0), 1)[0])
 
 
+class NodeUpdate(unittest.TestCase):
+    """The tdarr-node auto-update window is in UTC: the same instants in winter
+    (CET, 00:30-01:30 local) and summer (CEST, 01:30-02:30 local)."""
+
+    def utc(self, hour, minute=0, day=12, month=12, year=2026):
+        return datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
+
+    def test_window_edges_in_utc(self):
+        for month, day in ((12, 12), (7, 1)):
+            with self.subTest(month=month):
+                at = lambda h, m: self.utc(h, m, day, month).astimezone(CPH)  # noqa: E731
+                self.assertFalse(rules.node_update(at(23, 29)))
+                self.assertTrue(rules.node_update(at(23, 30)))
+                self.assertTrue(rules.node_update(at(0, 0)))
+                self.assertTrue(rules.node_update(at(0, 29)))
+                self.assertFalse(rules.node_update(at(0, 30)))
+        self.assertEqual(self.utc(23, 30).astimezone(CPH).hour, 0)  # 00:30 CET
+        self.assertEqual(self.utc(23, 30, 1, 7).astimezone(CPH).hour, 1)  # 01:30 CEST
+
+    def test_across_a_dst_change_the_window_stays_put_in_utc(self):
+        # 2027-03-28: CET -> CEST at 01:00 UTC; 2026-10-25: CEST -> CET at 01:00 UTC
+        for day, month, year in ((27, 3, 2027), (28, 3, 2027), (24, 10, 2026), (25, 10, 2026)):
+            with self.subTest(day=day, month=month):
+                start = self.utc(23, 30, day, month, year).astimezone(CPH)
+                self.assertTrue(rules.node_update(start))
+                self.assertFalse(rules.node_update(start - timedelta(minutes=1)))
+                self.assertTrue(rules.node_update(start + timedelta(minutes=59)))
+                self.assertFalse(rules.node_update(start + timedelta(minutes=60)))
+        # a run in the night of the change, local 01:00 CET = 00:00 UTC: inside
+        self.assertTrue(rules.node_update(datetime(2027, 3, 28, 1, 0, tzinfo=CPH)))
+        # 02:30 CEST after the spring change = 00:30 UTC: outside
+        self.assertFalse(rules.node_update(datetime(2027, 3, 28, 2, 30, tzinfo=CPH)))
+        # 01:15 local on the autumn night is 23:15 UTC (CEST, the first pass)
+        self.assertFalse(rules.node_update(datetime(2026, 10, 25, 1, 15, tzinfo=CPH)))
+
+    def test_a_batch_must_end_before_23_45_utc(self):
+        at = self.utc(23, 0).astimezone(CPH)  # 00:00 CET
+        self.assertEqual(rules.seconds_to_node_update(at), 2700)
+        self.assertEqual(rules.seconds_to_node_update(self.utc(23, 45)), 24 * 3600)
+        self.assertEqual(rules.seconds_to_node_update(self.utc(0, 30)), 23.25 * 3600)
+        self.assertEqual(rules.early_gates([], at, 9e9), [])  # 2700 s
+        self.assertIn("run past 23:45 UTC", rules.early_gates([], at, 9.1e9)[0])
+        self.assertIn("auto-update window 23:30-00:30 UTC",
+                      rules.early_gates([], self.utc(23, 30).astimezone(CPH), 1)[0])
+        # summer: the same UTC instant, an hour later on the local clock
+        summer = self.utc(23, 0, 1, 7).astimezone(CPH)  # 01:00 CEST
+        self.assertEqual(rules.seconds_to_node_update(summer), 2700)
+        self.assertIn("run past 23:45 UTC", rules.early_gates([], summer, 9.1e9)[0])
+
+    def test_both_windows_across_the_spring_change(self):
+        # 2027-03-28 03:00 CEST = 01:00 UTC: outside both, quiet hours an hour away
+        night = datetime(2027, 3, 28, 3, 0, tzinfo=CPH)
+        self.assertEqual(rules.early_gates([], night, 1), [])
+        self.assertIn("run past 04:00", rules.early_gates([], night, 13e9)[0])  # 3900 s
+        # 05:00 CEST: quiet hours, not the node window
+        reasons = rules.early_gates([], datetime(2027, 3, 28, 5, 0, tzinfo=CPH), 1)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("quiet hours", reasons[0])
+
+    def test_a_run_in_the_window_does_not_submit(self):
+        run = Run("test_import_from_stdin")
+        run.setUp()
+        try:
+            run.main(now=self.utc(23, 40))
+            self.assertEqual(run.submitted, [])
+            self.assertIn("auto-update window", run.out)
+            self.assertNotIn("mother", run.calls)
+            self.assertEqual(run.mails, [])
+        finally:
+            run.doCleanups()
+
+
 class Junk(unittest.TestCase):
     def test_samples(self):
         for path in ("movies/X (2000)/Sample/x.mp4", "movies/X/samples/a.mp4",

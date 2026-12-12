@@ -27,6 +27,12 @@ TDARR_ROOT = "/media/"  # the same share as the Tdarr server sees it (its file I
 # Stop gates. Skipping is silent; only pauses mail.
 QUIET_START = time(4, 0)  # Tdarr self-update ~05:04, homes snapshot 06:00,
 QUIET_END = time(6, 30)  # DSM updates Monday 04:00: never submit in between
+# podman-auto-update.timer on loving-kypris (OnCalendar=daily, RandomizedDelaySec=900)
+# may recreate tdarr-node and kill its jobs 00:00-00:15 UTC. In UTC, so DST cannot
+# shift it: no new batch 23:30-00:30 UTC, and a batch must end before 23:45 UTC.
+NODE_UPDATE_START = time(23, 30)  # UTC
+NODE_UPDATE_END = time(0, 30)  # UTC
+NODE_UPDATE_END_BY = time(23, 45)  # UTC
 MAX_LOAD5 = 4.0  # NAS 5-minute load
 MIN_FREE_BYTES = 1_500_000_000_000  # free space on /volume1
 MAX_CACHE_BYTES = 150_000_000_000  # /volume1/video/tdarr-cache
@@ -364,6 +370,23 @@ def seconds_to_quiet(local):
     return (start.astimezone(timezone.utc) - local.astimezone(timezone.utc)).total_seconds()
 
 
+def node_update(now):
+    """True inside the tdarr-node auto-update window, NODE_UPDATE_START to
+    NODE_UPDATE_END UTC (across midnight)."""
+    t = now.astimezone(timezone.utc).time()
+    return t >= NODE_UPDATE_START or t < NODE_UPDATE_END
+
+
+def seconds_to_node_update(now):
+    """Seconds from now to the next NODE_UPDATE_END_BY UTC."""
+    utc = now.astimezone(timezone.utc)
+    end = utc.replace(hour=NODE_UPDATE_END_BY.hour, minute=NODE_UPDATE_END_BY.minute,
+                      second=0, microsecond=0)
+    if utc >= end:
+        end += timedelta(days=1)
+    return (end - utc).total_seconds()
+
+
 def estimate_seconds(total_bytes):
     return total_bytes / 1e9 * SECONDS_PER_GB
 
@@ -548,6 +571,13 @@ def early_gates(busy, local, batch_bytes):
                        f"{QUIET_START:%H:%M}-{QUIET_END:%H:%M}")
     elif estimate_seconds(batch_bytes) > seconds_to_quiet(local):
         reasons.append(f"the batch could run past {QUIET_START:%H:%M}")
+    if node_update(local):
+        reasons.append(f"it is {local.astimezone(timezone.utc):%H:%M} UTC, inside the "
+                       f"tdarr-node auto-update window {NODE_UPDATE_START:%H:%M}-"
+                       f"{NODE_UPDATE_END:%H:%M} UTC")
+    elif estimate_seconds(batch_bytes) > seconds_to_node_update(local):
+        reasons.append(f"the batch could run past {NODE_UPDATE_END_BY:%H:%M} UTC "
+                       f"(tdarr-node auto-update)")
     return reasons + list(busy)
 
 
