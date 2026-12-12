@@ -61,10 +61,14 @@ def line(path, size, i=0):
                        "inode": 5000 + i, "class": "mdat_first", "reason": ""})
 
 
-DECISION_ERROR = ("H264 QSV 8-bit AAC Direct Play: Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay "
-                  "v2.2: audio stream 1 is not AAC after the transcode. Failing the job instead")
-VERIFY_ERROR = ("Verify transcode output before replacement: Tdarr_Plugin_local_Verify_Output "
-                "(policy v2.2): output rejected, original left in place: moov not first")
+# The deliberate messages of the v2.2 plugins (main.body.js:3-4, verify.body.js:172), with the
+# display-name prefix Tdarr puts in front of every failure.
+DECISION = "H264 QSV 8-bit AAC Direct Play: Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v2.2: "
+DECIDED = ". Failing the job instead of skipping it."
+VERIFY = ("Verify transcode output before replacement: Tdarr_Plugin_local_Verify_Output "
+          "(policy v2.2): output rejected, original left untouched: ")
+DECISION_ERROR = DECISION + "moov box missing: the file is not a well-formed MP4" + DECIDED
+VERIFY_ERROR = VERIFY + "output duration 1320.40 s differs from the original 1402.00 s"
 INSTALL_ERROR = FIXTURE["table3"]["array"][0]["transcodeErrorReason"]
 
 
@@ -82,8 +86,28 @@ def idle_tdarr():
             "errors": copy.deepcopy(FIXTURE["table3"]["array"]), "rows": {}}
 
 
-def row(path, decision, when_ms, reason=None):
+def probe_row(video, audio, duration):
+    """A Tdarr file row with the stream fields the live server keeps."""
     found = copy.deepcopy(FIXTURE["file"])
+    codec, width, height, rate = video
+    streams = [{"codec_type": "video", "codec_name": codec, "width": width, "height": height}]
+    if rate:
+        streams[0]["bit_rate"] = rate
+    for codec, channels, rate in audio:
+        streams.append({"codec_type": "audio", "codec_name": codec, "channels": channels})
+        if rate:
+            streams[-1]["bit_rate"] = rate
+    found["ffProbeData"] = {"format": {}, "streams": streams}
+    if duration:
+        found["duration"] = duration
+    return found
+
+
+def row(path, decision, when_ms, reason=None):
+    """A row of a census file: 1080p H.264 at 3.38 Mb/s, one 193 kb/s AAC track,
+    74 minutes (about 2 GB, the size of the census() files)."""
+    found = probe_row(video=("h264", 1920, 1040, "3382420"), audio=[("aac", 2, "193433")],
+                      duration=4468)
     found.update(_id=rules.tdarr_id(path), file=rules.tdarr_id(path),
                  TranscodeDecisionMaker=decision, lastTranscodeDate=when_ms)
     if reason:
@@ -98,7 +122,9 @@ class Census(unittest.TestCase):
         entries = rules.parse_census(census(3))
         self.assertEqual([e["path"].rsplit(".", 2)[-2][-6:] for e in entries],
                          ["S01E00", "S01E01", "S01E02"])
-        self.assertEqual(set(entries[0]), {"path", "size", "mtime"})
+        self.assertEqual(set(entries[0]), {"path", "size", "mtime", "inode"})
+        self.assertNotIn("inode", rules.parse_census(['{"class": "mdat_first", "path": "a.mp4", '
+                                                      '"size": 1, "mtime": 1}'])[0])
 
     def test_a_bad_line_refuses_the_whole_import(self):
         for bad in ['{"class": "mdat_first", "path": "/abs.mp4", "size": 1, "mtime": 1}',
@@ -120,12 +146,23 @@ class Census(unittest.TestCase):
         self.assertTrue(FIXTURE["file"]["_id"].startswith(rules.TDARR_ROOT))
 
     def test_census_recheck(self):
-        entry = {"path": "a.mp4", "size": 100, "mtime": 1782057163.9}
-        self.assertIsNone(rules.census_check(entry, (100, 1782057163)))
-        self.assertIsNone(rules.census_check(entry, (100, 1782057164)))
-        self.assertEqual(rules.census_check(entry, (101, 1782057163)), "changed")
-        self.assertEqual(rules.census_check(entry, (100, 1782057170)), "changed")
+        entry = {"path": "a.mp4", "size": 100, "mtime": 1782057163.9, "inode": 7}
+        self.assertIsNone(rules.census_check(entry, (100, 1782057163, 7)))
+        self.assertIsNone(rules.census_check(entry, (100, 1782057164, 7)))
+        self.assertEqual(rules.census_check(entry, (101, 1782057163, 7)), "changed")
+        self.assertEqual(rules.census_check(entry, (100, 1782057170, 7)), "changed")
+        self.assertEqual(rules.census_check(entry, (100, 1782057163, 8)), "changed")  # replaced
         self.assertEqual(rules.census_check(entry, None), "missing")
+        del entry["inode"]  # an older census without inodes
+        self.assertIsNone(rules.census_check(entry, (100, 1782057163, 8)))
+
+    def test_a_success_counts_only_when_the_file_was_replaced(self):
+        entry = {"path": "a.mp4", "size": 100, "mtime": 1782057163.9, "inode": 7}
+        sent = 1797060000000
+        self.assertTrue(rules.replaced(entry, (95, 1797060100, 9), sent))
+        self.assertFalse(rules.replaced(entry, (100, 1782057163, 7), sent))  # untouched
+        self.assertFalse(rules.replaced(entry, (95, 1790000000, 9), sent))  # before the submit
+        self.assertFalse(rules.replaced(entry, None, sent))
 
 
 class Window(unittest.TestCase):
@@ -191,34 +228,63 @@ class Junk(unittest.TestCase):
 
 
 class Plugins(unittest.TestCase):
-    def test_errors_from_our_plugins_checks(self):
-        for reason in (DECISION_ERROR, VERIFY_ERROR, "Verify_Output: duration differs",
-                       "H264 QSV 8-bit AAC Direct Play: scan metadata missing (ffProbeData"
-                       ".streams absent or empty); ffprobe failed or the file is unreadable",
-                       "Verify transcode output before replacement: ffprobe found no streams",
-                       "the verifier rejected the output"):
+    def test_the_deliberate_messages_of_our_plugins_are_decisions(self):
+        for reason in (DECISION_ERROR, VERIFY_ERROR,
+                       DECISION + "VocalBoost tag missing after the transcode" + DECIDED,
+                       VERIFY + "audio stream 1 codec mp3, expected aac; moov is not first",
+                       VERIFY + "decode at 600.0 s failed (exit 1): [h264 @ 0x5581] error "
+                       "while decoding MB 23 41",
+                       VERIFY + "output ffprobe exited 1: Invalid data found when processing",
+                       "Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v2.10: x" + DECIDED):
             with self.subTest(reason=reason):
                 self.assertTrue(rules.plugin_error(reason))
+                self.assertFalse(rules.tool_failure(reason))
 
-    def test_failures_under_the_plugins_are_not_plugin_errors(self):
+    def test_a_marker_that_shows_a_tool_failure_still_pauses(self):
+        for detail in ("output ffprobe could not run: spawnSync ffprobe ENOENT",
+                       "decode at 600.0 s could not run: spawnSync ffmpeg ETIMEDOUT",
+                       "decode at 600.0 s failed (exit null): ",
+                       "decode at 10.0 s failed (exit 137): Killed",
+                       "output ffprobe exited 255: Exiting normally, received signal 15.",
+                       "output ffprobe JSON unreadable: Unexpected end of JSON input",
+                       "original library file cannot be read now: EIO: i/o error, stat '/m'",
+                       "output cannot be read for the faststart check: EXDEV: cross-device",
+                       "originalLibraryFile is missing",
+                       "the decode check timed out", "MFX session: Device creation failed: -3"):
+            with self.subTest(detail=detail):
+                self.assertTrue(rules.tool_failure(VERIFY + detail))
+                self.assertFalse(rules.plugin_error(VERIFY + detail))
+        for detail in ("live ffprobe audio tag check failed: Command failed: ffprobe -v error",
+                       "faststart check could not read the file: EACCES: permission denied",
+                       "scan metadata missing (ffProbeData.streams absent or empty); ffprobe "
+                       "failed or the file is unreadable",
+                       "ENOSPC: no space left on device, write", "EROFS: read-only file system",
+                       "EBUSY: resource busy or locked"):
+            with self.subTest(detail=detail):
+                self.assertFalse(rules.plugin_error(DECISION + detail + DECIDED))
+
+    def test_anything_without_the_exact_marker_is_not_a_decision(self):
         live = {r["transcodeErrorReason"] for r in FIXTURE["table3"]["array"]}
         self.assertEqual(len(live), 1)
         for reason in sorted(live) + [
                 "H264 QSV 8-bit AAC Direct Play: Cannot find module 'import-fresh'",
-                "Verify transcode output before replacement: ffprobe could not run: "
-                "spawn ffprobe ENOENT",
-                "Verify transcode output before replacement: ffprobe exited 1: "
-                "/media/x.mp4: No such file or directory",
-                "H264 QSV 8-bit AAC Direct Play: Worker died", "H264 QSV 8-bit AAC Direct Play: "
-                "ENOSPC: no space left on device", "ffmpeg exited with code 137",
-                "Transcode error", "", None]:
+                "H264 QSV 8-bit AAC Direct Play: the moov box is missing",  # display name only
+                "Verify_Output: duration differs", "the verifier rejected the output",
+                DECISION + "moov box missing",  # cut short: no fixed ending
+                VERIFY.replace("untouched", "in place") + "x",
+                "Tdarr_Plugin_local_Verify_Output (policy v2.2): output rejected, original "
+                "left untouched: ",  # no reason
+                "Verify transcode output before replacement: ffprobe found no streams",
+                "H264 QSV 8-bit AAC Direct Play: Worker died", "ffmpeg exited with code 137",
+                "Transcode error", "", None, 42]:
             with self.subTest(reason=reason):
                 self.assertFalse(rules.plugin_error(reason))
 
     def test_classify(self):
         sent = 1797060000000
         for reason, kind in ((DECISION_ERROR, "plugin-error"), (VERIFY_ERROR, "plugin-error"),
-                             (INSTALL_ERROR, "error")):
+                             (VERIFY + "decode at 1.0 s could not run: spawnSync ffmpeg EIO",
+                              "error"), (INSTALL_ERROR, "error")):
             with self.subTest(reason=reason):
                 found = row("a", "Transcode error", sent + 1, reason)
                 self.assertEqual(rules.classify(found, sent), (kind, reason))
@@ -252,6 +318,18 @@ class Busy(unittest.TestCase):
                          ["3 files in the Tdarr queue", "1 file staged in Tdarr"])
         self.assertIn("not connected", rules.tdarr_busy(idle_tdarr(), "Other")[-1])
 
+    def test_a_paused_node_or_one_without_transcode_workers_takes_no_batch(self):
+        tdarr = idle_tdarr()
+        tdarr["nodes"]["3XH8uXT"]["nodePaused"] = True
+        self.assertEqual(rules.tdarr_busy(tdarr, "LovingKypris"),
+                         ["Tdarr node LovingKypris is paused"])
+        tdarr = idle_tdarr()
+        tdarr["nodes"]["3XH8uXT"]["workerLimits"].update(transcodecpu=0, transcodegpu=0)
+        self.assertEqual(rules.tdarr_busy(tdarr, "LovingKypris"),
+                         ["Tdarr node LovingKypris has no transcode workers"])
+        tdarr["nodes"]["3XH8uXT"]["workerLimits"]["transcodegpu"] = 1
+        self.assertEqual(rules.tdarr_busy(tdarr, "LovingKypris"), [])
+
 
 class Mother(unittest.TestCase):
     def test_parses_the_live_gate_output(self):
@@ -278,8 +356,33 @@ class Mother(unittest.TestCase):
         # sudo refused, or Jellyfin's own fd list unreadable, or ps failed (no pid read)
         for fdok in ("0 0", "3 0", "", "x"):
             with self.subTest(fdok=fdok):
-                self.assertIsNone(self.gate("@@fdok\n1 1", f"@@fdok\n{fdok}")["playing"])
-        self.assertIsNone(self.gate("@@fdok\n1 1\n", "")["playing"])
+                self.assertIsNone(self.gate("@@fdok\n1 1 1", f"@@fdok\n{fdok}")["playing"])
+        self.assertIsNone(self.gate("@@fdok\n1 1 1\n", "")["playing"])
+        self.assertEqual(self.gate("@@fdok\n1 1 1", "@@fdok\n3 1 3")["playing"], 0)
+        self.assertIsNone(self.gate("@@fdok\n1 1 1", "@@fdok\n2 1 3")["playing"])  # one unread
+        self.assertIsNone(self.gate("@@fdok\n1 1 1", "@@fdok\n1 1")["playing"])  # old format
+
+    def test_without_sudo_nothing_sudo_read_counts(self):
+        found = self.gate("@@jellyfin", "@@nosudo\n@@jellyfin")
+        self.assertFalse(found["sudo"])
+        self.assertEqual([found[k] for k in ("cache_bytes", "snapshots", "playing", "recycle")],
+                         [None] * 4)
+        self.assertEqual(rules.nas_gates(found)[0], "sudo -n does not work on mother")
+        self.assertTrue(facts()["sudo"])
+
+    def test_recycle(self):
+        self.assertEqual(facts()["recycle"], {"bytes": 4096})
+        self.assertEqual(self.gate("4\t/volume1/video/#recycle", "none")["recycle"],
+                         {"bytes": None})
+        self.assertIsNone(self.gate("4\t/volume1/video/#recycle\n", "")["recycle"])
+        self.assertIn("cannot read", rules.nas_gates(facts(recycle=None))[0])
+        grew = rules.recycle_grew
+        self.assertIsNone(grew(None, {"bytes": 10**9}))  # no baseline yet
+        self.assertIsNone(grew({"bytes": None}, {"bytes": None}))  # still no folder
+        self.assertIsNone(grew({"bytes": 4096}, {"bytes": 4096}))
+        self.assertIsNone(grew({"bytes": 8192}, {"bytes": 4096}))  # emptied
+        self.assertIn("grew from", grew({"bytes": 4096}, {"bytes": 2_000_000_000}))
+        self.assertIn("appeared", grew({"bytes": None}, {"bytes": 4096}))
         self.assertIsNone(self.gate("/data/movies\n/data/tvshows\n", "")["playing"])  # no mounts
 
     def test_snapshots(self):
@@ -355,9 +458,11 @@ class Batches(unittest.TestCase):
         self.assertEqual(rules.classify(row("a", "Transcode success", sent + 1), sent)[0], "ok")
         self.assertEqual(rules.classify(row("a", "Not required", sent + 1), sent)[0],
                          "not-required")
+        self.assertEqual(rules.classify(row("a", "Transcode error", sent + 1, VERIFY_ERROR),
+                                        sent)[0], "plugin-error")
         self.assertEqual(rules.classify(row("a", "Transcode error", sent + 1,
                                             "Verify_Output: duration differs"), sent)[0],
-                         "plugin-error")
+                         "error")
         live = FIXTURE["table3"]["array"][0]
         self.assertEqual(rules.classify(live, live["lastTranscodeDate"]),
                          ("error", live["transcodeErrorReason"]))
@@ -376,11 +481,42 @@ class Batches(unittest.TestCase):
         self.assertEqual(rules.classify(row("a", "Transcode success", sent - 60_000), sent)[0],
                          "ok")
 
-    def test_size_ratio_edges(self):
-        self.assertTrue(rules.size_ok(1000, 900))
-        self.assertTrue(rules.size_ok(1000, 1100))
-        self.assertFalse(rules.size_ok(1000, 899))
-        self.assertFalse(rules.size_ok(1000, 1101))
+    def test_size_bounds_follow_the_expected_work(self):
+        # A live backlog row: 1080p h264 at 3.38 Mb/s and one 193 kb/s AAC track, 6787 s.
+        sd = probe_row(video=("h264", 1920, 1040, "3382420"), audio=[("aac", 2, "193433")],
+                       duration=6787)
+        size = 2_899_543_757
+        work = rules.expected_work(sd, size)
+        self.assertEqual(work["kind"], "audio")
+        # copy (1.0) and a 192k re-encode (~1.0) both fit; a cut-off file does not
+        self.assertTrue(rules.size_ok(size, size, work))
+        self.assertTrue(rules.size_ok(size, int(size * 0.96), work))
+        self.assertFalse(rules.size_ok(size, int(size * 0.90), work))
+        self.assertFalse(rules.size_ok(size, int(size * 1.10), work))
+        # an SD episode with two tracks: dropping one stereo track to 192k is legitimate
+        two = probe_row(video=("h264", 720, 404, "386729"),
+                        audio=[("aac", 2, "640000"), ("aac", 2, "640000")], duration=1300)
+        work = rules.expected_work(two, 270_000_000)
+        self.assertLess(work["min"], 0.5)
+        self.assertTrue(rules.size_ok(270_000_000, int(270_000_000 * work["min"]) + 1, work))
+        self.assertFalse(rules.size_ok(270_000_000, int(270_000_000 * work["min"]) - 1, work))
+        # a video transcode only flags gross truncation or blow-up
+        hevc = probe_row(video=("hevc", 3840, 2160, None), audio=[("eac3", 6, None)],
+                         duration=6000)
+        work = rules.expected_work(hevc, 10_000_000_000)
+        self.assertEqual((work["kind"], work["min"], work["max"]), ("video", 0.1, 2.0))
+        self.assertTrue(rules.size_ok(10**10, 4 * 10**9, work))
+        self.assertFalse(rules.size_ok(10**10, 9 * 10**8, work))
+        self.assertEqual(rules.expected_work(probe_row(video=("h264", 3840, 2160, "1"),
+                                                       audio=[], duration=1), 10)["kind"],
+                         "video")
+        # rates or duration unknown: wide bounds; no streams at all: unknown
+        work = rules.expected_work(probe_row(video=("h264", 1280, 720, None),
+                                             audio=[("aac", 2, None)], duration=None), 100)
+        self.assertEqual((work["kind"], work["min"], work["max"]), ("audio", 0.5, 2.0))
+        self.assertEqual(rules.expected_work(FIXTURE["file"], 100)["kind"], "unknown")
+        self.assertEqual(rules.expected_work(None, 100)["kind"], "unknown")
+        self.assertFalse(rules.size_ok(0, 0, rules.expected_work(None, 100)))
 
     def test_verifier_thresholds(self):
         self.assertIsNone(rules.verify_breach(["ok"] * 49 + ["plugin-error"]))
@@ -395,8 +531,21 @@ class Batches(unittest.TestCase):
     def test_new_errors_outside_the_batch(self):
         rows = FIXTURE["table3"]["array"]
         seen = rows[1]["lastTranscodeDate"]
-        self.assertEqual(rules.new_errors(rows, seen, set()), rows[:1])
-        self.assertEqual(rules.new_errors(rows, seen, {rows[0]["_id"]}), [])
+        state = rules.fresh_state()
+        self.assertEqual(rules.new_errors(rows, seen, state), rows[:1])
+        path = rows[0]["_id"][len(rules.TDARR_ROOT):]
+        # the open batch's files are left to the batch check
+        state["batches"] = [{"n": 1, "files": [path], "outcomes": {}, "closed": None}]
+        self.assertEqual(rules.new_errors(rows, seen, state), [])
+        # a closed batch file: only rows newer than its recorded outcome count
+        state["batches"][0]["closed"] = NOW.isoformat()
+        state["files"][path] = {"status": "ok", "batch": 1,
+                                "row_ms": rows[0]["lastTranscodeDate"]}
+        self.assertEqual(rules.new_errors(rows, seen, state), [])
+        state["files"][path]["row_ms"] = rows[0]["lastTranscodeDate"] - 1
+        self.assertEqual(rules.new_errors(rows, seen, state), rows[:1])
+        state["files"][path] = {"status": "ok", "batch": 1}  # submitted, no outcome row
+        self.assertEqual(rules.new_errors(rows, seen, state), rows[:1])
         self.assertEqual(rules.newest(rows), rows[0]["lastTranscodeDate"])
 
 
@@ -405,7 +554,12 @@ class PauseAndState(unittest.TestCase):
         state = rules.fresh_state()
         state["streak"] = 40
         note = rules.pause(state, "first", NOW)
-        self.assertEqual(note["key"], f"tdarr-backlog-pause-{int(NOW.timestamp())}")
+        self.assertEqual(note["key"], rules.pause_mail_key("first", NOW.date().isoformat()))
+        self.assertTrue(note["key"].startswith("tdarr-backlog-pause-2026-12-12-"))
+        self.assertNotEqual(rules.pause_mail_key("first", "2026-12-12"),
+                            rules.pause_mail_key("other", "2026-12-12"))
+        self.assertNotEqual(rules.pause_mail_key("first", "2026-12-12"),
+                            rules.pause_mail_key("first", "2026-12-13"))
         self.assertIsNone(rules.pause(state, "second", NOW + timedelta(minutes=15)))
         self.assertEqual(state["paused"]["also"], ["second"])
         self.assertTrue(rules.resume(state, NOW))
@@ -426,7 +580,21 @@ class PauseAndState(unittest.TestCase):
                        dict(rules.fresh_state(), files={"a": {"batch": 1}}),
                        dict(rules.fresh_state(), outbox=[{"subject": "x"}]),
                        dict(rules.fresh_state(), paused={"since": "x"}),
-                       dict(rules.fresh_state(), paused="yes")):
+                       dict(rules.fresh_state(), paused="yes"),
+                       dict(rules.fresh_state(), errors_seen_ms="soon"),
+                       dict(rules.fresh_state(), errors_seen_ms=True),
+                       dict(rules.fresh_state(), summary_date=5),
+                       dict(rules.fresh_state(), last_submit=[]),
+                       dict(rules.fresh_state(), last_run="x"),
+                       dict(rules.fresh_state(), history=[1]),
+                       dict(rules.fresh_state(), recycle={"bytes": "4"}),
+                       dict(rules.fresh_state(), files={"a": {"status": "ok", "batch": "1"}}),
+                       dict(rules.fresh_state(),
+                            files={"a": {"status": "ok", "batch": 1, "row_ms": "x"}}),
+                       dict(rules.fresh_state(), batches=[dict(batch, verified="yes")]),
+                       dict(rules.fresh_state(), batches=[dict(batch, outcomes={"a": 1})]),
+                       dict(rules.fresh_state(), batches=[dict(batch, files=[1])]),
+                       dict(rules.fresh_state(), batches=[dict(batch, closed=5)])):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 rules.check_state(broken)
 
@@ -445,7 +613,7 @@ class Run(unittest.TestCase):
         self.tdarr = idle_tdarr()
         self.rows = {e["path"]: row(e["path"], "Transcode success", 1782057175068)
                      for e in self.entries}
-        self.nas = {e["path"]: (e["size"], int(e["mtime"])) for e in self.entries}
+        self.nas = {e["path"]: (e["size"], int(e["mtime"]), e["inode"]) for e in self.entries}
         self.mother = facts()
         self.submitted, self.mails, self.calls = [], [], []
         self.mail_fails = False
@@ -506,8 +674,8 @@ class Run(unittest.TestCase):
     def finish(self, paths, now, decision="Transcode success", reason=None, size=None):
         for p in paths:
             self.rows[p] = row(p, decision, int(now.timestamp() * 1000), reason)
-            if size is not None:
-                self.nas[p] = (int(self.size[p] * size), 1797060000)
+            if size is not None:  # Tdarr replaced the file: new size, time and inode
+                self.nas[p] = (int(self.size[p] * size), int(now.timestamp()), 9000)
 
     # tests
     def test_import_is_once_and_dry_run_import_writes_nothing(self):
@@ -540,14 +708,14 @@ class Run(unittest.TestCase):
         self.assertEqual((self.submitted, self.mails, self.calls), ([], [], []))
 
     def use_census(self, lines):
-        (self.dir / "backlog.jsonl").unlink()
-        (self.dir / "import.json").unlink()
+        for name in ("backlog.jsonl", "import.json", "state.json"):
+            (self.dir / name).unlink()
         self.lines = lines
         self.entries = rules.parse_census(lines)
         self.size = {e["path"]: e["size"] for e in self.entries}
         self.rows = {e["path"]: row(e["path"], "Transcode success", 1782057175068)
                      for e in self.entries}
-        self.nas = {e["path"]: (e["size"], int(e["mtime"])) for e in self.entries}
+        self.nas = {e["path"]: (e["size"], int(e["mtime"]), e["inode"]) for e in self.entries}
         self.assertEqual(self.main(["--import-census", str(self.write_census())]), 0)
 
     def test_the_import_leaves_out_samples_and_says_what_it_moved(self):
@@ -569,6 +737,7 @@ class Run(unittest.TestCase):
 
     def test_a_census_of_only_samples_is_not_imported(self):
         (self.dir / "backlog.jsonl").unlink()
+        (self.dir / "state.json").unlink()
         self.lines = [line("movies/A/Sample/a.mp4", 5_000_000)]
         self.assertEqual(self.main(["--import-census", str(self.write_census())]), 2)
         self.assertIn("only samples", self.err)
@@ -615,6 +784,14 @@ class Run(unittest.TestCase):
         self.assertNotIn("plugin-error", state["history"])
         self.assertEqual(state["streak"], 0)
 
+    def test_a_tool_failure_on_a_file_under_1_mb_still_pauses(self):
+        self.use_census([line("tv/T/S01E01.mp4", 400_000)])
+        self.main()
+        self.finish(self.submitted[0], NOW + timedelta(minutes=30), decision="Transcode error",
+                    reason="H264 QSV 8-bit AAC Direct Play: ENOSPC: no space left on device")
+        self.main(now=NOW + timedelta(minutes=30))
+        self.assertIn("ENOSPC", self.state()["paused"]["reason"])
+
     def test_a_tiny_file_that_tdarr_lost_still_pauses(self):
         self.use_census([line("tv/T/S01E01.mp4", 400_000)])
         self.main()
@@ -652,10 +829,15 @@ class Run(unittest.TestCase):
 
     def test_other_new_error_rows_still_pause(self):
         for which, reason in ((0, INSTALL_ERROR), (None, VERIFY_ERROR),
-                              (1, "ffmpeg exited with code 137")):
+                              (1, "ffmpeg exited with code 137"),
+                              (2, VERIFY + "decode at 600.0 s could not run: spawnSync ffmpeg "
+                               "ENOENT"),
+                              (0, DECISION + "faststart check could not read the file: EIO: "
+                               "i/o error, read" + DECIDED),
+                              (1, "Verify_Output: duration differs")):
             with self.subTest(which=which, reason=reason):
                 self.tdarr = idle_tdarr()
-                (self.dir / "state.json").unlink(missing_ok=True)
+                (self.dir / "state.json").write_text(json.dumps(rules.fresh_state()))
                 self.main()
                 left = [e["path"] for e in self.entries if e["path"] not in self.submitted[-1]]
                 path = "tv/Not In Census/x.mkv" if which is None else left[which]
@@ -713,7 +895,8 @@ class Run(unittest.TestCase):
         self.main(now=later)
         state = self.state()
         self.assertEqual(state["files"][self.submitted[0][0]]["status"], "size-mismatch")
-        self.assertIn("outside 0.9-1.1x", state["paused"]["reason"])
+        self.assertIn("outside 0.95-1.05x", state["paused"]["reason"])
+        self.assertIn("(audio work)", state["paused"]["reason"])
         self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
         self.assertEqual(len(self.submitted), 1)
 
@@ -723,7 +906,7 @@ class Run(unittest.TestCase):
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, size=1.0)
         self.finish(self.submitted[0][:1], later, decision="Transcode error",
-                    reason="Verify_Output: audio stream count differs")
+                    reason=VERIFY + "audio stream count 1, expected 2")
         self.main(now=later)
         state = self.state()
         self.assertEqual(state["files"][self.submitted[0][0]]["status"], "needs-attention")
@@ -744,7 +927,7 @@ class Run(unittest.TestCase):
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, size=1.0)
         self.finish(self.submitted[0][:3], later, decision="Transcode error",
-                    reason="Verify_Output: moov not first")
+                    reason=VERIFY + "moov is not first")
         self.main(now=later)
         state = self.state()
         self.assertIn("3 plugin failures in a row", state["paused"]["reason"])
@@ -756,7 +939,7 @@ class Run(unittest.TestCase):
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, size=1.0)
         self.finish(self.submitted[0][-1:], later, decision="Transcode error",
-                    reason="Verify_Output: moov not first")
+                    reason=VERIFY + "moov is not first")
         self.main(now=later)
         self.assertIn("1 plugin failures in the last 5", self.state()["paused"]["reason"])
 
@@ -778,7 +961,8 @@ class Run(unittest.TestCase):
         self.tdarr["errors"].insert(0, other)
         self.main(now=later)
         state = self.state()
-        self.assertIn("1 new Tdarr error row(s) for files outside", state["paused"]["reason"])
+        self.assertIn("1 new Tdarr error row(s) outside the batch in flight",
+                      state["paused"]["reason"])
         self.assertIn("Failed to install import-fresh", state["paused"]["reason"])
         self.assertEqual(len(self.mails), 1)
         self.main(now=later + timedelta(minutes=15))  # paused: no Tdarr read, no new mail
@@ -837,15 +1021,18 @@ class Run(unittest.TestCase):
 
     def test_census_mismatch_skips_the_file(self):
         smallest = [e["path"] for e in sorted(self.entries, key=lambda e: e["size"])]
-        self.nas[smallest[0]] = (self.size[smallest[0]] + 1, 1797000000)
+        self.nas[smallest[0]] = (self.size[smallest[0]] + 1, 1797000000, 1007)
         self.nas[smallest[1]] = None
         del self.rows[smallest[2]]
+        same = self.nas[smallest[3]]
+        self.nas[smallest[3]] = (same[0], same[1], 4242)  # replaced by a copy: other inode
         self.main()
         state = self.state()
         self.assertEqual(state["files"][smallest[0]]["status"], "changed")
         self.assertEqual(state["files"][smallest[1]]["status"], "missing")
         self.assertEqual(state["files"][smallest[2]]["status"], "unknown")
-        self.assertEqual(self.submitted, [smallest[3:8]])
+        self.assertEqual(state["files"][smallest[3]]["status"], "changed")
+        self.assertEqual(self.submitted, [smallest[4:8]])
         self.assertEqual(self.mails, [])
 
     def test_a_corrupt_state_is_kept_and_pauses(self):
@@ -891,15 +1078,66 @@ class Run(unittest.TestCase):
         self.assertEqual(self.mails, [])
         self.assertEqual((self.dir / "state.json").read_text(), before)
 
-    def test_a_failed_submit_drops_the_batch(self):
+    def test_a_failed_submit_keeps_the_batch_pauses_and_mails(self):
         def refuse(paths):
             raise script.Unreachable("/api/v2/bulk-update-files: HTTP Error 500")
         with patch.object(script, "submit", refuse):
             self.main()
         state = self.state()
-        self.assertEqual(state["batches"], [])
-        self.assertEqual(state["files"], {})
-        self.assertIn("submit failed", self.out)
+        sent = state["batches"][0]["files"]
+        self.assertEqual(len(sent), 5)
+        self.assertEqual({state["files"][p]["status"] for p in sent}, {"queued"})
+        self.assertIn("failed after it may have reached Tdarr (/api/v2/bulk-update-files: "
+                      "HTTP Error 500)", state["paused"]["reason"])
+        self.assertIn("0 of its 5 files", state["paused"]["reason"])
+        self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
+        # after the resume, the files Tdarr never took go back to the backlog
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertIn("batch 1 dropped after the resume", self.out)
+        state = self.state()
+        self.assertEqual(len(state["batches"]), 1)  # the dropped one is gone
+        self.assertEqual(state["batches"][0]["files"], sent)  # the same files, sent again
+        self.assertEqual(len(self.submitted), 1)
+
+    def test_a_failed_submit_and_read_back_hold_the_batch(self):
+        def refuse(paths):
+            raise script.Unreachable("/api/v2/bulk-update-files: timed out")
+
+        reads = []
+
+        def unread(paths):
+            reads.append(paths)
+            if len(reads) > 1:  # the read after the submit
+                raise script.Unreachable("getById: timed out")
+            return self.fake_rows(paths)
+        with patch.object(script, "submit", refuse), patch.object(script, "file_rows", unread):
+            self.main()
+        state = self.state()
+        self.assertIn("reading the rows back failed too", state["paused"]["reason"])
+        self.assertTrue(state["batches"][0]["held"])
+        self.assertEqual(len(self.mails), 1)
+
+    def test_a_submit_tdarr_applies_late_is_still_watched(self):
+        late = []
+        with patch.object(script, "submit", lambda paths: late.extend(paths)):
+            self.main()
+        state = self.state()
+        self.assertIn("Tdarr answered the submit of batch 1, and Tdarr shows 0 of its 5",
+                      state["paused"]["reason"])
+        self.assertEqual(len(state["batches"][0]["files"]), 5)
+        for p in late:  # Tdarr applies the update after the read-back
+            self.rows[p]["TranscodeDecisionMaker"] = "Queued"
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(minutes=15))
+        state = self.state()
+        self.assertTrue(state["batches"][0]["verified"])
+        self.assertEqual(state["batches"][0]["files"], late)
+        self.assertIn("batch 1 in flight (0/5 done)", self.out)
+        later = NOW + timedelta(minutes=45)
+        self.finish(late, later, size=1.0)
+        self.main(now=later)
+        self.assertTrue(self.state()["batches"][0]["closed"])
 
     def test_a_stuck_batch_pauses(self):
         self.main()
@@ -967,19 +1205,27 @@ class Run(unittest.TestCase):
             self.main()
         state = self.state()
         sent = self.submitted[0]
-        self.assertEqual(state["batches"][0]["files"], sent)
         self.assertEqual(len(sent), 3)
-        self.assertIn("queued only 3 of the 5", state["paused"]["reason"])
-        self.assertEqual(sum(1 for f in state["files"].values() if f["status"] == "queued"), 3)
+        self.assertEqual(len(state["batches"][0]["files"]), 5)  # kept whole while paused
+        self.assertIn("shows 3 of its 5 files as taken", state["paused"]["reason"])
         self.assertEqual(len(self.mails), 1)
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(minutes=15))
+        state = self.state()
+        self.assertEqual(state["batches"][0]["files"], sent)
+        self.assertIn("cut after the resume to the 3 files Tdarr took", self.out)
+        self.assertEqual(sum(1 for f in state["files"].values() if f["status"] == "queued"), 3)
 
     def test_tdarr_answered_but_queued_nothing_pauses(self):
         with patch.object(script, "submit", lambda paths: None):
             self.main()
         state = self.state()
-        self.assertEqual(state["batches"], [])
-        self.assertEqual(state["files"], {})
-        self.assertIn("queued none", state["paused"]["reason"])
+        self.assertEqual(len(state["batches"]), 1)
+        self.assertIn("shows 0 of its 5 files as taken", state["paused"]["reason"])
+        self.main(["--resume"])
+        with patch.object(script, "submit", lambda paths: None):
+            self.main(now=NOW + timedelta(minutes=15))
+        self.assertIn("batch 1 dropped after the resume", self.out)
 
     def test_the_next_run_checks_the_submit_when_this_one_could_not(self):
         reads = []
@@ -1026,19 +1272,27 @@ class Run(unittest.TestCase):
         self.assertEqual(len(self.submitted), 1)
 
     # errors that are not news
-    def test_an_error_row_for_a_submitted_file_seen_late_does_not_pause(self):
+    def test_the_recorded_error_row_seen_late_does_not_pause_but_a_newer_one_does(self):
         self.main()
         self.seed_history(["ok"] * 50)
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, size=1.0)
         self.finish(self.submitted[0][:1], later, decision="Transcode error",
-                    reason="Verify_Output: moov not first")
+                    reason=VERIFY + "moov is not first")
         self.main(now=later)  # the row ends the file; table3 does not show it yet
         self.assertIsNone(self.state()["paused"])
         late = copy.deepcopy(self.rows[self.submitted[0][0]])
         self.tdarr["errors"].insert(0, late)
         self.main(now=later + timedelta(minutes=15))
         self.assertIsNone(self.state()["paused"])
+        # a newer error for the same file (Tdarr tried it again) is news
+        again = copy.deepcopy(late)
+        again.update(lastTranscodeDate=late["lastTranscodeDate"] + 60_000,
+                     transcodeErrorReason=INSTALL_ERROR)
+        self.tdarr["errors"].insert(0, again)
+        self.main(now=later + timedelta(minutes=30))
+        self.assertIn("1 new Tdarr error row(s) outside the batch in flight",
+                      self.state()["paused"]["reason"])
 
     def test_resume_takes_a_new_error_baseline(self):
         self.main(["--pause", "maintenance"])
@@ -1052,6 +1306,95 @@ class Run(unittest.TestCase):
         self.assertIsNone(state["paused"])
         self.assertEqual(state["errors_seen_ms"], other["lastTranscodeDate"])
         self.assertEqual(len(self.submitted), 1)
+
+    def test_the_recycle_folder_growing_since_the_last_batch_pauses(self):
+        self.main()
+        self.assertEqual(self.state()["recycle"], {"bytes": 4096})
+        later = NOW + timedelta(minutes=30)
+        self.finish(self.submitted[0], later, size=1.0)
+        self.mother["recycle"] = {"bytes": 3_000_000_000}
+        self.main(now=later)
+        state = self.state()
+        self.assertIn("#recycle grew from", state["paused"]["reason"])
+        self.assertEqual(len(self.submitted), 1)
+        self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
+        # after a resume the folder's size is the new baseline
+        self.main(["--resume"])
+        self.main(now=later + timedelta(minutes=15))
+        self.assertEqual(len(self.submitted), 2)
+        self.assertEqual(self.state()["recycle"], {"bytes": 3_000_000_000})
+
+    def test_no_recycle_folder_passes(self):
+        self.mother["recycle"] = {"bytes": None}
+        self.main()
+        self.assertEqual(len(self.submitted), 1)
+
+    def test_a_paused_tdarr_node_takes_no_batch(self):
+        self.tdarr["nodes"]["3XH8uXT"]["nodePaused"] = True
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.submitted, [])
+        self.assertIn("is paused", self.out)
+        self.assertEqual(self.mails, [])
+
+    def test_a_file_already_queued_in_tdarr_is_left_to_tdarr(self):
+        smallest = [e["path"] for e in sorted(self.entries, key=lambda e: e["size"])]
+        self.rows[smallest[0]]["TranscodeDecisionMaker"] = "Queued"
+        self.main()
+        self.assertEqual(self.submitted, [smallest[1:6]])
+        self.assertNotIn(smallest[0], self.state()["files"])  # tried again later
+
+    def test_a_success_that_did_not_replace_the_file_pauses(self):
+        self.main()
+        later = NOW + timedelta(minutes=30)
+        self.finish(self.submitted[0], later, size=1.0)
+        old = self.submitted[0][0]
+        self.nas[old] = (self.size[old], int(self.entries[0]["mtime"]), 1000)  # untouched
+        self.main(now=later)
+        state = self.state()
+        self.assertIn("is not newer than the census and the submit", state["paused"]["reason"])
+        self.assertEqual(len(self.submitted), 1)
+
+    def test_a_state_that_cannot_be_saved_sends_no_mail(self):
+        self.main()
+        later = NOW + timedelta(minutes=30)
+        self.finish(self.submitted[0], later, size=1.2)
+        with patch.object(script, "write_atomic", side_effect=OSError("read-only file system")):
+            self.assertEqual(self.main(now=later), 1)
+        self.assertIn("no mail goes either", self.err)
+        self.assertEqual(self.mails, [])
+        self.assertIsNone(self.state()["paused"])  # the last good state
+        self.main(now=later + timedelta(minutes=15))  # the next run finds it again
+        self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
+        self.main(now=later + timedelta(minutes=30))
+        self.assertEqual(len(self.mails), 1)
+
+    def test_an_unexpected_error_mails_with_a_daily_key(self):
+        with patch.object(script, "check_errors", side_effect=RuntimeError("boom")):
+            self.assertEqual(self.main(), 1)
+            self.assertEqual(self.main(now=NOW + timedelta(minutes=15)), 1)
+        self.assertIn("unexpected error: RuntimeError: boom", self.err)
+        self.assertEqual([m["subject"] for m in self.mails],
+                         ["Marble: Tdarr backlog controller failed"] * 2)
+        self.assertEqual(self.mails[0]["key"], self.mails[1]["key"])  # gc keeps one
+        self.assertTrue(self.mails[0]["key"].startswith("tdarr-backlog-crash-2026-12-12-"))
+        self.assertIn("boom", self.mails[0]["text"])
+        self.assertEqual(self.submitted, [])
+
+    def test_a_missing_state_after_the_import_pauses_and_mails(self):
+        self.main()
+        (self.dir / "state.json").unlink()
+        self.assertEqual(self.main(["--resume"]), 2)  # nothing to resume from yet
+        self.assertEqual(self.main(now=NOW + timedelta(minutes=15)), 0)
+        state = self.state()
+        self.assertIn("state.json is missing", state["paused"]["reason"])
+        self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
+        self.assertEqual(len(self.submitted), 1)
+        self.assertEqual(self.main(["--status"]), 0)
+        self.assertEqual(self.main(["--resume"]), 0)
+
+    def test_the_import_writes_the_first_state(self):
+        state = self.state()
+        self.assertEqual((state["batches"], state["files"], state["paused"]), ([], {}, None))
 
     # one writer, and states nobody has looked at
     def hold_lock(self):
@@ -1067,7 +1410,7 @@ class Run(unittest.TestCase):
         self.assertEqual(self.calls, [])
         with patch.object(script, "LOCK_WAIT", 0):
             self.assertEqual(self.main(["--pause", "x"]), 2)
-        self.assertFalse((self.dir / "state.json").exists())
+        self.assertIsNone(self.state()["paused"])
 
     def test_resume_refuses_an_unreadable_state(self):
         (self.dir / "state.json").write_text("{")
@@ -1136,7 +1479,18 @@ class Adapters(unittest.TestCase):
                              input="".join(n + "\n" for n in names + ["gone.mp4"]),
                              capture_output=True, text=True, check=True).stdout.splitlines()
         self.assertEqual([line.split()[0] for line in out[:3]], ["1", "2", "3"])
+        self.assertEqual([int(line.split()[2]) for line in out[:3]],
+                         [(root / n).stat().st_ino for n in names])
         self.assertEqual(out[3], "missing")
+
+    def test_stat_files_reads_size_mtime_and_inode(self):
+        with patch.object(script, "ssh_mother", lambda cmd, stdin: "5 1797000000 42\nmissing\n"):
+            self.assertEqual(script.stat_files(["a.mp4", "b.mp4"]),
+                             {"a.mp4": (5, 1797000000, 42), "b.mp4": None})
+        for bad in ("5 1797000000\nmissing\n", "x y z\nmissing\n", "5 1 2\n"):
+            with self.subTest(bad=bad), patch.object(script, "ssh_mother", lambda c, i: bad), \
+                    self.assertRaises(script.Unreachable):
+                script.stat_files(["a.mp4", "b.mp4"])
 
     def fake_http(self, answers):
         def http(path, payload=None, raw=False):
@@ -1161,8 +1515,16 @@ class Adapters(unittest.TestCase):
         self.assertIn("2 Tdarr workers busy", rules.tdarr_busy(found, script.NODE_NAME))
 
     def test_an_unexpected_shape_is_unreachable(self):
+        node = {k: v for k, v in FIXTURE["nodes"]["3XH8uXT"].items() if k != "nodePaused"}
         for answers in ({"nodes": [1]}, {"table3": [1]}, {"table1": "x"}, {"staged": {"a": 1}},
-                        {"table3": {"array": ["x"]}}):
+                        {"table3": {"array": ["x"]}}, {"table1": {"array": []}},
+                        {"table1": {"totalCount": "0", "array": []}},
+                        {"table1": {"totalCount": True, "array": []}},
+                        {"table3": {"totalCount": 7}}, {"table3": {"totalCount": 7, "array": {}}},
+                        {"table1": None}, {"nodes": None}, {"staged": None},
+                        {"nodes": {"3XH8uXT": node}},
+                        {"nodes": {"3XH8uXT": dict(node, nodePaused=False, workerLimits={})}},
+                        {"nodes": {"3XH8uXT": dict(node, nodePaused="no")}}):
             with self.subTest(answers=answers), \
                     patch.object(script, "http", self.fake_http(answers)), \
                     self.assertRaises(script.Unreachable):
@@ -1181,6 +1543,106 @@ class Adapters(unittest.TestCase):
         self.assertFalse(script.never_sent(wrapped(
             urllib.error.HTTPError("u", 500, "boom", {}, io.BytesIO()))))
         self.assertFalse(script.never_sent(script.Unreachable("budget")))
+
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("awk"), "needs bash and awk")
+class GateScript(unittest.TestCase):
+    """The gate script itself, run by bash against a fake mother: stub
+    commands on PATH (sudo, docker, ps, df, the Synology tools) and a fake
+    /proc and /volume1 under a temporary root."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="tdarr-backlog-gate-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        sh = shutil.which("sh")
+        stubs = {
+            "sudo": '[ "$1" = -n ] && shift\n[ -n "$FAKE_NOSUDO" ] && exit 1\n'
+                    'case "$*" in *"/proc/$FAKE_FD_DENY/fd"*) [ -n "$FAKE_FD_DENY" ] && exit 1;; '
+                    'esac\nexec "$@"',
+            "docker": 'case "$*" in *Mounts*) printf "%s\\n" "/volume1/video/movies|/data/movies" '
+                      '"/volume1/video/tv|/data/tvshows/" "/volume1/docker/jf|/config";; '
+                      '*) echo "$FAKE_JELLYFIN";; esac',
+            "ps": 'printf "%s\\n" "  100     1" "  200   100" "  300   200" "  999     1"',
+            "df": 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                  'echo "/dev/vg1000/lv 16870539264 9582976000 7287563264 57% /volume1"',
+            "synosharesnapshot": 'case "$1" in list) echo "There has 0 snapshots of share [video]";;'
+                                 ' shareconf) echo "schedule_task_id=$FAKE_TASK";; esac',
+            "synoschedtask": 'echo "            State: [enabled]"',
+        }
+        for name, body in stubs.items():
+            (bin_dir / name).write_text(f"#!{sh}\n{body}\n")
+            (bin_dir / name).chmod(0o755)
+        proc = self.root / "proc"
+        (proc / "loadavg").parent.mkdir(parents=True)
+        (proc / "loadavg").write_text("3.94 3.00 3.25 1/1468 15066\n")
+        fds = {"100": {"1": "/dev/null", "7": "/config/data/jellyfin.db"},
+               "200": {"3": "/data/tvshows/Show/Season 1/S01E01.mp4", "4": "pipe:[1]"},
+               "300": {"5": "/data/movies/X (2000)/X.mp4"}, "999": {"9": "/data/movies/Y.mp4"}}
+        for pid, links in fds.items():
+            (proc / pid / "fd").mkdir(parents=True)
+            for fd, target in links.items():
+                (proc / pid / "fd" / fd).symlink_to(target)
+        (self.root / "volume1/video/tdarr-cache").mkdir(parents=True)
+        (self.root / "volume1/video/tdarr-cache/part.mkv").write_bytes(b"x" * 8192)
+        (self.root / "volume1/video/#recycle").mkdir()
+        text = script.GATE_SCRIPT
+        for old, new in (("/proc/", f"{proc}/"),
+                         ("/volume1/video/tdarr-cache", f"{self.root}/volume1/video/tdarr-cache"),
+                         ("'/volume1/video/#recycle'", f"'{self.root}/volume1/video/#recycle'"),
+                         ("/usr/syno/sbin/synosharesnapshot", str(bin_dir / "synosharesnapshot")),
+                         ("/usr/syno/bin/synoschedtask", str(bin_dir / "synoschedtask")),
+                         ("/usr/local/bin/docker", str(bin_dir / "docker"))):
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.text = text
+        self.env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "FAKE_JELLYFIN": "true 100",
+                    "FAKE_TASK": "", "FAKE_NOSUDO": "", "FAKE_FD_DENY": ""}
+
+    def run_gate(self, **env):
+        out = subprocess.run(["bash", "-s"], input=self.text, capture_output=True, text=True,
+                             env=dict(self.env, **env), check=True, timeout=30).stdout
+        return script.sections(out), rules.parse_mother(script.sections(out))
+
+    def test_playback_under_the_container_mounts_of_jellyfin_and_its_children(self):
+        parts, found = self.run_gate()
+        self.assertEqual(parts["fdok"], ["3 1 3"])  # 100, 200, 300; 999 is not below Jellyfin
+        self.assertEqual(sorted(parts["media"]), ["/data/movies/X (2000)/X.mp4",
+                                                  "/data/tvshows/Show/Season 1/S01E01.mp4"])
+        self.assertEqual(found["playing"], 2)
+        self.assertEqual(found["load5"], 3.0)
+        self.assertEqual(found["free_bytes"], 7287563264 * 1024)
+        self.assertGreater(found["cache_bytes"], 0)
+        self.assertEqual(found["snapshots"], "off")
+        self.assertIsNotNone(found["recycle"]["bytes"])
+        self.assertTrue(found["sudo"])
+
+    def test_one_unreadable_fd_list_blocks(self):
+        parts, found = self.run_gate(FAKE_FD_DENY="300")
+        self.assertEqual(parts["fdok"], ["2 1 3"])
+        self.assertIsNone(found["playing"])
+        self.assertIn("cannot tell whether Jellyfin is playing", rules.nas_gates(found))
+
+    def test_jellyfin_stopped_plays_nothing(self):
+        _, found = self.run_gate(FAKE_JELLYFIN="false 0")
+        self.assertEqual(found["playing"], 0)
+
+    def test_no_sudo_blocks(self):
+        parts, found = self.run_gate(FAKE_NOSUDO="1")
+        self.assertIn("nosudo", parts)
+        self.assertEqual(rules.nas_gates(found)[0], "sudo -n does not work on mother")
+
+    def test_a_snapshot_task_that_is_enabled_blocks(self):
+        _, found = self.run_gate(FAKE_TASK="7")
+        self.assertEqual(found["snapshots"], "on")
+
+    def test_no_recycle_folder(self):
+        (self.root / "volume1/video/#recycle").rmdir()
+        parts, found = self.run_gate()
+        self.assertEqual(parts["recycle"], ["none"])
+        self.assertEqual(found["recycle"], {"bytes": None})
 
 
 if __name__ == "__main__":

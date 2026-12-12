@@ -11,23 +11,28 @@ marble_core/domain/tdarr_backlog.py; this file reads, writes and mails.
 Each run:
 1. Load the state. Paused: send the pause mail if it has not gone, nothing else.
 2. Read Tdarr (the rows of the batch in flight, then nodes, queue, staged files
-   and the newest error rows). A new error row for a file the controller never
-   submitted pauses, unless it is our plugins' error on a backlog file.
-3. Check the batch in flight: a finished file must be 0.9-1.1x its census size.
-   An error from our decision or verifier plugin's own checks marks the file
-   needs-attention and pauses past the limits (more than 5% of the last 50
-   backlog files, or 3 in a row), as does any error on a file under 1 MB (no
-   limits). Any other error pauses, including a dependency install that failed
-   under the plugin's name. A batch open 12 h pauses.
+   and the newest error rows); any answer of an unexpected shape skips the run.
+   A new error row that is not an outcome of the batch in flight pauses, unless
+   it is a deliberate rejection by our plugins of a backlog file.
+3. Check the batch in flight. A finished file must be within the size bounds of
+   the work Tdarr's row said it needed, and a Transcode success must have a new
+   mtime. A deliberate rejection by our decision or verifier plugin marks the
+   file needs-attention and pauses past the limits (more than 5% of the last 50
+   backlog files, or 3 in a row); so does an error on a file under 1 MB that
+   shows no tool failure (no limits). Every other error pauses at once. A batch
+   open 12 h pauses.
 4. With no batch in flight, check the gates (quiet hours 04:00-06:30 in
-   Europe/Copenhagen, Tdarr busy, Jellyfin playing, NAS load, free space,
-   tdarr-cache, video share snapshots). All clear: re-check the next files'
-   size and mtime against the census on the NAS, and submit the batch. Read the
-   rows back: a batch Tdarr took only in part is cut to that part, and pauses.
-5. Mail the daily summary after 08:00, save the state.
+   Europe/Copenhagen, Tdarr busy or its node paused, Jellyfin playing, NAS load,
+   free space, tdarr-cache, video share snapshots and #recycle). All clear:
+   re-check the next files' size, mtime and inode against the census on the
+   NAS, and submit the batch. Read the rows back: a batch Tdarr did not fully
+   take, or a submit that failed after it may have reached Tdarr, pauses with
+   the batch kept for a re-check.
+5. Mail the daily summary after 08:00; save the state, then send the mail.
 
 Skipping is silent; only pauses mail. A mail that fails stays in the state's
-outbox and goes on the next run (`--dedup` makes a resend harmless).
+outbox and goes on the next run (`--dedup` makes a resend harmless). An
+unexpected exception mails too, once a day per error.
 
 Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
   assets/tdarr-backlog.py                     one run (what the order does;
@@ -99,6 +104,10 @@ echo @@snaptask
 id=$(sudo -n $S shareconf get video 2>/dev/null | sed -n 's/^schedule_task_id=//p')
 if [ -z "$id" ]; then echo none
 else sudo -n /usr/syno/bin/synoschedtask --get id="$id" 2>/dev/null | grep -F 'State:'; fi
+echo @@recycle
+if [ -e '/volume1/video/#recycle' ]; then
+  sudo -n du -sxk '/volume1/video/#recycle' 2>/dev/null | tail -n 1
+else echo none; fi
 sudo -n true 2>/dev/null || echo @@nosudo
 echo @@jellyfin
 j=$(sudo -n /usr/local/bin/docker inspect -f '{{.State.Running}} {{.State.Pid}}' jellyfin 2>/dev/null) \
@@ -118,16 +127,18 @@ if [ "$1" = true ]; then
   pids=$(set -o pipefail; ps -e -o pid= -o ppid= | awk -v r="$2" '{pp[$1]=$2} END {d[r]=1;
       do {c=0; for (k in pp) if (!(k in d) && (pp[k] in d)) {d[k]=1; c=1}} while (c);
       for (k in d) print k}') || pids=
-  media= ok=0 rootok=0
+  media= ok=0 rootok=0 n=0
   for p in $pids; do
+    n=$((n + 1))
     if fds=$(sudo -n ls -l "/proc/$p/fd" 2>/dev/null); then
       ok=$((ok + 1)); [ "$p" = "$2" ] && rootok=1
       media="$media$(printf '%s\n' "$fds" | grep -F "${pats[@]}" | sed 's/.*-> //')
 "
     fi
   done
-  # How many fd lists were read, and 1 when Jellyfin's own was among them.
-  echo @@fdok; echo "$ok $rootok"
+  # How many fd lists were read, 1 when Jellyfin's own was among them, and how
+  # many processes there were: one unread list blocks the batch.
+  echo @@fdok; echo "$ok $rootok $n"
   echo @@media; printf '%s' "$media" | grep -v '^$' | sort -u
 fi
 echo @@end
@@ -135,8 +146,8 @@ echo @@end
 
 
 def stat_script(root=rules.SHARE_ROOT):
-    """One "<size> <mtime>" or "missing" line per path read from stdin."""
-    return (r'while IFS= read -r p; do s=$(stat -c "%s %Y" -- ' + sh_quote(root)
+    """One "<size> <mtime> <inode>" or "missing" line per path read from stdin."""
+    return (r'while IFS= read -r p; do s=$(stat -c "%s %Y %i" -- ' + sh_quote(root)
             + r'"$p" 2>/dev/null) || s=missing; echo "$s"; done')
 
 
@@ -178,7 +189,7 @@ def table(name, size, sort=None):
     return http("/api/v2/client/status-tables", {"data": {
         "start": 0, "pageSize": size, "filters": [],
         "sorts": [{"id": sort, "desc": True}] if sort else [],
-        "opts": {"table": name}}}) or {}
+        "opts": {"table": name}}})
 
 
 def crud(collection, mode, doc=None):
@@ -190,9 +201,13 @@ def crud(collection, mode, doc=None):
 
 def file_rows(paths):
     """{census path: Tdarr FileJSONDB row or None} (read-only getById)."""
-    rows = {p: crud("FileJSONDB", "getById", rules.tdarr_id(p)) or None for p in paths}
-    if not all(r is None or isinstance(r, dict) for r in rows.values()):
-        raise Unreachable("Tdarr answered file rows of an unexpected shape")
+    try:
+        rows = {p: rules.check_row(crud("FileJSONDB", "getById", rules.tdarr_id(p)))
+                for p in paths}
+    except rules.Shape as e:
+        raise Unreachable(str(e)) from e
+    if any(r is not None and r["_id"] != rules.tdarr_id(p) for p, r in rows.items()):
+        raise Unreachable("Tdarr answered a file row for another file")
     return rows
 
 
@@ -203,23 +218,15 @@ def fetch_tdarr(batch_paths):
     then shows in both, and its error row is the batch's, not news. A reply of
     an unexpected shape is Unreachable: the run skips."""
     rows = file_rows(batch_paths)
-    found = {"rows": rows,
-             "nodes": http("/api/v2/get-nodes") or {},
-             "queue": table("table1", 1),
-             "staged": crud("StagedJSONDB", "getAll") or [],
-             "errors": table("table3", ERROR_ROWS, "lastTranscodeDate")}
-    if isinstance(found["errors"], dict):
-        found["errors"] = found["errors"].get("array") or []
-    shapes = {"nodes": dict, "queue": dict, "staged": list, "errors": list}
-    for key, kind in shapes.items():
-        if not isinstance(found[key], kind):
-            raise Unreachable(f"Tdarr {key}: a {type(found[key]).__name__}, "
-                              f"expected a {kind.__name__}")
-    if not all(isinstance(n, dict) for n in found["nodes"].values()) \
-            or not all(isinstance(r, dict) for r in found["errors"]) \
-            or not all(r is None or isinstance(r, dict) for r in rows.values()):
-        raise Unreachable("Tdarr answered rows of an unexpected shape")
-    return found
+    try:
+        return {"rows": rows,
+                "nodes": rules.check_nodes(http("/api/v2/get-nodes"), NODE_NAME),
+                "queue": rules.check_table(table("table1", 1), "queue"),
+                "staged": rules.check_staged(crud("StagedJSONDB", "getAll")),
+                "errors": rules.check_table(table("table3", ERROR_ROWS, "lastTranscodeDate"),
+                                            "errors")["array"]}
+    except rules.Shape as e:  # fail closed: an answer we do not know is no answer
+        raise Unreachable(str(e)) from e
 
 
 def submit(paths):
@@ -270,7 +277,7 @@ def mother_facts():
 
 
 def stat_files(paths):
-    """{census path: (size, mtime) or None} as the NAS sees the files now."""
+    """{census path: (size, mtime, inode) or None} as the NAS sees the files now."""
     if not paths:
         return {}
     out = ssh_mother(f"timeout {SSH_TIMEOUT - 5} bash -c {sh_quote(stat_script())}",
@@ -280,8 +287,12 @@ def stat_files(paths):
     found = {}
     for path, line in zip(paths, out):
         parts = line.split()
-        found[path] = (int(parts[0]), int(parts[1])) if len(parts) == 2 \
-            and all(x.isdigit() for x in parts) else None
+        if line.strip() == "missing":
+            found[path] = None
+        elif len(parts) == 3 and all(x.isdigit() for x in parts):
+            found[path] = tuple(int(x) for x in parts)
+        else:
+            raise Unreachable(f"stat answered {clip(line, 80)!r} for {path}")
     return found
 
 
@@ -343,12 +354,19 @@ def load_backlog():
 
 
 def load_state(now, dry_run):
-    """(state, problem). A state that cannot be read is kept as state.json.bad
-    and replaced by a fresh, paused one: the census re-check stops a file that
-    Tdarr already rewrote from going again (its size and mtime changed)."""
+    """(state, problem). The import writes the first state.json. A state that
+    is missing after that, or cannot be read, is replaced by a fresh, paused
+    one (an unreadable one is kept as state.json.bad first): the census
+    re-check stops a file that Tdarr already rewrote from going again (its
+    size and mtime changed)."""
     path = state_path()
     if not path.exists():
-        return rules.fresh_state(), None
+        problem = f"{path.name} is missing"
+        warn(problem)
+        state = rules.fresh_state()
+        state["outbox"].append(rules.pause(
+            state, f"the state file is missing ({problem}); the new state starts empty", now))
+        return state, problem
     try:
         return rules.check_state(json.loads(path.read_text())), None
     except (OSError, ValueError) as e:
@@ -425,16 +443,16 @@ def stop(state, reason, now):
 # ---------------------------------------------------------------- one run
 
 def check_errors(state, tdarr, entries, now):
-    """New error rows for files the controller never submitted pause, except
-    an error of our plugins on a backlog file: that file needs attention, and
-    counts against the plugin error limits. The first run (and the first
-    after a resume) sets the baseline."""
+    """New error rows that are not outcomes of the batch in flight pause on
+    the first one, except a deliberate rejection by our plugins of a backlog
+    file: that file needs attention, and counts against the plugin error
+    limits. The first run (and the first after a resume) sets the baseline."""
     rows = tdarr["errors"]
     if state["errors_seen_ms"] is None:
         state["errors_seen_ms"] = rules.newest(rows)
         log(f"error baseline: {len(rows)} rows, newest {state['errors_seen_ms']:.0f}")
         return
-    new = rules.new_errors(rows, state["errors_seen_ms"], rules.submitted_ids(state))
+    new = rules.new_errors(rows, state["errors_seen_ms"], state)
     state["errors_seen_ms"] = max(state["errors_seen_ms"], rules.newest(rows))
     backlog = {rules.tdarr_id(e["path"]): e["path"] for e in entries}
     news = []
@@ -443,9 +461,8 @@ def check_errors(state, tdarr, entries, now):
         if path is None or not rules.plugin_error(reason):
             news.append(row)
             continue
-        if (state["files"].get(path) or {}).get("status") == "needs-attention":
-            continue  # already counted
         state["files"][path] = {"batch": None, "at": now.isoformat(),
+                                "row_ms": rules.ms(row.get("lastTranscodeDate")),
                                 "status": "needs-attention", "reason": clip(str(reason), 300)}
         log(f"{path}: needs-attention (a plugin error outside a batch)")
         note_plugin_error(state, now)
@@ -453,8 +470,8 @@ def check_errors(state, tdarr, entries, now):
     if new:
         named = "; ".join(f"{clip(r.get('transcodeErrorReason') or 'no reason', 120)} "
                           f"({Path(str(r.get('_id'))).name})" for r in new[:rules.SHOWN])
-        stop(state, f"{len(new)} new Tdarr error row(s) for files outside the backlog "
-                    f"batch: {named}", now)
+        stop(state, f"{len(new)} new Tdarr error row(s) outside the batch in flight: "
+                    f"{named}", now)
 
 
 def taken(row, batch):
@@ -465,34 +482,39 @@ def taken(row, batch):
 
 
 def verify_submit(state, batch, rows, now):
-    """Check from the file rows that Tdarr took the batch. None of it taken:
-    drop the batch (after a failed submit, quietly: it never reached Tdarr;
-    after a submit Tdarr answered, with a pause). Part of it: keep the files
-    Tdarr took, give the rest back to the backlog and pause. Returns a line
-    for the log when it dropped or cut the batch."""
+    """Check from the file rows that Tdarr took the batch. All of it: verified,
+    also after a submit that failed once it may have reached Tdarr (a timeout
+    after Tdarr applied it). Otherwise (files Tdarr does not show as taken,
+    after a clean or a failed submit): pause and keep the
+    whole batch, so an update Tdarr applies late is still watched. The first
+    check after the resume settles it: the files Tdarr took stay, the rest go
+    back to the backlog. Returns a line for the log, or None."""
     took = [p for p in batch["files"] if taken(rows.get(p), batch)]
-    batch["verified"] = True
-    batch["seen_queued"] = [p for p in batch["files"]
-                            if (rows.get(p) or {}).get("TranscodeDecisionMaker") == "Queued"]
-    if len(took) == len(batch["files"]):
+    for path in batch["files"]:
+        if (rows.get(path) or {}).get("TranscodeDecisionMaker") == "Queued" \
+                and path not in batch.setdefault("seen_queued", []):
+            batch["seen_queued"].append(path)
+    if len(took) == len(batch["files"]):  # clear, even after a failed submit
+        batch["verified"] = True
         return None
+    if not batch.get("held"):
+        batch["held"] = now.isoformat()
+        why = (f"the submit of batch {batch['n']} failed after it may have reached Tdarr "
+               f"({batch['submit_error']})" if batch.get("submit_error")
+               else f"Tdarr answered the submit of batch {batch['n']}")
+        stop(state, f"{why}, and Tdarr shows {len(took)} of its {len(batch['files'])} files "
+                    f"as taken; the batch is kept and checked again after the resume", now)
+        return f"batch {batch['n']} held: Tdarr took {len(took)} of {len(batch['files'])}"
+    batch["verified"] = True
     left = [p for p in batch["files"] if p not in took]
     for path in left:
         state["files"].pop(path, None)
     if not took:
         state["batches"].remove(batch)
-        if batch.get("submit_error"):
-            return f"submit failed and Tdarr did not take batch {batch['n']}, dropped: " \
-                   f"{batch['submit_error']}"
-        stop(state, f"Tdarr answered the submit of batch {batch['n']} but queued none "
-                    f"of its {len(left)} files", now)
-        return f"batch {batch['n']} dropped: Tdarr queued none of it"
-    batch["files"] = took
-    batch["bytes"] = None
-    stop(state, f"Tdarr queued only {len(took)} of the {len(took) + len(left)} files of batch "
-                f"{batch['n']}; the others go back to the backlog: "
-                + "; ".join(left[:rules.SHOWN]), now)
-    return f"batch {batch['n']} cut to the {len(took)} files Tdarr took"
+        return f"batch {batch['n']} dropped after the resume: Tdarr took none of it"
+    batch["files"], batch["bytes"] = took, None
+    return f"batch {batch['n']} cut after the resume to the {len(took)} files Tdarr took" \
+        + (f"; back to the backlog: {'; '.join(left[:rules.SHOWN])}" if left else "")
 
 
 def check_batch(state, batch, rows, entries, now):
@@ -516,27 +538,47 @@ def check_batch(state, batch, rows, entries, now):
                 ended[path] = (kind, reason)
     finished = [p for p, (k, _) in ended.items() if k in rules.FINISHED]
     sizes = stat_files(finished) if finished else {}  # Unreachable: try again next run
+    for path in finished:
+        stale = rules.ms((rows.get(path) or {}).get("lastTranscodeDate")) \
+            < batch["submitted_ms"] - rules.SUBMIT_SLACK_MS
+        if ended[path][0] == "ok" and stale and sizes.get(path) is not None \
+                and not rules.replaced(census[path], sizes[path], batch["submitted_ms"]):
+            # An old success row and an old file: Tdarr has not done it yet. A
+            # batch that stays like this pauses as stuck below.
+            del ended[path]
     # In the order Tdarr ended them, so "in a row" means in a row.
     order = sorted(ended, key=lambda p: rules.ms((rows.get(p) or {}).get("lastTranscodeDate")))
     for path in order:
         kind, reason = ended[path]
-        record = {"batch": batch["n"], "at": now.isoformat()}
+        before = state["files"].get(path) or {}
+        work = before.get("work") or rules.expected_work(None, census[path]["size"])
+        record = {"batch": batch["n"], "at": now.isoformat(), "work": work,
+                  "row_ms": rules.ms((rows.get(path) or {}).get("lastTranscodeDate"))}
         if kind in rules.FINISHED:
             stat = sizes.get(path)
-            if stat is None or not rules.size_ok(census[path]["size"], stat[0]):
+            if stat is not None and kind == "ok" \
+                    and not rules.replaced(census[path], stat, batch["submitted_ms"]):
+                record.update(status="error", reason="Tdarr reports Transcode success, but "
+                                                     "the file was not replaced")
+                stop(state, f"Tdarr reports Transcode success for {path}, but the file on "
+                            f"the NAS is not newer than the census and the submit", now)
+                kind = "error"
+            elif stat is None or not rules.size_ok(census[path]["size"], stat[0], work):
                 found = "gone" if stat is None else rules.gb(stat[0])
                 record.update(status="size-mismatch",
                               reason=f"census {rules.gb(census[path]['size'])}, now {found}")
-                stop(state, f"{path} finished at {found}, outside "
-                            f"{rules.SIZE_MIN}-{rules.SIZE_MAX}x of its census size "
-                            f"{rules.gb(census[path]['size'])}", now)
+                stop(state, f"{path} finished at {found}, outside {work['min']:g}-"
+                            f"{work['max']:g}x of its census size "
+                            f"{rules.gb(census[path]['size'])} ({work['kind']} work)", now)
                 kind = "size-mismatch"
             else:
                 record.update(status=kind, size=stat[0])
         elif kind == "plugin-error":
             record.update(status="needs-attention", reason=clip(reason, 300))
-        elif kind == "error" and census[path]["size"] < rules.TINY:
-            # A file under 1 MB is most likely broken: it is not worth a pause.
+        elif kind == "error" and census[path]["size"] < rules.TINY \
+                and not rules.tool_failure(reason):
+            # A file under 1 MB is most likely broken: not worth a pause, unless
+            # the error shows a tool or Tdarr failure.
             kind = "tiny-error"
             record.update(status="needs-attention", reason=clip(reason, 300))
         else:
@@ -594,6 +636,11 @@ def next_batch(state, entries, tdarr, now, dry_run):
     reasons = rules.nas_gates(facts)
     if reasons:
         return "skip: " + "; ".join(reasons)
+    grew = rules.recycle_grew(state.get("recycle"), facts["recycle"])
+    if grew:  # something deleted library files since the last batch: a person looks
+        stop(state, grew, now)
+        return "paused: " + grew
+    staged = {str(r.get("_id")) for r in tdarr["staged"]}
     try:
         stats = stat_files([e["path"] for e in candidates])
         rows = file_rows([e["path"] for e in candidates])
@@ -605,13 +652,19 @@ def next_batch(state, entries, tdarr, now, dry_run):
         why = rules.census_check(entry, stats.get(path))
         if why is None and not rows.get(path):
             why = "unknown"
+        if why is None and (rows[path].get("TranscodeDecisionMaker") == "Queued"
+                            or rules.tdarr_id(path) in staged):
+            log(f"{path}: already queued or in work in Tdarr, not this time")
+            continue  # Tdarr has it already; it is not ours to count
         if why:
             state["files"][path] = {"status": why, "at": now.isoformat(), "batch": None,
-                                    "reason": {"changed": "size or mtime differ from the census",
+                                    "reason": {"changed": "size, mtime or inode differ from "
+                                                          "the census",
                                                "missing": "not on the NAS",
                                                "unknown": "Tdarr has no row for it"}[why]}
             log(f"{'would skip' if dry_run else 'skipped'} {path}: {why}")
             continue
+        entry = dict(entry, work=rules.expected_work(rows[path], entry["size"]))
         chosen.append(entry)
         if len(chosen) == size:
             break
@@ -629,14 +682,17 @@ def next_batch(state, entries, tdarr, now, dry_run):
         return f"skip: {left:.0f} s left in this run, a submit needs {SUBMIT_NEEDS}"
     if dry_run:
         for entry in chosen:
-            log(f"would queue {rules.tdarr_id(entry['path'])} ({rules.gb(entry['size'])})")
+            work = entry["work"]
+            log(f"would queue {rules.tdarr_id(entry['path'])} ({rules.gb(entry['size'])}; "
+                f"{work['kind']} work, size {work['min']:g}-{work['max']:g}x)")
         return f"would submit batch {n}: {len(chosen)} files, {rules.gb(total)}"
     batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
-             "closed": None, "verified": False}
+             "closed": None, "verified": False, "recycle": facts["recycle"]}
     state["batches"].append(batch)
     for entry in chosen:
-        state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat()}
+        state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat(),
+                                         "work": entry["work"]}
     save_state(state)  # recorded before the submit: never a batch Tdarr has and we lack
     try:
         submit(batch["files"])
@@ -649,9 +705,17 @@ def next_batch(state, entries, tdarr, now, dry_run):
         batch["submit_error"] = clip(e, 200)  # Tdarr may have it: the rows tell
         warn(f"submit of batch {n} failed, checking whether Tdarr took it: {e}")
     state["last_submit"] = at.isoformat()
+    state["recycle"] = facts["recycle"]
     try:
         line = verify_submit(state, batch, file_rows(batch["files"]), now)
     except Unreachable as e:
+        if batch.get("submit_error"):  # neither the submit nor the read-back is clear
+            batch["held"] = now.isoformat()
+            stop(state, f"the submit of batch {n} failed after it may have reached Tdarr "
+                        f"({batch['submit_error']}), and reading the rows back failed too "
+                        f"({clip(e, 120)}); the batch is kept and checked again after the "
+                        f"resume", now)
+            return f"batch {n} held: submit and read-back both failed"
         return f"submitted batch {n} ({len(chosen)} files, {rules.gb(total)}); " \
                f"the next run checks Tdarr took it ({e})"
     if line:
@@ -660,6 +724,21 @@ def next_batch(state, entries, tdarr, now, dry_run):
 
 
 def tick(now, dry_run):
+    """One run. An exception nobody expected does not die quietly: it mails
+    (once a day per error), and the state stays as the last good run left it."""
+    try:
+        return tick_once(now, dry_run)
+    except Exception as e:  # noqa: BLE001 - the last line of defence
+        warn(f"unexpected error: {type(e).__name__}: {e}")
+        note = rules.crash_mail(e, now.astimezone(ZONE).date().isoformat())
+        try:
+            mail(note, dry_run)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as m:
+            warn(f"cannot mail {note['key']} either: {m}")
+        return 1
+
+
+def tick_once(now, dry_run):
     if dry_run:  # a dry run reads only, so it takes no lock
         return tick_locked(now, dry_run)
     if not STATE_DIR.exists() or not backlog_path().exists():
@@ -712,16 +791,26 @@ def tick_locked(now, dry_run):
                                     "text": rules.summary_text(state, entries, now),
                                     "key": f"tdarr-backlog-summary-{day}"})
             state["summary_date"] = day
-    failed = flush(state, dry_run)
     state["last_run"] = {"at": now.isoformat(), "did": did}
     log(did)
     if dry_run:
+        flush(state, dry_run)
         log("dry run: wrote nothing")
         return 0
+    # Save first, then mail: a mail whose state is not saved is not sent, so a
+    # state that cannot be saved never sends the same mail every 15 minutes.
     try:
         save_state(state)
     except OSError as e:
-        warn(f"cannot save the state: {e}")
+        warn(f"cannot save the state, so no mail goes either: {e}")
+        return 1
+    if not state["outbox"]:
+        return 0
+    failed = flush(state, dry_run)
+    try:
+        save_state(state)
+    except OSError as e:  # the sent mails go again next run; --dedup drops them
+        warn(f"cannot save the state after mailing: {e}")
         return 1
     return 1 if failed else 0
 
@@ -752,7 +841,11 @@ def do_import(source, now, dry_run):
     if dry_run:
         log("dry run: wrote nothing")
         return 0
+    if state_path().exists():
+        warn(f"{state_path()} exists without a backlog: move it away before an import")
+        return 2
     write_atomic(backlog_path(), "".join(json.dumps(e, sort_keys=True) + "\n" for e in entries))
+    save_state(rules.fresh_state())  # from now on a missing state.json pauses
     write_atomic(STATE_DIR / "import.json", json.dumps(
         {"at": now.isoformat(), "source": source, "files": len(entries), "bytes": total,
          "counts": counts},
@@ -767,9 +860,11 @@ def do_status(now):
         print(f"no backlog imported in {STATE_DIR}")
         return 0
     path = state_path()
+    if not path.exists():
+        print(f"{path} is missing (the next run starts a paused state)")
+        return 1
     try:
-        state = rules.check_state(json.loads(path.read_text())) if path.exists() \
-            else rules.fresh_state()
+        state = rules.check_state(json.loads(path.read_text()))
     except (OSError, ValueError) as e:
         print(f"cannot read {path}: {e} (the next run keeps it as state.json.bad)")
         return 1
@@ -793,17 +888,18 @@ def do_pause(now, reason, resume, dry_run):
 
 def pause_locked(now, reason, resume, dry_run):
     path = state_path()
-    state = rules.fresh_state()
-    if path.exists():
-        try:
-            state = rules.check_state(json.loads(path.read_text()))
-        except (OSError, ValueError) as e:
-            # Never resume (or pause) over a state nobody has looked at: the next
-            # order run keeps it as state.json.bad and starts a paused one.
-            warn(f"cannot read {path}: {clip(e, 200)}. The next run keeps it as "
-                 f"state.json.bad and starts a paused state; read the .bad copy, then "
-                 f"--resume")
-            return 2
+    if not path.exists():
+        warn(f"{path} is missing. The next run starts a paused state; then --resume")
+        return 2
+    try:
+        state = rules.check_state(json.loads(path.read_text()))
+    except (OSError, ValueError) as e:
+        # Never resume (or pause) over a state nobody has looked at: the next
+        # order run keeps it as state.json.bad and starts a paused one.
+        warn(f"cannot read {path}: {clip(e, 200)}. The next run keeps it as "
+             f"state.json.bad and starts a paused state; read the .bad copy, then "
+             f"--resume")
+        return 2
     if resume:
         if not rules.resume(state, now):
             log("not paused")

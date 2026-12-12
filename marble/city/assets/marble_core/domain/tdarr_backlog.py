@@ -12,6 +12,7 @@ the caller converts to Europe/Copenhagen (`local`) before the window rules.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, time, timedelta, timezone
@@ -29,6 +30,7 @@ QUIET_END = time(6, 30)  # DSM updates Monday 04:00: never submit in between
 MAX_LOAD5 = 4.0  # NAS 5-minute load
 MIN_FREE_BYTES = 1_500_000_000_000  # free space on /volume1
 MAX_CACHE_BYTES = 150_000_000_000  # /volume1/video/tdarr-cache
+RECYCLE = "/volume1/video/#recycle"  # absent today (recycle bin off): the gate passes
 # A batch must end before QUIET_START. The estimate is the worst measured case,
 # audio re-encode at 9x realtime with one job at a time (remux is ~55 s/GB).
 SECONDS_PER_GB = 300
@@ -52,19 +54,40 @@ SAMPLE_NAME = re.compile(r"(^|[._ -])sample([._ -]|$)", re.IGNORECASE)
 EXTRA_DIRS = frozenset({"featurettes", "extras", "behind the scenes", "deleted scenes",
                         "interviews", "scenes", "shorts", "trailers", "other"})
 
-# Outcomes. Tdarr writes an error reason as "<plugin Name>: <message>". An
-# error from our plugins' own checks is about the file: it needs attention.
-# The same prefix on a failure of Tdarr, Node or the disk is not: it pauses.
-PLUGIN_MARKS = ("H264 QSV 8-bit AAC Direct Play", "Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay",
-                "Verify_Output", "Verify transcode output before replacement", "verifier")
-INFRA_MARKS = ("failed to install", "cannot find module", "no such file or directory",
-               "enoent", "enospc", "eacces", "eperm", "emfile", "econnreset", "etimedout",
-               "out of memory", "sigkill", "sigsegv", "sigterm", "killed",
-               "worker died", "worker crashed", "ffprobe could not run")
+# Outcomes. Tdarr writes every failure as "<plugin Name>: <message>", so the
+# name proves nothing. A plugin decision is an error whose message is one of
+# the two deliberate rejections our v2.2 plugins throw (main.body.js:3-4,
+# verify.body.js:171-173); every other error pauses at once.
+DECISION_MARK = re.compile(
+    r"Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v\d+(?:\.\d+)*: \S.*"
+    r"\. Failing the job instead of skipping it\.", re.DOTALL)
+VERIFY_MARK = re.compile(
+    r"Tdarr_Plugin_local_Verify_Output \(policy v\d+(?:\.\d+)*\): "
+    r"output rejected, original left untouched: \S", re.DOTALL)
+# A deliberate rejection that carries a tool, disk or Tdarr failure is not a
+# decision about the file either: both plugins pass such errors through
+# failJob/reject (ffprobe that could not run, an unreadable file, a timeout).
+TOOL_FAILURE = re.compile(r"""
+    could\ not\ run | could\ not\ read | cannot\ be\ read | unreadable
+  | ffprobe\ failed | scan\ metadata\ missing | live\ ffprobe\ audio\ tag\ check\ failed
+  | \bspawn(?:Sync)?\b | \bE(?:NOENT|IO|XDEV|NOSPC|ROFS|BUSY|ACCES|PERM|MFILE|NFILE|NOMEM
+       |TIMEDOUT|CONNRESET|CONNREFUSED|PIPE|AGAIN|STALE|NOBUFS|NOTCONN|HOSTUNREACH)\b
+  | timed\ out | \btimeout\b | maxBuffer | out\ of\ memory | Command\ failed
+  | \bexit(?:ed)?(?:\ code)?:?\ (?:137|143|255|null)\b | \bSIG(?:KILL|TERM|SEGV|ABRT|BUS|INT)\b
+  | MFX\ session | Device\ creation\ failed | Failed\ to\ install | Cannot\ find\ module
+  | originalLibraryFile\ is\ missing | has\ no\ size/mtime | has\ no\ path
+  | no\ file\ object | has\ no\ file\ path
+""", re.IGNORECASE | re.VERBOSE)
 VERIFY_WINDOW = 50
 VERIFY_MAX_SHARE = 0.05
 VERIFY_IN_A_ROW = 3
-SIZE_MIN, SIZE_MAX = 0.9, 1.1
+# The new size against the census size, by the work the decision plugin will
+# do (read from the file's Tdarr row before the submit). The bounds catch a
+# truncated or runaway output, not a legitimate re-encode.
+AUDIO_BPS = 192_000  # the plugin's audio_bitrate (192k AAC stereo per audio stream)
+ESTIMATE_SLACK = 0.05  # bit rates from the scan are estimates
+VIDEO_BOUNDS = (0.1, 2.0)  # a video transcode: only a gross truncation shows
+UNKNOWN_BOUNDS = (0.5, 2.0)  # no usable stream data in the row
 DONE = {"Transcode success": "ok", "Not required": "not-required"}
 ERRORED = ("Transcode error", "Transcode cancelled")
 SUMMARY_HOUR = 8  # local hour after which the day's summary mails
@@ -83,7 +106,7 @@ class CensusError(ValueError):
 # ---------------------------------------------------------------- census
 
 def parse_census(lines):
-    """[{path, size, mtime}] in census order for every backlog line. Raises
+    """[{path, size, mtime[, inode]}] in census order for every backlog line. Raises
     CensusError naming the first bad lines: an import is all or nothing."""
     entries, seen, bad = [], set(), []
     for number, line in enumerate(lines, 1):
@@ -102,13 +125,19 @@ def parse_census(lines):
                 raise ValueError(f"bad size {size!r}")
             if not isinstance(mtime, (int, float)) or isinstance(mtime, bool):
                 raise ValueError(f"bad mtime {mtime!r}")
+            inode = row.get("inode")
+            if inode is not None and (not isinstance(inode, int) or isinstance(inode, bool)):
+                raise ValueError(f"bad inode {inode!r}")
             if path in seen:
                 raise ValueError(f"duplicate path {path!r}")
         except (ValueError, KeyError, AttributeError, TypeError) as e:
             bad.append(f"line {number}: {e}")
             continue
         seen.add(path)
-        entries.append({"path": path, "size": size, "mtime": float(mtime)})
+        entry = {"path": path, "size": size, "mtime": float(mtime)}
+        if inode is not None:
+            entry["inode"] = inode
+        entries.append(entry)
     if bad:
         raise CensusError("; ".join(bad[:SHOWN]) + (f" and {len(bad) - SHOWN} more"
                                                      if len(bad) > SHOWN else ""))
@@ -159,13 +188,25 @@ def nas_path(path):
 
 def census_check(entry, stat):
     """None when the file is as the census saw it, else why not. stat is
-    (size, mtime seconds) from the NAS, or None when the file is gone."""
+    (size, mtime seconds, inode) from the NAS, or None when the file is gone.
+    The inode is compared when the census has one."""
     if stat is None:
         return "missing"
-    size, mtime = stat
+    size, mtime, inode = stat
     if size != entry["size"] or abs(int(mtime) - int(entry["mtime"])) > 1:
         return "changed"
+    if entry.get("inode") is not None and inode != entry["inode"]:
+        return "changed"
     return None
+
+
+def replaced(entry, stat, submitted_ms):
+    """True when the file on the NAS is newer than the census and the submit:
+    Tdarr wrote it after it was asked to."""
+    if stat is None:
+        return False
+    mtime = stat[1]
+    return mtime > int(entry["mtime"]) + 1 and mtime * 1000 >= submitted_ms - SUBMIT_SLACK_MS
 
 
 # ---------------------------------------------------------------- state
@@ -173,7 +214,7 @@ def census_check(entry, stat):
 def fresh_state():
     return {"version": STATE_VERSION, "files": {}, "batches": [], "history": [],
             "streak": 0, "paused": None, "errors_seen_ms": None, "outbox": [],
-            "summary_date": None, "last_run": None, "resumes": []}
+            "summary_date": None, "last_run": None, "resumes": [], "recycle": None}
 
 
 SHAPE = {"version": int, "files": dict, "batches": list, "history": list, "streak": int,
@@ -206,9 +247,47 @@ def check_state(data):
         if not isinstance(note, dict) or not all(isinstance(note.get(k), str)
                                                  for k in ("subject", "text", "key")):
             raise ValueError("an outbox mail lacks subject, text or key")
-    if data.get("paused") and not isinstance(data["paused"].get("reason"), str):
-        raise ValueError("the pause has no reason")
+    if data.get("paused") and not (isinstance(data["paused"].get("reason"), str)
+                                   and isinstance(data["paused"].get("since"), str)):
+        raise ValueError("the pause has no reason or start")
+    if data.get("paused"):
+        datetime.fromisoformat(data["paused"]["since"])
+    if not _number(data.get("errors_seen_ms"), none=True):
+        raise ValueError("state field 'errors_seen_ms' is not a number")
+    for key in ("summary_date", "last_submit"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise ValueError(f"state field {key!r} is not a string")
+    if data.get("last_run") is not None and not isinstance(data["last_run"], dict):
+        raise ValueError("state field 'last_run' is not an object")
+    recycle = data.get("recycle")
+    if recycle is not None and not (isinstance(recycle, dict)
+                                    and _number(recycle.get("bytes"), none=True)):
+        raise ValueError("state field 'recycle' lacks bytes")
+    if not all(isinstance(k, str) for k in data["history"]):
+        raise ValueError("state field 'history' holds a non-string")
+    for batch in data["batches"]:
+        if not all(isinstance(v, str) for v in batch["outcomes"].values()) \
+                or not all(isinstance(p, str) for p in batch["files"]) \
+                or batch.get("closed") is not None and not isinstance(batch["closed"], str) \
+                or not isinstance(batch.get("verified", False), bool):
+            raise ValueError(f"batch {batch['n']} has a bad outcome, file, closed or verified")
+    for path, record in data["files"].items():
+        if record.get("batch") is not None and (not isinstance(record["batch"], int)
+                                                or isinstance(record["batch"], bool)):
+            raise ValueError(f"file {path!r} has a bad batch number")
+        if not _number(record.get("row_ms"), none=True):
+            raise ValueError(f"file {path!r} has a bad row_ms")
+        work = record.get("work")
+        if work is not None and not (isinstance(work, dict) and _number(work.get("min"))
+                                     and _number(work.get("max"))):
+            raise ValueError(f"file {path!r} has bad size bounds")
     return data
+
+
+def _number(value, none=False):
+    if value is None:
+        return none
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def open_batch(state):
@@ -218,8 +297,21 @@ def open_batch(state):
     return None
 
 
-def pause_mail_key(since):
-    return f"tdarr-backlog-pause-{int(datetime.fromisoformat(since).timestamp())}"
+def pause_mail_key(reason, day):
+    """The same reason on the same day is one mail, however often it is sent."""
+    digest = hashlib.sha256(reason.encode()).hexdigest()[:12]
+    return f"tdarr-backlog-pause-{day}-{digest}"
+
+
+def crash_mail(error, day):
+    """The mail for an exception the controller did not expect."""
+    text = f"{type(error).__name__}: {error}"
+    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    return {"subject": "Marble: Tdarr backlog controller failed",
+            "text": f"A run of the Tdarr backlog controller stopped on an unexpected error, "
+                    f"without saving its state: {text[:300]}. It tries again every 15 "
+                    f"minutes; nothing is submitted while it fails. See the order's log.",
+            "key": f"tdarr-backlog-crash-{day}-{digest}"}
 
 
 def pause(state, reason, now, by="controller"):
@@ -239,7 +331,7 @@ def pause(state, reason, now, by="controller"):
                               "It submits nothing until someone resumes it.",
                               "Check: python3 assets/tdarr-backlog.py --status in the city.",
                               "Resume: python3 assets/tdarr-backlog.py --resume."]),
-            "key": pause_mail_key(since)}
+            "key": pause_mail_key(reason, now.date().isoformat())}
 
 
 def resume(state, now):
@@ -250,8 +342,9 @@ def resume(state, now):
     state["paused"] = None
     state["streak"] = 0  # back to small batches after any stop
     # Error rows written during the pause are not news: the next run takes a
-    # new baseline instead of pausing again on them.
+    # new baseline instead of pausing again on them. So is #recycle.
     state["errors_seen_ms"] = None
+    state["recycle"] = None
     return True
 
 
@@ -275,10 +368,61 @@ def estimate_seconds(total_bytes):
     return total_bytes / 1e9 * SECONDS_PER_GB
 
 
+class Shape(ValueError):
+    """A Tdarr answer that is not what Tdarr 3.12 answers: the run skips."""
+
+
+def _int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def check_table(found, name):
+    """A status-tables answer: {"array": [rows], "totalCount": int}."""
+    if not isinstance(found, dict) or not _int(found.get("totalCount")) \
+            or not isinstance(found.get("array"), list) \
+            or not all(isinstance(r, dict) for r in found["array"]):
+        raise Shape(f"Tdarr {name}: not an array of rows with a totalCount")
+    return found
+
+
+def check_nodes(nodes, node_name):
+    """get-nodes: {id: node}; every node has a nodeName and workers, and ours
+    also nodePaused and integer transcode worker limits."""
+    if not isinstance(nodes, dict) or not all(
+            isinstance(n, dict) and isinstance(n.get("nodeName"), str)
+            and isinstance(n.get("workers"), dict)
+            and all(isinstance(w, dict) for w in n["workers"].values())
+            for n in nodes.values()):
+        raise Shape("Tdarr nodes: not a map of nodes with a nodeName and workers")
+    for node in nodes.values():
+        if node["nodeName"] == node_name:
+            limits = node.get("workerLimits")
+            if not isinstance(node.get("nodePaused"), bool) or not isinstance(limits, dict) \
+                    or not all(_int(limits.get(k)) for k in ("transcodecpu", "transcodegpu")):
+                raise Shape(f"Tdarr node {node_name}: no nodePaused or transcode worker limits")
+    return nodes
+
+
+def check_staged(staged):
+    if not isinstance(staged, list) or not all(isinstance(r, dict) for r in staged):
+        raise Shape("Tdarr staged files: not a list of rows")
+    return staged
+
+
+def check_row(row):
+    """A FileJSONDB getById answer: a row, or nothing for an unknown file."""
+    if row in (None, {}, ""):
+        return None
+    if not isinstance(row, dict) or not isinstance(row.get("_id"), str):
+        raise Shape("Tdarr file row: not a row with an _id")
+    return row
+
+
 def tdarr_busy(tdarr, node_name):
-    """Why Tdarr has other work (normal imports go first), or None."""
+    """Why Tdarr has other work (normal imports go first), or cannot take the
+    batch; empty when it is free."""
     reasons = []
-    queued = int((tdarr.get("queue") or {}).get("totalCount") or 0)
+    queued = tdarr["queue"]["totalCount"]
     if queued:
         reasons.append(f"{queued} file{'s' if queued != 1 else ''} in the Tdarr queue")
     busy = sum(1 for node in (tdarr.get("nodes") or {}).values()
@@ -289,8 +433,15 @@ def tdarr_busy(tdarr, node_name):
     staged = len(tdarr.get("staged") or [])
     if staged:
         reasons.append(f"{staged} file{'s' if staged != 1 else ''} staged in Tdarr")
-    if not any(n.get("nodeName") == node_name for n in (tdarr.get("nodes") or {}).values()):
+    ours = [n for n in (tdarr.get("nodes") or {}).values() if n.get("nodeName") == node_name]
+    if not ours:
         reasons.append(f"Tdarr node {node_name} is not connected")
+    for node in ours:
+        if node.get("nodePaused") is not False:
+            reasons.append(f"Tdarr node {node_name} is paused")
+        limits = node.get("workerLimits") or {}
+        if not (limits.get("transcodecpu") or 0) + (limits.get("transcodegpu") or 0):
+            reasons.append(f"Tdarr node {node_name} has no transcode workers")
     return reasons
 
 
@@ -298,7 +449,8 @@ def parse_mother(sections):
     """The NAS facts from the gate script's @@sections; a value that cannot be
     read is None, and a None blocks the batch (fail closed)."""
     facts = {"load5": None, "free_bytes": None, "cache_bytes": None,
-             "snapshots": None, "playing": None}
+             "snapshots": None, "playing": None, "recycle": None,
+             "sudo": "nosudo" not in sections}
     try:
         facts["load5"] = float(sections["load"][0].split()[1])
     except (KeyError, IndexError, ValueError):
@@ -314,7 +466,35 @@ def parse_mother(sections):
         pass
     facts["snapshots"] = snapshot_state(sections)
     facts["playing"] = playing(sections)
+    facts["recycle"] = recycle_state(sections)
+    if not facts["sudo"]:  # what sudo read cannot be trusted
+        facts.update(cache_bytes=None, snapshots=None, playing=None, recycle=None)
     return facts
+
+
+def recycle_state(sections):
+    """{"bytes": None} when the video share has no #recycle folder, {"bytes": n}
+    when it has one, None when that could not be read."""
+    lines = [line.strip() for line in sections.get("recycle") or [] if line.strip()]
+    if lines == ["none"]:
+        return {"bytes": None}
+    try:
+        return {"bytes": int(lines[-1].split()[0]) * 1024}
+    except (IndexError, ValueError):
+        return None
+
+
+def recycle_grew(state_recycle, recycle):
+    """Why #recycle grew since the last batch, or None. No baseline (the first
+    batch, or the first after a resume) passes; so does a share without one."""
+    if state_recycle is None or recycle is None or recycle["bytes"] is None:
+        return None
+    before = state_recycle.get("bytes")
+    if before is None:
+        return f"{RECYCLE} appeared since the last batch ({gb(recycle['bytes'])})"
+    if recycle["bytes"] > before:
+        return f"{RECYCLE} grew from {gb(before)} to {gb(recycle['bytes'])} since the last batch"
+    return None
 
 
 def snapshot_state(sections):
@@ -340,15 +520,16 @@ def snapshot_state(sections):
 def playing(sections):
     """How many library files Jellyfin and its children hold open (0 when it is
     not running), or None when that could not be read: the fd list of the
-    Jellyfin process itself must have been read (`@@fdok <read> <root read>`)
-    and the container must mount the video share somewhere (`@@mounts`)."""
+    Jellyfin process and of every process below it must have been read
+    (`@@fdok <read> <root read> <listed>`), and the container must mount the
+    video share somewhere (`@@mounts`)."""
     state = (sections.get("jellyfin") or [""])[0].split()
     if not state or state[0] not in ("true", "false") or "end" not in sections:
         return None
     if state[0] == "false":
         return 0
     fdok = (sections.get("fdok") or [""])[0].split()
-    if len(fdok) != 2 or fdok[1] != "1" or "media" not in sections \
+    if len(fdok) != 3 or fdok[1] != "1" or fdok[0] != fdok[2] or "media" not in sections \
             or not [m for m in sections.get("mounts") or [] if m.strip()]:
         return None
     return len([line for line in sections["media"] if line.strip()])
@@ -375,6 +556,8 @@ def nas_gates(facts):
     if facts is None:
         return ["cannot read the NAS"]
     reasons = []
+    if not facts.get("sudo", True):
+        reasons.append("sudo -n does not work on mother")
     if facts["playing"] is None:
         reasons.append("cannot tell whether Jellyfin is playing")
     elif facts["playing"]:
@@ -397,6 +580,8 @@ def nas_gates(facts):
         reasons.append("cannot tell whether the video share takes snapshots")
     elif facts["snapshots"] == "on":
         reasons.append("the video share takes snapshots")
+    if facts.get("recycle") is None:
+        reasons.append(f"cannot read {RECYCLE}")
     return reasons
 
 
@@ -454,17 +639,63 @@ def classify(row, submitted_ms, seen_queued=False):
 
 
 def plugin_error(reason):
-    """True when an error reason comes from our decision or verifier plugin's
-    own checks of the file, not from Tdarr, Node, ffmpeg or the disk failing
-    under it (a dependency install, a crash, a missing file)."""
+    """True only for a deliberate rejection by our decision or verifier plugin
+    (DECISION_MARK, VERIFY_MARK) that shows no tool failure: a decision about
+    the file. Everything else, the plugin's display name in front of a failed
+    dependency install included, is not."""
     text = str(reason or "")
-    lower = text.lower()
-    return any(m.lower() in lower for m in PLUGIN_MARKS) \
-        and not any(m in lower for m in INFRA_MARKS)
+    return bool(DECISION_MARK.search(text) or VERIFY_MARK.search(text)) \
+        and not tool_failure(text)
 
 
-def size_ok(census_size, new_size):
-    return census_size > 0 and SIZE_MIN <= new_size / census_size <= SIZE_MAX
+def tool_failure(reason):
+    return bool(TOOL_FAILURE.search(str(reason or "")))
+
+
+def _streams(row, kind):
+    streams = ((row or {}).get("ffProbeData") or {}).get("streams")
+    if not isinstance(streams, list):
+        return None
+    return [s for s in streams if isinstance(s, dict) and s.get("codec_type") == kind]
+
+
+def _rate(stream):
+    try:
+        return float(stream.get("bit_rate"))
+    except (TypeError, ValueError):
+        return None
+
+
+def expected_work(row, census_size):
+    """The work the decision plugin will do on this file and the size bounds
+    of its output, as ratios of the census size: {"kind", "min", "max"}.
+    video: not H.264 or above 1080p, a transcode (VIDEO_BOUNDS). audio: video
+    copied, audio copied or re-encoded to AUDIO_BPS stereo per stream; the bounds
+    span both, from the scan's bit rates and duration, +-ESTIMATE_SLACK."""
+    video, audio = _streams(row, "video"), _streams(row, "audio")
+    if not video:
+        return {"kind": "unknown", "min": UNKNOWN_BOUNDS[0], "max": UNKNOWN_BOUNDS[1]}
+    if any(s.get("codec_name") != "h264" or (s.get("width") or 0) > 1920
+           or (s.get("height") or 0) > 1080 for s in video):
+        return {"kind": "video", "min": VIDEO_BOUNDS[0], "max": VIDEO_BOUNDS[1]}
+    try:
+        duration = float(row.get("duration"))
+    except (TypeError, ValueError):
+        duration = 0.0
+    rates = [_rate(s) for s in audio]
+    if duration <= 0 or census_size <= 0 or None in rates:
+        return {"kind": "audio", "min": UNKNOWN_BOUNDS[0], "max": UNKNOWN_BOUNDS[1]}
+    audio_in = sum(rates) * duration / 8
+    audio_out = len(audio) * AUDIO_BPS * duration / 8
+    copy = 1.0
+    reencode = (census_size - audio_in + audio_out) / census_size
+    return {"kind": "audio",
+            "min": round(max(min(copy, reencode) * (1 - ESTIMATE_SLACK), VIDEO_BOUNDS[0]), 3),
+            "max": round(max(copy, reencode) * (1 + ESTIMATE_SLACK), 3)}
+
+
+def size_ok(census_size, new_size, work):
+    return census_size > 0 and work["min"] <= new_size / census_size <= work["max"]
 
 
 def verify_breach(history):
@@ -483,20 +714,21 @@ def verify_breach(history):
     return None
 
 
-def new_errors(rows, seen_ms, batch_ids):
-    """Error rows Tdarr wrote after seen_ms for files outside the open batch."""
+def new_errors(rows, seen_ms, state):
+    """Error rows Tdarr wrote after seen_ms that are news: not a file of the
+    open batch (its outcome), and not the row a closed batch recorded as a
+    file's outcome. A later row for a file of a closed batch is news."""
+    batch = open_batch(state)
+    in_flight = {tdarr_id(p) for p in (batch or {}).get("files", [])}
+    recorded = {tdarr_id(p): f["row_ms"] for p, f in state["files"].items()
+                if f.get("batch") is not None and f.get("row_ms") is not None}
     return [r for r in rows if ms(r.get("lastTranscodeDate")) > seen_ms
-            and r.get("_id") not in batch_ids]
+            and r.get("_id") not in in_flight
+            and ms(r.get("lastTranscodeDate")) > recorded.get(r.get("_id"), -1)]
 
 
 def newest(rows):
     return max([ms(r.get("lastTranscodeDate")) for r in rows] or [0])
-
-
-def submitted_ids(state):
-    """Tdarr IDs of every file the controller ever submitted: their errors are
-    batch outcomes (or needs-attention files Tdarr retried), not news."""
-    return {tdarr_id(p) for p, f in state["files"].items() if f.get("batch") is not None}
 
 
 # ---------------------------------------------------------------- reports

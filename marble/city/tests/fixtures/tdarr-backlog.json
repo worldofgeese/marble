@@ -1,5 +1,5 @@
 {
- "_note": "Trimmed read-only answers from the live Tdarr 3.12 server on mother, 2026-12-12 (zv28.11). No secrets. mother_gate is the gate script output from mother (read-only).",
+ "_note": "Trimmed read-only answers from the live Tdarr 3.12 server on mother, 2026-12-12 (zv28.11). No secrets. mother_gate is the gate script output from mother (read-only). The #recycle section was read 2026-12-12 (an empty folder, 4 kB).",
  "table1": {
   "array": [],
   "totalCount": 0
@@ -151,5 +151,5 @@
    "workers": {}
   }
  },
- "mother_gate": "@@load\n3.94 3.00 3.25 1/1468 15066\n@@df\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9582976000 7287563264      57% /volume1\n@@cache\n107277676\t/volume1/video/tdarr-cache\n@@snaplist\nThere has 0 snapshots of share [video]\n@@snaptask\n            State: [disabled]\n@@jellyfin\ntrue 30932\n@@mounts\n/data/movies\n/data/tvshows\n@@fdok\n1 1\n@@media\n@@end\n"
+ "mother_gate": "@@load\n3.94 3.00 3.25 1/1468 15066\n@@df\nFilesystem     1024-blocks       Used  Available Capacity Mounted on\n/dev/vg1000/lv 16870539264 9582976000 7287563264      57% /volume1\n@@cache\n107277676\t/volume1/video/tdarr-cache\n@@snaplist\nThere has 0 snapshots of share [video]\n@@snaptask\n            State: [disabled]\n@@recycle\n4\t/volume1/video/#recycle\n@@jellyfin\ntrue 30932\n@@mounts\n/data/movies\n/data/tvshows\n@@fdok\n1 1 1\n@@media\n@@end\n"
 }
