@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for report.py"""
+import io
 import json
 import subprocess
 import sys
@@ -1041,7 +1042,7 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
                 "metadata": dict(meta, **{"gc.outcome": "pass", "marble.model": "m", "gc.var.kind": "post-update"})}
 
     def test_a_first_transient_failure_sends_only_the_silent_report(self):
-        calls, meta = self.run_pass("gcg-first", self.rehearsal_timeout(), [], self.POST, extra=[[]])
+        calls, meta = self.run_pass("gcg-first", self.rehearsal_timeout(), [], self.POST)
         self.assertEqual([c for c in calls if c[1].get("loud")], [])
         reports = [c for c in calls if c[0][0].startswith("Report for pass")]
         self.assertEqual(len(reports), 1)
@@ -1051,26 +1052,26 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
 
     def test_the_same_transient_failure_in_two_passes_in_a_row_is_loud(self):
         steps = self.rehearsal_timeout()
-        _, first = self.run_pass("gcg-first", steps, [], self.POST, extra=[[]])
+        _, first = self.run_pass("gcg-first", steps, [], self.POST)
         previous = [self.root("gcg-first", first, "2026-12-11T05:15:00Z")]
-        calls, second = self.run_pass("gcg-second", steps, previous, self.POST, extra=[previous, steps])
+        calls, second = self.run_pass("gcg-second", steps, previous, self.POST, extra=[steps])
         loud = [c for c in calls if c[1].get("loud")]
         self.assertEqual(len(loud), 1, calls)
         self.assertIn("passes are failing", loud[0][0][0])
         self.assertIn("the rehearsal took over 230 s", loud[0][0][1])
         # A third such pass in a row stays quiet: its causes are the same again.
         previous = [self.root("gcg-second", second, "2026-12-12T05:15:00Z")]
-        calls, _ = self.run_pass("gcg-third", steps, previous, self.POST, extra=[previous, steps])
+        calls, _ = self.run_pass("gcg-third", steps, previous, self.POST, extra=[steps])
         self.assertEqual([c for c in calls if c[1].get("loud")], [])
 
     def test_a_pass_of_another_kind_in_between_does_not_hide_the_repeat(self):
         steps = self.rehearsal_timeout()
-        _, first = self.run_pass("gcg-first", steps, [], self.POST, extra=[[]])
+        _, first = self.run_pass("gcg-first", steps, [], self.POST)
         pre = {"id": "gcg-pre", "created_at": "2026-12-11T22:00:00Z",
                "metadata": {"gc.outcome": "pass", "marble.model": "m", "gc.var.kind": "pre-update",
                             "marble.failing": "no", "marble.failing_causes": "[]"}}
         roots = [self.root("gcg-first", first, "2026-12-11T05:15:00Z"), pre]
-        calls, _ = self.run_pass("gcg-second", steps, roots, self.POST, extra=[roots, steps])
+        calls, _ = self.run_pass("gcg-second", steps, roots, self.POST, extra=[steps])
         self.assertEqual(len([c for c in calls if c[1].get("loud")]), 1, calls)
         self.assertIn("gc.root_bead_id=gcg-first", self.bead_reads[-1])
 
@@ -1080,6 +1081,107 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
         self.assertEqual(len(loud), 1, calls)
         self.assertIn("passes are failing", loud[0][0][0])
         self.assertNotEqual(meta["marble.failing_causes"], "[]")
+
+    @staticmethod
+    def upgrade_failure(reason, failure_class="transient", **meta):
+        return {"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "fail", "marble.result": "failed",
+                              "gc.failure_class": failure_class, "gc.failure_reason": reason, **meta},
+                "close_reason": f"Factory image localhost/marble:edge-1-2 (tools): not shipped: {reason}."}
+
+    def loud(self, calls):
+        return [c for c in calls if c[1].get("loud")]
+
+    def second_pass(self, first_steps, second_steps):
+        """Two post-update passes in a row: (the second's mail calls, its metadata)."""
+        _, first = self.run_pass("gcg-first", first_steps, [], self.POST)
+        previous = [self.root("gcg-first", first, "2026-12-11T05:15:00Z")]
+        return self.run_pass("gcg-second", second_steps, previous, self.POST, extra=[first_steps])
+
+    def test_alternating_transient_reasons_are_loud_the_second_time(self):
+        # H3: a slow disk times out one day and makes the store write the next.
+        calls, _ = self.second_pass([self.upgrade_failure("rehearsal_timeout")],
+                                    [self.upgrade_failure("volume_copy_store_write")])
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+        self.assertIn("passes are failing", self.loud(calls)[0][0][0])
+
+    def test_a_transient_failure_of_another_step_is_loud_at_once(self):
+        # M1: only factory-upgrade waits a pass.
+        step = {"metadata": {"marble.step": "factory-build", "gc.outcome": "fail",
+                             "gc.failure_class": "transient", "gc.failure_reason": "build_timeout"},
+                "close_reason": "the build took too long"}
+        calls, meta = self.run_pass("gcg-first", [step], [], self.POST)
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+        self.assertNotEqual(meta["marble.failing_causes"], "[]")
+
+    def test_a_hard_failure_in_the_previous_pass_makes_a_transient_one_loud(self):
+        calls, _ = self.second_pass([self.upgrade_failure("rollback_failed", "hard")],
+                                    [self.upgrade_failure("rehearsal_timeout")])
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+
+    def test_a_hard_attempt_with_a_transient_control_bead_is_loud(self):
+        control = {"metadata": {"marble.step": "factory-upgrade", "gc.outcome": "fail", "gc.kind": "retry",
+                                "gc.failure_class": "transient", "gc.failure_reason": "rehearsal_timeout"}}
+        steps = [self.upgrade_failure("rehearsal_timeout"), self.upgrade_failure("doctor_regression", "hard"),
+                 control]
+        calls, meta = self.run_pass("gcg-first", steps, [], self.POST)
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+        self.assertNotEqual(meta["marble.failing_causes"], "[]")
+
+    def test_a_pass_that_applied_a_change_is_loud(self):
+        # M2: a pass that changed something, whole or in part, never waits.
+        for change in ({"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "applied"},
+                        "close_reason": "deployed"},
+                       {"metadata": {"marble.step": "factory-packs", "gc.outcome": "fail",
+                                     "marble.pushed": "yes", "marble.commit": "abc"},
+                        "close_reason": "pushed, then failed"},
+                       {"metadata": {"marble.step": "undo", "gc.outcome": "pass", "marble.undo": "undone"},
+                        "close_reason": "undone"}):
+            with self.subTest(change=change["metadata"]):
+                calls, _ = self.run_pass("gcg-first", [self.upgrade_failure("rehearsal_timeout"), change], [],
+                                         self.POST)
+                self.assertTrue(self.loud(calls), calls)
+
+    def test_a_hard_failure_beside_a_quiet_one_repeats_with_its_own_wording(self):
+        # L2: pass 1 is loud for H only; pass 2 has H and T again.
+        hard = self.failed_step("verify", "unit a.service failed")
+        steps = [hard, self.upgrade_failure("rehearsal_timeout")]
+        first_calls, first = self.run_pass("gcg-first", steps, [], self.POST)
+        self.assertEqual(len(self.loud(first_calls)), 1)
+        self.assertNotIn("factory-upgrade", first["marble.failing_causes"])  # L3: loud causes only
+        previous = [self.root("gcg-first", first, "2026-12-11T05:15:00Z")]
+        calls, _ = self.run_pass("gcg-second", steps, previous, self.POST, extra=[steps])
+        loud = self.loud(calls)
+        self.assertEqual(len(loud), 1, calls)
+        self.assertIn("a retried failure repeated", loud[0][0][0])
+
+    def test_a_failed_read_of_the_previous_pass_makes_the_failure_loud(self):
+        # L1: a bd read that fails on a slow disk must not hide the failure.
+        previous = [self.root("gcg-first", {"marble.failing": "no", "marble.failing_causes": "[]"},
+                              "2026-12-11T05:15:00Z")]
+        err = subprocess.CalledProcessError(1, ["gc", "ready"])
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            calls, meta = self.run_pass("gcg-second", self.rehearsal_timeout(), previous, self.POST, extra=[err])
+        self.assertEqual(len(self.loud(calls)), 1, calls)
+        self.assertIn("cannot read the previous pass", stderr.getvalue())
+        self.assertEqual(meta["marble.failing"], "yes")
+
+    def test_a_quiet_failure_then_a_clean_pass_says_works_again(self):
+        _, first = self.run_pass("gcg-first", self.rehearsal_timeout(), [], self.POST)
+        previous = [self.root("gcg-first", first, "2026-12-11T05:15:00Z")]
+        applied = {"metadata": {"marble.step": "deploy", "gc.outcome": "pass", "marble.result": "applied"},
+                   "close_reason": "deployed"}
+        calls, meta = self.run_pass("gcg-second", [applied], previous, self.POST)
+        self.assertTrue(any(c[0][0] == "passes work again" for c in calls), calls)
+        self.assertEqual(meta["marble.failing"], "no")
+
+    def test_previous_causes_not_recorded_make_a_transient_failure_loud_after_one(self):
+        # The previous pass predates marble.failing_causes and failed factory-upgrade.
+        previous = [{"id": "gcg-old", "created_at": "2026-12-11T05:15:00Z",
+                     "metadata": {"gc.outcome": "pass", "marble.model": "m", "gc.var.kind": "post-update",
+                                  "marble.failing": "yes"}}]
+        calls, _ = self.run_pass("gcg-second", self.rehearsal_timeout(), previous, self.POST,
+                                 extra=[self.rehearsal_timeout()])
+        self.assertEqual(len(self.loud(calls)), 1, calls)
 
     def test_unrecorded_previous_causes_count_as_different(self):
         self.assertTrue(report.failing_notice_due(["verify: x"], True, None))
@@ -1164,10 +1266,10 @@ class TestRecordedPasses(unittest.TestCase):
         src = FAILED_PASSES / pass_id
         root = json.loads((src / "root.json").read_text())
         steps = json.loads((src / "steps.json").read_text())
-        with patch.object(report, "bd_json", side_effect=[[root], steps]), \
+        # [] answers counted_roots() for a retried factory-upgrade failure.
+        with patch.object(report, "bd_json", side_effect=[[root], steps, []]), \
              patch.object(report, "self_filed_line", return_value=None), \
              patch.object(report, "previous_verdict", return_value=(False, None)), \
-             patch.object(report, "first_transients", return_value=set()), \
              patch.object(report, "answer_request", return_value=None), \
              patch.object(report, "mail") as mail, \
              patch.object(report, "done") as done, \

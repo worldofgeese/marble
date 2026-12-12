@@ -21,7 +21,10 @@ Reports are silent.
 A failing pass is loud when failures start and again whenever the set of
 failure causes differs from the previous pass's (bead home-manager-832c.11.35:
 ma-e5fhd failed for four new reasons and said nothing because ma-c3510 had
-already failed); the same causes again stay quiet. A failed pass always mails
+already failed); the same causes again stay quiet. One failure waits a pass:
+a transient factory-upgrade failure in a pass that changed nothing, when the
+previous pass of the same kind did not fail factory-upgrade (quiet_failures).
+A failed pass always mails
 its Report, changed or not. The first pass that works again says so, silently. A pass that ended on a temporary model error, or for
 lack of a free model, counts as neither for that streak, but it still mails its
 Report, which says plainly that no free model was available and what verify
@@ -134,7 +137,7 @@ def mail(subject, body, loud, key=None):
 
 def failing(root_meta, steps, quiet=()):
     """The pass's failures, one line each. quiet names steps to leave out (see
-    first_transients)."""
+    quiet_failures)."""
     if root_meta.get("marble.failure") in QUIET_FAILURES:
         return []
     # Every failed bead of the pass counts: steps by their marble.step, the
@@ -168,40 +171,79 @@ def failing(root_meta, steps, quiet=()):
     return out
 
 
-def transient_causes(steps):
-    """{step: its gc.failure_reasons} for each step that failed only for
-    transient causes, every attempt and the retry's control bead."""
-    out, hard = {}, set()
+# The one retried step whose first transient failure may wait a pass before it
+# is loud (bead home-manager-832c.28). Every other step's failure stays loud.
+QUIET_FIRST = frozenset({"factory-upgrade"})
+# A bead with one of these left a change behind, whole or in part.
+CHANGED_RESULTS = frozenset({"applied", "queued", "undone", "undo-failed"})
+
+
+def failed_steps(steps):
+    """The marble.step of every bead that failed, for any reason or class."""
+    out = set()
+    for s in steps:
+        m = s.get("metadata") or {}
+        if m.get("marble.step") and (m.get("gc.outcome") == "fail"
+                                     or m.get("marble.result") in ("undone", "undo-failed")):
+            out.add(m["marble.step"])
+    return out
+
+
+def changed_anything(steps):
+    """True when a bead of the pass applied a change or left part of one: a
+    result in CHANGED_RESULTS, an undo, a push, or a failed step with a commit."""
+    for s in steps:
+        m = s.get("metadata") or {}
+        if (m.get("marble.result") in CHANGED_RESULTS or m.get("marble.undo") in ("undone", "undo-failed")
+                or m.get("marble.pushed") == "yes"
+                or (m.get("gc.outcome") == "fail" and m.get("marble.commit"))):
+            return True
+    return False
+
+
+def retried_transients(steps):
+    """The steps in QUIET_FIRST whose every failed bead (each attempt and the
+    retry's control bead) is transient. None when the pass changed anything."""
+    if changed_anything(steps):
+        return set()
+    out, hard = set(), set()
     for s in steps:
         m = s.get("metadata") or {}
         step = m.get("marble.step")
-        if not step or m.get("gc.outcome") != "fail" or step in ("report", "count"):
+        if step not in QUIET_FIRST or m.get("gc.outcome") != "fail":
             continue
-        if m.get("gc.failure_class") == "transient" and m.get("gc.failure_reason"):
-            out.setdefault(step, set()).add(m["gc.failure_reason"])
-        else:
-            hard.add(step)
-    return {step: reasons for step, reasons in out.items() if step not in hard}
+        (out if m.get("gc.failure_class") == "transient" else hard).add(step)
+    return out - hard
 
 
-def first_transients(root_meta, steps):
-    """The steps whose failure is transient and new: the previous counted pass
-    of the same kind (gc.var.kind) did not fail that step for the same cause.
-    Their failure goes in the silent Report but sends no loud Notice; the same
-    cause in two such passes in a row does. Pass gcg-202033 alerted on one slow
-    disk morning: all three rehearsal attempts timed out (bead
-    home-manager-832c.28). Hard failures are always loud."""
-    current = transient_causes(steps)
+def quiet_failures(root_meta, steps, roots=None):
+    """(steps to leave out of the loud Notice, steps that repeat one).
+
+    A failure is quiet only when all of these hold (bead home-manager-832c.28):
+    the step is factory-upgrade; every failure of it is transient; the pass
+    applied no change, whole or in part; and the previous counted pass of the
+    same kind (gc.var.kind) did not fail that step at all, for any reason or
+    class. Pass gcg-202033 alerted on one slow disk morning: all three
+    rehearsal attempts timed out. A failure that alternates its reasons is
+    loud the second time. roots: a callable that returns counted_roots(),
+    so main() reads them once (bead home-manager-832c.28 L1).
+
+    When the previous pass cannot be read, nothing is quiet."""
+    current = retried_transients(steps)
     if not current:
-        return set()
+        return set(), set()
     kind = root_meta.get("gc.var.kind")
-    roots = [b for b in counted_roots() if (b.get("metadata") or {}).get("gc.var.kind") == kind]
-    before = {}
-    if roots:
-        last = max(roots, key=lambda b: b.get("created_at") or "")
-        before = transient_causes(bd_json("list", "--all", "--metadata-field",
-                                          f"gc.root_bead_id={last['id']}", "--limit", "0"))
-    return {step for step, reasons in current.items() if not reasons & before.get(step, set())}
+    try:
+        same = [b for b in (roots or counted_roots)() if (b.get("metadata") or {}).get("gc.var.kind") == kind]
+        if not same:
+            return current, set()
+        last = max(same, key=lambda b: b.get("created_at") or "")
+        before = failed_steps(bd_json("list", "--all", "--metadata-field",
+                                      f"gc.root_bead_id={last['id']}", "--limit", "0"))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(f"report: cannot read the previous pass, so every failure is loud: {e}", file=sys.stderr)
+        return set(), set()
+    return current - before, current & before
 
 
 def failure_reason(root_meta, steps, fails, unanswered=None, stalled=None):
@@ -302,10 +344,10 @@ def counted_roots():
             and (b.get("metadata") or {}).get("marble.failure") not in QUIET_FAILURES]
 
 
-def previous_verdict():
+def previous_verdict(roots=None):
     """(whether the last counted pass failed, its failure causes or None when
-    it did not record them)."""
-    roots = counted_roots()
+    it did not record them). roots: as for quiet_failures."""
+    roots = (roots or counted_roots)()
     if not roots:
         return False, None
     last = max(roots, key=lambda b: b.get("created_at") or "")["metadata"]
@@ -829,17 +871,33 @@ def main():
         mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")
-    was_failing, previous_causes = previous_verdict()
+    read = {}
+
+    def roots():
+        if "roots" not in read:
+            read["roots"] = counted_roots()
+        return read["roots"]
+
+    was_failing, previous_causes = previous_verdict(roots)
     for cid, title, note in broken_undoes:
         undo_notice(cid, title, note)
         sent.append(f"undo Notice for {cid}")
     # Only the failures loud enough count for the Notice and the recorded
     # causes. A pass that failed only quietly recorded no causes, so the same
     # failure in the next pass says "passes are failing".
-    loud = failing(root_meta, steps, quiet=first_transients(root_meta, steps)) if fails else []
+    quiet, repeated = quiet_failures(root_meta, steps, roots) if fails else (set(), set())
+    loud = failing(root_meta, steps, quiet=quiet) if fails else []
     loud_before = was_failing and previous_causes != []
+    # The only new causes are a quiet failure of the previous pass that came
+    # back: its first Notice already named it, so it is not a new reason.
+    new = set(causes(loud)) - set(previous_causes or [])
+    again = bool(repeated) and bool(new) and new <= set(causes(failing(
+        root_meta, [s for s in steps if (s.get("metadata") or {}).get("marble.step") in repeated])))
     if failing_notice_due(loud, loud_before, previous_causes):
-        if loud_before:
+        if loud_before and again:
+            mail("a retried failure repeated", f"Pass {PASS} failed again, and a failure that was quiet "
+                 "in the previous pass of its kind came back. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
+        elif loud_before:
             mail("passes fail for a new reason", f"Pass {PASS} failed, and not for the previous pass's "
                  "reasons. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
         else:
