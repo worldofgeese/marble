@@ -54,6 +54,24 @@ class GatewayBuildTest(unittest.TestCase):
     def test_transcoding_gets_only_the_cpu_nothing_else_wants(self):
         self.assertEqual(values(part("tdarr-node"), "CPUWeight"), ["idle"])
 
+    def test_the_image_keeps_one_copy_of_the_nix_store(self):
+        # bead home-manager-832c.23: a second `cp -a /nix` layer doubled the
+        # bytes each build committed.
+        containerfile = (REPO / "Containerfile.nix").read_text()
+        steps = re.split(r"(?m)^(?=RUN |COPY |USER |FROM )", containerfile)
+        install = [s for s in steps if "nixos.org/nix/install" in s]
+        self.assertEqual(len(install), 1)
+        self.assertIn("mv /nix/* /opt/nix-seed/", install[0])
+        code = "\n".join(line for line in containerfile.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotRegex(code, r"cp -a /nix\b")
+        entrypoint = containerfile.split("<<'ENTRY'", 1)[1]
+        self.assertIn("cp -a /opt/nix-seed/. /nix/", entrypoint)
+
+    def test_a_podman_stop_of_socat_is_a_clean_exit(self):
+        # bead home-manager-832c.25: socat exits 143 on SIGTERM.
+        service = part("socat-proxy").split("[Service]", 1)[1]
+        self.assertEqual(values(service, "SuccessExitStatus"), ["143"])
+
 
 if __name__ == "__main__":
     unittest.main()
