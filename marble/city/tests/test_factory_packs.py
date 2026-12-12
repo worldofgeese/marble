@@ -85,6 +85,10 @@ class StepCase(unittest.TestCase):
         for patch in (
             mock.patch.object(factory_packs, "CLONE", self.clone),
             mock.patch.object(factory_packs, "done", side_effect=self.record_done),
+            # prepare_worktree's mkdtemp lands in the scratch root, which the
+            # cleanup removes: each run left 12 /tmp/marble-packs-manual-*
+            # behind on loving-kypris (bead home-manager-832c.28 L8).
+            mock.patch.object(tempfile, "tempdir", str(self.root)),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -164,6 +168,14 @@ class StepCase(unittest.TestCase):
 
     def commits_or_pushes(self):
         return [args for _, args in self.git_calls if args[0] in ("add", "commit", "push")]
+
+
+class ScratchTest(StepCase):
+    def test_a_pass_worktree_stays_in_the_scratch_root(self):
+        # L8 (bead home-manager-832c.28): not in /tmp, where it outlived the run.
+        with mock.patch.object(factory_packs, "git"):
+            wt_dir = factory_packs.prepare_worktree(self.clone, "manual")
+        self.assertEqual(wt_dir.parent, self.root)
 
 
 class RewriteTest(StepCase):
