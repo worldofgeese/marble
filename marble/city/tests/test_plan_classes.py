@@ -76,7 +76,9 @@ class VersionBumpRetiredTest(unittest.TestCase):
         code, _, kept, dropped, _ = check_then_plan([
             tc.GOOD,
             {"class": "hold", "title": "Hold the calendar image below 4",
-             "plan": "add a `# marble-hold: 4.0 drops the CalDAV sync` comment above the "
+             "plan": "add `# marble-hold: calendar.service <4 https://forgejo.example/issues/31 "
+                        "reason=\"4.0 drops the CalDAV sync\" lift=issue created=2026-12-11 "
+                        "bead=home-manager-832c.27` above the "
                      "Image= line. reason: the 4.0 release notes drop CalDAV. lift: when "
                      "upstream 4.1 restores it. issue: https://forgejo.example/issues/31",
              "files": ["openclaw.quadlets"], "units": ["calendar.service"],

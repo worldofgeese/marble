@@ -16,6 +16,9 @@ the classify step's native check, assets/checks/classify.py, which writes
 classify-feedback.md so the model learns why a plan was refused. This step
 reads that check's verdict, classify-check.json:
 
+- could not run (`"kind": "config"`: no units.json, no clone, no claims):
+  fail the step with the check's reason. A broken environment is a fault to
+  fix, not a plan the model got wrong;
 - refused: plan nothing and report every problem the check named, even when
   classify.json does not parse (pass gcg-195194: a model's broken JSON is a
   refusal, not a failed pass);
@@ -129,6 +132,12 @@ def main():
         ok = verdict["ok"]
     except (OSError, ValueError, KeyError, TypeError) as e:
         bug(f"no readable classify check verdict ({check.VERDICT}): {e}")
+    if verdict.get("kind") == "config":
+        done("fail", "\n".join(
+            ["The classify check could not run, so no plan was checked. This is a fault "
+             "in the pass's environment, not a refused plan: fix it and run the pass again."]
+            + [f"Cannot run: {p}" for p in verdict.get("problems") or []]),
+             {"marble.changes": 0, "marble.classify_blocked": 1})
     if ok is False:
         refused = [str(p) for p in verdict.get("problems") or []]
         (PASS_DIR / "plan.json").write_text(

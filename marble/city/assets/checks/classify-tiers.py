@@ -12,6 +12,10 @@ tells the model to read first:
     <pass>/models/classify-feedback.md      what to fix, for the model
     <pass>/models/classify-check.json       the verdict, for the record
 
+The model runs the same rules itself before it closes the step, with
+`--self-check` (or MARBLE_SELF_CHECK=1): that run prints the verdict and writes
+only the feedback file, never classify-check.json, which is the native run's.
+
 Exit codes: 0 pass, 1 refused (a verdict, costs an attempt), 75 the pass
 directory does not answer (no verdict, no attempt), 78 the check cannot run
 here: no pass directory or no candidate list. Gas City 1.5.1 re-runs only a 75
@@ -109,7 +113,13 @@ def verdict(models, model_path, problems):
         pass
 
 
-def main():
+def self_check(argv):
+    """Whether this is the model's own run: it never writes the verdict."""
+    return "--self-check" in (argv or ()) or os.environ.get("MARBLE_SELF_CHECK") == "1"
+
+
+def main(argv=()):
+    mine = self_check(argv)
     try:
         where = pass_dir()
     except _Unreachable as e:
@@ -131,7 +141,8 @@ def main():
     feedback_path = model_dir / "classify-feedback.md"
     check_path = model_dir / "classify-check.json"
     if not offered_ids:
-        verdict({}, check_path, [])
+        if not mine:
+            verdict({}, check_path, [])
         return EX_OK
     problems = []
     try:
@@ -166,7 +177,10 @@ def main():
                     problems.append(f"{ref}: the reason carries what looks like a "
                                     "credential. Name the source, never its value.")
                     break
-    verdict(models or {}, check_path, problems)
+    if not mine:
+        verdict(models or {}, check_path, problems)
+    for problem in problems:
+        print(problem)
     if problems:
         try:
             feedback_path.write_text(
@@ -188,4 +202,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

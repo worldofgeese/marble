@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,22 +58,22 @@ def git(*args):
                    env=dict(os.environ, **GIT_ENV))
 
 
-def commit_files(tree, names, message):
+def commit_files(tree, names, message, contents=None):
     for name in names:
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
-        (tree / name).write_text("")
+        (tree / name).write_text((contents or {}).get(name, ""))
     git("-C", str(tree), "add", "-A")
     git("-C", str(tree), "commit", "-q", "--allow-empty", "-m", message)
 
 
-def make_clone(root, files, ahead=(), stale=(), origin_main=True):
+def make_clone(root, files, ahead=(), stale=(), origin_main=True, contents=None):
     """A shared clone like /srv/marble/openclaw-config: `files` are on main when
     it was cloned, `ahead` land on origin's main afterwards (the clone has not
     pulled them), `stale` exist only in the clone's working tree."""
     upstream, working = root / "upstream", root / "openclaw-config"
     upstream.mkdir()
     git("init", "-q", "-b", "main", str(upstream))
-    commit_files(upstream, files, "files")
+    commit_files(upstream, files, "files", contents)
     git("clone", "-q", str(upstream), str(working))
     (working / "marble").mkdir(exist_ok=True)
     if ahead:
@@ -87,17 +88,22 @@ def make_clone(root, files, ahead=(), stale=(), origin_main=True):
 
 def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
               claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True,
-              freshness=None):
+              freshness=None, contents=None, seed=None, argv=()):
     """Run the check over this plan; return (exit code, verdict, feedback, stdout).
 
     claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
     directory, receives the pass directory's files so a test can run plan.py on
-    them afterwards. freshness is the freshness step's freshness.json."""
+    them afterwards. freshness is the freshness step's freshness.json. contents
+    gives a file of the clone its text (a hold line in openclaw.quadlets); seed
+    writes files into the pass directory first (a stale verdict); argv is the
+    check's command line (`--self-check`)."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         pass_dir = root / "passes" / "p1"
         pass_dir.mkdir(parents=True)
-        working = make_clone(root, files, ahead, stale, origin_main)
+        working = make_clone(root, files, ahead, stale, origin_main, contents)
+        for name, text in (seed or {}).items():
+            (pass_dir / name).write_text(text)
         if units is not None:
             (pass_dir / "units.json").write_text(json.dumps(units))
         (pass_dir / "context.json").write_text(json.dumps(
@@ -116,7 +122,7 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
                 patch.object(classify, "REPO", working if repo else root / "missing"), \
                 patch.object(classify, "CITY", root / "city"), \
                 redirect_stdout(out), redirect_stderr(err):
-            code = classify.main()
+            code = classify.main(argv)
         verdict = None
         if (pass_dir / "classify-check.json").exists():
             verdict = json.loads((pass_dir / "classify-check.json").read_text())
@@ -161,7 +167,9 @@ class GoodPlanTest(unittest.TestCase):
 
     def test_a_hold_with_its_comment_reason_lift_and_issue_passes(self):
         hold = {"class": "hold", "title": "Hold the calendar image below 4",
-                "plan": "add a `# marble-hold: 4.0 drops the CalDAV sync` comment above the "
+                "plan": "add `# marble-hold: calendar.service <4 https://forgejo.example/issues/31 "
+                        "reason=\"4.0 drops the CalDAV sync\" lift=issue created=2026-12-11 "
+                        "bead=home-manager-832c.27` above the "
                         "Image= line. reason: the 4.0 release notes drop CalDAV. lift: when "
                         "upstream 4.1 restores it. issue: https://forgejo.example/issues/31",
                 "files": ["openclaw.quadlets"], "units": ["calendar.service"],
@@ -368,14 +376,37 @@ class VacuousCheckTest(unittest.TestCase):
                 self.assertEqual(code, classify.EX_OK, verdict["problems"])
                 self.assertIsNone(feedback)
 
-    def test_success_written_out_in_words_or_by_path_is_refused(self):
-        # Pass gcg-195194 rewrote `|| true` as `or true` to get past this rule.
-        for check in ("podman images | grep -q openclaw-docker-openclaw-gateway or true",
-                      "podman healthcheck run calendar or true",
-                      "podman healthcheck run calendar or :",
-                      "podman healthcheck run calendar or echo not healthy",
-                      "podman healthcheck run calendar or exit 0",
-                      "podman healthcheck run calendar || /bin/true",
+    def test_or_true_in_words_is_refused_as_arguments_not_as_a_check_that_cannot_fail(self):
+        # Pass gcg-195194 wrote `or true` for `|| true`. The words are arguments:
+        # grep reads files `or` and `true` and exits 2, so the check fails a
+        # working change; it does not hide a failure.
+        for check, command, words in (
+                ("podman images | grep -q openclaw-docker-openclaw-gateway or true", "grep",
+                 "or true"),
+                ("podman healthcheck run calendar or true", "podman", "or true"),
+                ("podman healthcheck run calendar or :", "podman", "or :"),
+                ("podman healthcheck run calendar or echo not healthy", "podman", "or echo"),
+                ("podman healthcheck run calendar or exit 0", "podman", "or exit"),
+                ("podman healthcheck run calendar OR TRUE", "podman", "OR TRUE"),
+                ("podman healthcheck run calendar or sleep 0", "podman", "or sleep")):
+            with self.subTest(check=check):
+                _, feedback = refused(dict(GOOD, check=check))
+                self.assertIn(f"writes `{words}`", feedback)
+                self.assertIn(f"`or` is not shell syntax: `{words}` becomes arguments to "
+                              f"`{command}`", feedback)
+                self.assertIn("fails a working change", feedback)
+                self.assertIn("use `||` only to fail (`|| exit 1`)", feedback)
+                self.assertNotIn("cannot fail", feedback)
+
+    def test_success_spelled_by_path_or_through_a_wrapper_is_refused(self):
+        for check in ("podman healthcheck run calendar || /bin/true",
+                      "podman healthcheck run calendar || /usr/bin/env true",
+                      "podman healthcheck run calendar || env -i FOO=1 true",
+                      "podman healthcheck run calendar || command true",
+                      "podman healthcheck run calendar || builtin true",
+                      "podman healthcheck run calendar || exit 00",
+                      "podman healthcheck run calendar || sleep 0",
+                      "podman healthcheck run calendar || TRUE",
                       "podman healthcheck run calendar || /usr/bin/true",
                       "podman healthcheck run calendar || :",
                       "podman healthcheck run calendar || echo down",
@@ -388,7 +419,13 @@ class VacuousCheckTest(unittest.TestCase):
     def test_a_check_that_only_mentions_or_still_passes(self):
         for check in ("podman logs calendar 2>&1 | grep -q 'up or true'",
                       "podman logs calendar 2>&1 | grep -c or",
-                      "podman healthcheck run calendar or exit 1"):
+                      "podman healthcheck run calendar or exit 1",
+                      'grep -q "error or warning" /home/worldofgeese/openclaw-config/AGENTS.md',
+                      "test -f /etc/hostname -o -f /etc/os-release",
+                      "[ x = y ] || exit 1",
+                      "podman exec calendar sh -c 'echo up or true'",
+                      "jq -e .a or true /home/worldofgeese/openclaw-config/AGENTS.md",
+                      "podman healthcheck run calendar || exit 01"):
             with self.subTest(check=check):
                 code, verdict, feedback, _ = run_check({"changes": [dict(GOOD, check=check)]})
                 self.assertEqual(code, classify.EX_OK, verdict["problems"])
@@ -469,6 +506,163 @@ class HoldEvidenceTest(unittest.TestCase):
         self.assertIn("locally built image", feedback)
 
 
+CHECKOUT_HOLD = ('# marble-hold: calendar.service <4 https://forgejo.example/issues/31 '
+                 'reason="waiting on upstream" lift=issue created=2026-12-01 '
+                 'bead=home-manager-832c.27')
+HELD_CHECKOUT = {"openclaw.quadlets": CHECKOUT_HOLD + "\nImage=docker.io/example/calendar:3\n"}
+
+
+def hold_on(unit, reason, prose="lift: when upstream fixes it. "
+            "issue: https://forgejo.example/issues/31"):
+    """A hold line for one unit, with only its reason and the plan prose chosen."""
+    return (f'# marble-hold: {unit} <4 https://forgejo.example/issues/31 reason="{reason}" '
+            f'lift=issue created=2026-12-11 bead=home-manager-832c.27'), prose
+
+
+class HoldLiftTest(unittest.TestCase):
+    """Lifting a hold is always easy: a change to a unit the checkout already
+    holds is never refused by the evidence rules (review H1, L4)."""
+
+    def lift(self, plan, units=("calendar.service",), unit_map=UNITS, freshness=PENDING):
+        change = {"class": "hold", "title": "Lift the calendar hold", "plan": plan,
+                  "files": ["openclaw.quadlets"], "units": list(units),
+                  "check": "podman logs --since 10m calendar | grep -c 'caldav'"}
+        return run_check({"changes": [change]}, units=unit_map, freshness=freshness,
+                         contents=HELD_CHECKOUT)
+
+    def test_lifting_a_hold_quoted_inline_passes_with_a_pending_digest(self):
+        code, verdict, feedback, _ = self.lift(
+            f"take `{CHECKOUT_HOLD}` out of openclaw.quadlets, because issue 31 is closed.")
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+        self.assertIsNone(feedback)
+
+    def test_lifting_a_hold_on_its_own_line_passes_with_a_pending_digest(self):
+        code, verdict, _, _ = self.lift(
+            f"take this line out of openclaw.quadlets:\n{CHECKOUT_HOLD}\nbecause issue 31 is closed.")
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_lifting_a_hold_that_names_no_line_passes(self):
+        code, verdict, _, _ = self.lift("take the calendar hold line out of openclaw.quadlets.")
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_relaxing_a_hold_passes_without_a_stated_break(self):
+        relaxed = CHECKOUT_HOLD.replace("<4", "<5").replace("created=2026-12-01", "created=2026-12-11")
+        code, verdict, _, _ = self.lift(f"replace the hold line with `{relaxed}`.")
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_lifting_a_hold_on_a_locally_built_image_passes(self):
+        units = dict(UNITS, **{"calendar.service": dict(UNITS["calendar.service"],
+                                                        auto_update="local")})
+        code, verdict, _, _ = self.lift(f"take `{CHECKOUT_HOLD}` out.", unit_map=units)
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_new_hold_beside_an_existing_one_is_still_checked(self):
+        line, prose = hold_on("radicale.service", "a digest is pending")
+        fresh = {"pending_digests": [{"Unit": "radicale.service", "Updated": "pending"}]}
+        code, _, feedback, _ = self.lift(f"add `{line}`. {prose}", units=("radicale.service",),
+                                         freshness=fresh)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`radicale.service` has a pending registry digest", feedback)
+
+    def test_without_a_checkout_every_held_unit_is_new(self):
+        line, prose = hold_on("calendar.service", "a digest is pending")
+        change = {"class": "hold", "title": "Hold", "plan": f"add `{line}`. {prose}",
+                  "units": ["calendar.service"]}
+        self.assertEqual(classify.new_held(change, UNITS, None), {"calendar.service"})
+        problems = classify.hold_evidence_problems(1, change, UNITS, None, PENDING)
+        self.assertTrue(any("pending registry digest" in p for p in problems), problems)
+
+
+class HoldBreakWordsTest(unittest.TestCase):
+    """A stated break is read from the hold's `reason=` first, then the plan;
+    URLs and negations do not count (review M1, M2)."""
+
+    def test_a_negated_break_or_a_break_in_a_url_is_not_a_break(self):
+        for reason in ("4.0 has no breaking changes", "4.0 does not break CalDAV",
+                       "the update doesn't break anything", "4.0 is not broken",
+                       "notes at https://example.org/releases#breaking-changes",
+                       "nothing is removed in 4.0", "4.0 never crashes"):
+            with self.subTest(reason=reason):
+                code, _, feedback, _ = run_check({"changes": [hold_change(reason)]},
+                                                 freshness=PENDING)
+                self.assertEqual(code, classify.EX_REFUSED)
+                self.assertIn("states no break", feedback)
+
+    def test_each_break_word_counts_as_a_break(self):
+        for reason in ("4.0 removes CalDAV", "4.0 no longer reads the old config",
+                       "CalDAV is deprecated in 4.0", "4.0 requires a migration of the store",
+                       "4.0 fails to start with our config", "4.0 causes data loss on sync",
+                       "4.0 corrupts the calendar store", "4.0 ships CVE-2026-12345",
+                       "4.0 breaks CalDAV", "a regression in 4.0 drops events"):
+            with self.subTest(reason=reason):
+                code, verdict, _, _ = run_check({"changes": [hold_change(reason)]},
+                                                freshness=PENDING)
+                self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_break_in_the_reason_field_counts_without_one_in_the_prose(self):
+        line, prose = hold_on("calendar.service", "4.0 removes CalDAV")
+        change = dict(hold_change("x"), plan=f"add `{line}` above the Image= line. {prose}")
+        code, verdict, _, _ = run_check({"changes": [change]}, freshness=PENDING)
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_one_units_break_does_not_count_for_another(self):
+        cal, _ = hold_on("calendar.service", "4.0 removes CalDAV")
+        rad, prose = hold_on("radicale.service", "a digest is pending")
+        fresh = {"pending_digests": [{"Unit": "calendar.service"}, {"Unit": "radicale.service"}]}
+        change = dict(hold_change("x", units=("calendar.service", "radicale.service")),
+                      plan=f"add `{cal}` and `{rad}` above their Image= lines. {prose}")
+        code, _, feedback, _ = run_check({"changes": [change]}, freshness=fresh)
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`radicale.service` has a pending", feedback)
+        self.assertNotIn("`calendar.service` has a pending", feedback)
+
+
+class HoldFreshnessShapesTest(unittest.TestCase):
+    """Each freshness.json shape the pending rule reads (review M5)."""
+
+    def refuses(self, fresh):
+        return run_check({"changes": [hold_change("a new digest is pending")]}, freshness=fresh)
+
+    def test_a_floating_entry_alone_with_a_lowercase_unit_is_pending(self):
+        code, _, feedback, _ = self.refuses({"floating": [{"unit": "calendar.service"}]})
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`calendar.service` has a pending", feedback)
+
+    def test_a_pending_digest_alone_is_pending(self):
+        code, _, _, _ = self.refuses({"pending_digests": [{"Unit": "calendar.service"}]})
+        self.assertEqual(code, classify.EX_REFUSED)
+
+    def test_a_hold_on_a_unit_freshness_does_not_list_passes(self):
+        code, verdict, _, _ = self.refuses({"pending_digests": [{"Unit": "radicale.service"}],
+                                            "floating": []})
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_change_that_is_not_a_hold_is_not_checked_for_pending_updates(self):
+        code, verdict, _, _ = run_check({"changes": [GOOD]}, freshness=PENDING)
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_an_unreadable_freshness_file_is_named_on_stderr(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "freshness").mkdir()
+            (Path(d) / "freshness" / "freshness.json").write_text("{not json")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(classify.read_freshness(Path(d)), {})
+            self.assertIn("no freshness data", err.getvalue())
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(classify.read_freshness(Path(d) / "absent"), {})
+            self.assertIn("freshness.json", err.getvalue())
+
+    def test_an_inline_hold_line_without_its_fields_is_refused(self):
+        change = dict(hold_change("x"), plan="add `# marble-hold: calendar.service <4` above "
+                      "the Image= line. reason: 4.0 removes CalDAV. lift: when upstream fixes "
+                      "it. issue: https://forgejo.example/issues/31")
+        code, _, feedback, _ = run_check({"changes": [change]})
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`# marble-hold: calendar.service <4` needs", feedback)
+
+
 class SecretRuleTest(unittest.TestCase):
     def test_a_plaintext_secret_is_refused_and_never_echoed(self):
         marker = "s3cr3t-must-not-print"
@@ -498,11 +692,25 @@ class SecretRuleTest(unittest.TestCase):
 class CannotRunTest(unittest.TestCase):
     """75 spends no attempt; 78 is a "cannot run" that Gas City 1.5.1 reads like 1."""
 
-    def test_a_missing_units_map_cannot_run(self):
+    def test_a_missing_units_map_cannot_run_and_says_so_in_a_config_verdict(self):
         code, verdict, feedback, _ = run_check({"changes": [GOOD]}, units=None)
         self.assertEqual(code, classify.EX_CONFIG)
-        self.assertIsNone(verdict)
-        self.assertIsNone(feedback)
+        self.assertEqual((verdict["ok"], verdict["kind"]), (False, "config"))
+        self.assertIn("units.json is missing", verdict["problems"][0])
+        self.assertIn("not in your plan", feedback)
+
+    def test_every_cannot_run_verdict_is_kind_config(self):
+        for name, kwargs in (("no units.json", {"units": None}), ("empty units.json", {"units": {}}),
+                             ("no images", {"units": {"a.service": {"files": []}}}),
+                             ("no clone", {"repo": False}), ("no origin/main", {"origin_main": False})):
+            with self.subTest(name):
+                code, verdict, _, _ = run_check({"changes": [GOOD]}, **kwargs)
+                self.assertEqual(code, classify.EX_CONFIG)
+                self.assertEqual(verdict.get("kind"), "config")
+
+    def test_a_refused_plan_is_not_kind_config(self):
+        _, verdict, _, _ = run_check({"changes": [dict(GOOD, units=["nope.service"])]})
+        self.assertNotIn("kind", verdict)
 
     def test_an_empty_units_map_cannot_run(self):
         code, _, _, _ = run_check({"changes": [GOOD]}, units={})
@@ -604,6 +812,23 @@ class FormulaTest(unittest.TestCase):
         self.assertIn(command, prompt)
         self.assertIn("Repeat until it exits 0", prompt)
         self.assertLess(prompt.index(command), prompt.index("Then close this bead with"))
+
+    def test_the_prompt_caps_the_self_check_and_names_its_exits(self):
+        spec = importlib.util.spec_from_file_location("exitcodes", CITY / "assets" / "exitcodes.py")
+        codes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(codes)
+        prompt = " ".join(self.steps["classify"]["description"].split())
+        self.assertIn("/srv/marble/city/assets/checks/classify.py --self-check", prompt)
+        self.assertIn("at most 3 runs in all", prompt)
+        self.assertIn('If the third run still exits 1, write `{"changes": []}`', prompt)
+        self.assertIn("If it prints a Python traceback, stop", prompt)
+        self.assertNotIn("three attempts before the pass fails", prompt)
+        self.assertIn(f"If it exits {codes.EX_REFUSED}, read `classify-feedback.md`", prompt)
+        self.assertIn(f"If it exits {codes.EX_TEMPFAIL} (the city or bd did not answer) or "
+                      f"{codes.EX_CONFIG} (the check cannot run here", prompt)
+        named = {int(n) for n in re.findall(r"\bexits (\d+)", prompt)}
+        self.assertLessEqual(named, {codes.EX_OK, codes.EX_REFUSED, codes.EX_TEMPFAIL,
+                                     codes.EX_CONFIG})
 
     def test_the_prompt_has_every_retry_read_the_feedback_first(self):
         prompt = " ".join(self.steps["classify"]["description"].split())

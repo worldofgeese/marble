@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Phase 3 release-notes-driven floating-tag update helpers (home-manager-832c.7.2 & 7.3).
 
-- Pre-update decisions (.7.2): validate one decision per pending floating update
-  (let-update, prepare, hold, migration) with reason and release-notes URL,
-  map migration -> hold until Phase 4 migration is enabled, and render Report lines.
+- Pre-update decisions (.7.2): map migration -> hold until Phase 4 migration is
+  enabled, and render the Report lines of an older classify.json that still
+  carries `updates[]`. No pass asks for those decisions any more: images float
+  and the nightly auto-update applies pending updates (bead home-manager-832c.27).
 - Post-update verification (.7.3): save/diff pre-update image digest snapshots
   and podman-auto-update.service journal output, plan health.py fan-out, log
   auto-rollbacks, and route unhealthy units to classify remediation.
@@ -14,49 +15,8 @@ import json
 import re
 from pathlib import Path
 
-VALID_DECISIONS = frozenset({"let-update", "prepare", "hold", "migration"})
 ROLLBACK_RE = re.compile(r"(?i)rolled back\s+(?:unit\s+)?([\w@.-]+\.service)")
 UPDATED_RE = re.compile(r"(?i)updated\s+(?:unit\s+)?([\w@.-]+\.service)")
-
-
-def validate_updates(plan: dict, floating_items: list[dict]) -> list[str]:
-    """Validate classify.json updates[] against freshness floating[] items (.7.2.1)."""
-    expected_units = [str(item.get("unit") or "").strip() for item in (floating_items or []) if item.get("unit")]
-    if not expected_units:
-        return []
-    updates = plan.get("updates")
-    if not isinstance(updates, list):
-        return [f"pre-update pass has {len(expected_units)} pending floating update(s) "
-                f"({', '.join(expected_units)}) but classify.json has no updates[] list"]
-    problems: list[str] = []
-    seen: dict[str, dict] = {}
-    for idx, entry in enumerate(updates, 1):
-        if not isinstance(entry, dict):
-            problems.append(f"updates[{idx}] must be an object")
-            continue
-        unit = str(entry.get("unit") or "").strip()
-        if not unit:
-            problems.append(f"updates[{idx}] is missing unit")
-            continue
-        if unit in seen:
-            problems.append(f"duplicate update decision for {unit}")
-            continue
-        seen[unit] = entry
-        action = str(entry.get("action") or "").strip()
-        if action not in VALID_DECISIONS:
-            problems.append(
-                f"updates decision for {unit} has invalid action {action!r}; "
-                f"expected one of {sorted(VALID_DECISIONS)}"
-            )
-        if not str(entry.get("reason") or "").strip():
-            problems.append(f"updates decision for {unit} is missing a reason")
-        notes = str(entry.get("notes_url") or "").strip()
-        if not (notes.startswith("http://") or notes.startswith("https://")):
-            problems.append(f"updates decision for {unit} needs a release-notes URL (notes_url)")
-    for unit in expected_units:
-        if unit not in seen:
-            problems.append(f"missing pre-update decision in updates[] for floating unit {unit}")
-    return problems
 
 
 def resolve_decision(entry: dict, *, migration_enabled: bool = False) -> dict:

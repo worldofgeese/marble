@@ -88,14 +88,19 @@ characters that names the evidence (a leaderboard placement, a provider limit, a
 reported capability). Never write a secret, a credential, an API key or a URL that
 carries one: the beads and this prompt are read by other agents. Write nothing else.
 
-Before you close this bead, run the check yourself:
+Before you close this bead, run the check yourself, in its self-check mode:
 
-    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify-tiers.py
+    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify-tiers.py --self-check
 
-It also proves that `models/classified.json` is valid JSON. If it exits 1, read
-`models/classify-feedback.md`, fix each problem it lists, write `models/classified.json`
-again and run the check again. Repeat until it exits 0. Any other exit means the check
-cannot run here: stop and close the bead. Then close this bead with `gc.outcome=pass`.
+It prints its verdict and also proves that `models/classified.json` is valid JSON. It
+writes only `models/classify-feedback.md`: the step's own run of the check after you close
+the bead writes the verdict. If it exits 1, read `models/classify-feedback.md`, fix each
+problem it lists, write `models/classified.json` again and run the check again. Repeat
+until it exits 0, at most 3 runs in all. If the third run still exits 1, put every
+candidate you could not fix in tier 5 with a reason that says so, and close the bead.
+If it exits 75 (bd did not answer) or 78 (the check cannot run here: no pass directory or
+no candidate list), stop and close the bead. If it prints a Python traceback, stop and
+close the bead: the check itself is broken. Then close this bead with `gc.outcome=pass`.
 """
 
 # Native refuse: the check validates models/classified.json against the pass's own

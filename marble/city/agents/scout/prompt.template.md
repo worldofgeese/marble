@@ -24,7 +24,7 @@ gc bd close "<bead id>" --reason '<one-line diagnosis and action>'
 ## Bounded Cross-Host Remediation (ADR-0010)
 Use `python3 /srv/marble/city/assets/fleet_actions.py` (`mother-restart`, `mother-compose-up`, `paphos-restart-unit`, `paphos-vacuum-journal`, `router-wifi-enable`, `router-set-channel`, `router-smartwan-disable`).
 
-## Pre-update floating decisions (Phase 3)
-On `pre-update`, write one `classify.json` `updates[]` entry `{unit, action, reason, notes_url}` (`let-update|prepare|hold|migration`) per `freshness.json` `floating[]` item.
+## Pending updates on a pre-update pass
+On `pre-update`, the pending updates in `freshness.json` (`floating[]`, `pending_digests[]`) are information: report them, and decide nothing about them. Every image floats, and the nightly `podman auto-update` applies them. Write no `updates[]` entry. Hold an image only when its release notes show a break, and only with a `# marble-hold:` line that gives the unit, `<N`, the issue URL, `reason="..."`, `lift=`, `created=` and `bead=`.
 
 - **Tiered free models (ADR-0012):** Groq/Cohere/Cloudflare handle `fast`/`medium` tiers.

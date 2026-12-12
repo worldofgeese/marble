@@ -11,24 +11,6 @@ spec.loader.exec_module(fu)
 
 
 class FloatingUpdatesTests(unittest.TestCase):
-    def test_validate_updates_requires_one_valid_decision_per_floating_unit(self):
-        floating = [{"unit": "readeck.service"}, {"unit": "miniflux.service"}]
-        self.assertTrue(fu.validate_updates({"changes": []}, floating))
-        bad = {"updates": [{"unit": "readeck.service", "action": "bogus", "reason": "", "notes_url": "not-url"}]}
-        probs = fu.validate_updates(bad, floating)
-        self.assertTrue(any("invalid action" in p for p in probs))
-        self.assertTrue(any("missing a reason" in p for p in probs))
-        self.assertTrue(any("notes_url" in p for p in probs))
-        self.assertTrue(any("miniflux.service" in p for p in probs))
-
-        good = {
-            "updates": [
-                {"unit": "readeck.service", "action": "let-update", "reason": "minor bugfixes", "notes_url": "https://example.com/r1"},
-                {"unit": "miniflux.service", "action": "prepare", "reason": "new env var needed", "notes_url": "https://example.com/r2"},
-            ]
-        }
-        self.assertEqual(fu.validate_updates(good, floating), [])
-
     def test_resolve_decision_holds_migration_until_enabled(self):
         entry = {"unit": "tracearr-db.service", "action": "migration", "reason": "major bump", "notes_url": "https://example.com/m"}
         held = fu.resolve_decision(entry, migration_enabled=False)
@@ -38,6 +20,18 @@ class FloatingUpdatesTests(unittest.TestCase):
         self.assertEqual(active["route"], "marble-migration")
         prep = fu.resolve_decision({"unit": "a.service", "action": "prepare", "reason": "cfg", "notes_url": "https://x"})
         self.assertEqual(prep["route"], "marble-change")
+
+    def test_the_scout_prompt_asks_for_no_update_decisions(self):
+        # Nothing acts on classify.json updates[]: pending updates are information,
+        # and a hold uses the `# marble-hold:` form (bead home-manager-832c.27).
+        prompt = (ROOT / "marble/city/agents/scout/prompt.template.md").read_text()
+        for word in ("let-update", "prepare", "updates[]` entry {"):
+            self.assertNotIn(word, prompt)
+        self.assertIn("are information", prompt)
+        self.assertIn("# marble-hold:", prompt)
+
+    def test_validate_updates_is_gone(self):
+        self.assertFalse(hasattr(fu, "validate_updates"))
 
     def test_format_updates_lines_renders_report_section(self):
         with tempfile.TemporaryDirectory() as d:

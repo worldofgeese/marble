@@ -17,6 +17,7 @@ feedback, and plan.py only fans out a plan the check passed:
 """
 import importlib.util
 import json
+import os
 import re
 import sys
 import tempfile
@@ -71,7 +72,9 @@ ACCEPTED = {
     "a claimed AGENTS.md is still allowed": [dict(GOOD, files=["AGENTS.md"])],
     "three changes": [GOOD, dict(GOOD, title="Second"), dict(GOOD, title="Third")],
     "a hold": [{"class": "hold", "title": "Hold the calendar image below 4",
-                "plan": "add a `# marble-hold: 4.0 drops the CalDAV sync` comment above the "
+                "plan": "add `# marble-hold: calendar.service <4 https://forgejo.example/issues/31 "
+                        "reason=\"4.0 drops the CalDAV sync\" lift=issue created=2026-12-11 "
+                        "bead=home-manager-832c.27` above the "
                         "Image= line. reason: the 4.0 release notes drop CalDAV. lift: when "
                         "upstream 4.1 restores it. issue: https://forgejo.example/issues/31",
                 "files": ["openclaw.quadlets"], "units": ["calendar.service"],
@@ -119,7 +122,7 @@ class EveryPlanRuleIsACheckRefusal(unittest.TestCase):
         with patch.object(classify, "read_claims", side_effect=classify.Missing("no context")):
             code, verdict, _, _ = tc.run_check({"changes": [GOOD]})
         self.assertEqual(code, classify.EX_CONFIG)
-        self.assertIsNone(verdict)
+        self.assertEqual((verdict["ok"], verdict["kind"]), (False, "config"))
 
 
 class PlanIsFanOut(unittest.TestCase):
@@ -181,6 +184,94 @@ class PlanIsFanOut(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(outputs[0][0], "fail")
         self.assertIn("classify.json is missing or not JSON", outputs[0][1])
+
+    def test_a_check_that_could_not_run_fails_the_step_with_its_reason(self):
+        # A broken environment is a fault: it must not pass as a 0-change plan.
+        for name, kwargs in (("no units.json", {"units": None}), ("no clone", {"repo": False})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as keep:
+                code, _, _, _ = tc.run_check({"changes": [GOOD]}, claims=CLAIMS, keep=keep, **kwargs)
+                self.assertEqual(code, classify.EX_CONFIG)
+                result, outputs = run_plan(keep)
+                self.assertIsNone(result)
+                self.assertEqual(outputs[0][0], "fail")
+                self.assertIn("could not run", outputs[0][1])
+                self.assertIn("not a refused plan", outputs[0][1])
+                self.assertEqual(outputs[0][2]["marble.classify_blocked"], 1)
+
+    def test_a_refused_model_plan_still_gives_a_0_change_plan(self):
+        with tempfile.TemporaryDirectory() as keep:
+            tc.run_check({"changes": [dict(GOOD, units=["nope.service"])]}, claims=CLAIMS,
+                         keep=keep)
+            result, outputs = run_plan(keep)
+        self.assertEqual(outputs[0][0], "pass")
+        self.assertEqual(result["changes"], [])
+
+    def test_a_stale_ok_verdict_and_a_native_exit_78_make_plan_py_fail(self):
+        # The model's self-check, or an earlier attempt, left an ok verdict for
+        # these bytes; the native run then cannot run. plan.py must not fan out.
+        with tempfile.TemporaryDirectory() as keep:
+            plan_text = json.dumps({"changes": [GOOD]})
+            stale = json.dumps({"ok": True, "pass": "p1", "problems": [],
+                                "plan_sha256": classify.plan_digest(plan_text.encode())})
+            code, _, _, _ = tc.run_check(plan_text, claims=CLAIMS, keep=keep, units=None,
+                                         seed={"classify-check.json": stale})
+            self.assertEqual(code, classify.EX_CONFIG)
+            result, outputs = run_plan(keep)
+        self.assertIsNone(result)
+        self.assertEqual(outputs[0][0], "fail")
+
+    def test_a_stale_ok_verdict_is_gone_before_the_native_check_can_crash(self):
+        # A traceback exits 1 with no verdict written. The old ok verdict must
+        # already be gone, or plan.py would fan out a plan nobody checked.
+        plan_text = json.dumps({"changes": [GOOD]})
+        stale = json.dumps({"ok": True, "pass": "p1", "problems": [],
+                            "plan_sha256": classify.plan_digest(plan_text.encode())})
+        seen = []
+
+        def crash(*args, **kwargs):
+            seen.append((Path(os.environ["MARBLE_PASS_DIR"]) / classify.VERDICT).exists())
+            raise RuntimeError("the check crashed")
+
+        with patch.object(classify, "plan_problems", crash), \
+                self.assertRaises(RuntimeError):
+            tc.run_check(plan_text, claims=CLAIMS, seed={"classify-check.json": stale})
+        self.assertEqual(seen, [False])
+
+    def test_a_self_check_never_writes_the_verdict(self):
+        for changes in ([GOOD], [dict(GOOD, units=["nope.service"])]):
+            with self.subTest(len(changes)), tempfile.TemporaryDirectory() as keep:
+                code, verdict, feedback, out = tc.run_check(
+                    {"changes": changes}, claims=CLAIMS, keep=keep, argv=["--self-check"])
+                self.assertIsNone(verdict)
+                self.assertFalse((Path(keep) / "classify-check.json").exists())
+                if changes[0] is GOOD:
+                    self.assertEqual(code, classify.EX_OK)
+                    self.assertIn("self-check only", out)
+                else:
+                    self.assertEqual(code, classify.EX_REFUSED)
+                    self.assertIn("nope.service", feedback)
+                    self.assertIn("nope.service", out)
+
+    def test_marble_self_check_1_is_the_same_as_the_flag(self):
+        code, verdict, _, _ = tc.run_check({"changes": [GOOD]}, claims=CLAIMS,
+                                           extra_env={"MARBLE_SELF_CHECK": "1"})
+        self.assertEqual(code, classify.EX_OK)
+        self.assertIsNone(verdict)
+
+    def test_a_self_check_leaves_an_earlier_native_verdict_alone(self):
+        with tempfile.TemporaryDirectory() as keep:
+            old = json.dumps({"ok": False, "pass": "p1", "problems": ["earlier"]})
+            tc.run_check({"changes": [GOOD]}, claims=CLAIMS, keep=keep, argv=["--self-check"],
+                         seed={"classify-check.json": old})
+            self.assertEqual(json.loads((Path(keep) / "classify-check.json").read_text())
+                             ["problems"], ["earlier"])
+
+    def test_a_self_check_that_cannot_run_writes_nothing(self):
+        code, verdict, feedback, _ = tc.run_check({"changes": [GOOD]}, claims=CLAIMS,
+                                                  units=None, argv=["--self-check"])
+        self.assertEqual(code, classify.EX_CONFIG)
+        self.assertIsNone(verdict)
+        self.assertIsNone(feedback)
 
     def test_plan_py_holds_no_rule_table(self):
         source = (ASSETS / "steps" / "plan.py").read_text()

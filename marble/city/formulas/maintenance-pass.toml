@@ -98,7 +98,8 @@ If `classify-feedback.md` is in the pass's files, the classify check refused you
 On every attempt after the first, read `classify-feedback.md` before anything else, and fix
 each problem it lists. Do not guess: the same plan is refused again. The check reads
 `classify.json` against the rules below before the plan step runs, and Gas City gives this
-step three attempts before the pass fails.
+step three attempts. When they run out with the plan still refused, the plan step plans no
+change and the pass goes on; when the check could not run, the plan step fails the pass.
 
 Focus for this pass: {{focus}}
 
@@ -162,8 +163,9 @@ for some). A check that tests once right after the restart fails a working chang
 The check runs on the host, not in a container: read a file inside a container with
 `podman exec foo cat /path`, because the container's paths don't exist on the host.
 A check must be able to fail: never end it in `|| exit 0`, `|| true`, `|| :`, `; true`,
-`; exit 0` or `echo`, and never write one out in words, such as `or true`,
-and read no host path outside the repository checkout `~/openclaw-config/`, the unit
+`; exit 0` or `echo`. Never write `or` for `||`: `or true` becomes arguments to the command
+before it, so the check tests the wrong thing and fails a working change. The check must
+read no host path outside the repository checkout `~/openclaw-config/`, the unit
 directories and the system trees (`/srv/marble` and `/var/log/<app>.log` do not exist on
 the host); the check refuses both.
 A oneshot unit, such as a quadlet `.build` unit (`foo-build.service`), is inactive after it
@@ -189,12 +191,17 @@ carries the `# marble-hold:` line.
 A secret never appears in the plan, the title or the check: name its file or its Podman secret,
 never its value.
 Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`).
-Before you close this bead, run the check yourself:
-    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify.py
-It also proves that `classify.json` is valid JSON. If it exits 1, read `classify-feedback.md`,
-fix each problem it lists, write `classify.json` again and run the check again. Repeat until
-it exits 0. Drop a change you cannot fix: `{"changes": []}` always passes. Any other exit
-means the check cannot run here: stop and close the bead.
+Before you close this bead, run the check yourself, in its self-check mode:
+    MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify.py --self-check
+It prints its verdict and also proves that `classify.json` is valid JSON. It writes only
+`classify-feedback.md`; the verdict the plan step reads comes from the step's own run of
+the check after you close the bead, which can still refuse the plan.
+If it exits 1, read `classify-feedback.md`, fix each problem it lists, write `classify.json`
+again and run the check again. Repeat until it exits 0, at most 3 runs in all. If the third
+run still exits 1, write `{"changes": []}` (it always passes) and close the bead.
+If it exits 75 (the city or bd did not answer) or 78 (the check cannot run here: no
+units.json, no clone, no claims), stop and close the bead. If it prints a Python traceback,
+stop and close the bead: the check itself is broken, and your plan cannot fix it.
 Then close this bead with `gc.outcome=pass`.
 """
 

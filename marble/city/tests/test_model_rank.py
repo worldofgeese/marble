@@ -609,9 +609,16 @@ class Wiring(unittest.TestCase):
         classify = next(step for step in self.formula()["steps"] if step["id"] == "classify")
         prompt = " ".join(classify["description"].split())
         command = ("MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 "
-                   "/srv/marble/city/assets/checks/classify-tiers.py")
+                   "/srv/marble/city/assets/checks/classify-tiers.py --self-check")
         self.assertIn(command, prompt)
-        self.assertIn("Repeat until it exits 0", prompt)
+        self.assertIn("Repeat until it exits 0, at most 3 runs in all", prompt)
+        self.assertIn("If it prints a Python traceback, stop", prompt)
+        spec = importlib.util.spec_from_file_location("exitcodes", CITY / "assets" / "exitcodes.py")
+        codes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(codes)
+        self.assertIn(f"If it exits {codes.EX_REFUSED}, read", prompt)
+        self.assertIn(f"If it exits {codes.EX_TEMPFAIL} (bd did not answer) or "
+                      f"{codes.EX_CONFIG} (the check cannot run here", prompt)
         self.assertLess(prompt.index(command), prompt.index("Then close this bead with"))
         self.assertIn("On every attempt after the first, read `models/classify-feedback.md` "
                       "before anything else, and fix each problem it lists", prompt)
@@ -689,11 +696,12 @@ class TierCheck(unittest.TestCase):
         (self.pass_dir / "models" / "classified.json").write_text(
             json.dumps({"models": models}))
 
-    def run_check(self, env=None):
+    def run_check(self, env=None, args=()):
         environment = dict(os.environ)
         environment.pop("MARBLE_PASS_DIR", None)
+        environment.pop("MARBLE_SELF_CHECK", None)
         environment.update(env or {"MARBLE_PASS_DIR": str(self.pass_dir)})
-        proc = subprocess.run([sys.executable, str(self.script)], capture_output=True,
+        proc = subprocess.run([sys.executable, str(self.script), *args], capture_output=True,
                               text=True, env=environment, timeout=60)
         return proc.returncode
 
@@ -726,6 +734,14 @@ class TierCheck(unittest.TestCase):
         }
         self.assertEqual(self.run_check(env=env), 0)
 
+    def test_a_self_check_writes_the_feedback_but_never_the_verdict(self):
+        self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"}})
+        for args, env in ((("--self-check",), None),
+                          ((), {"MARBLE_PASS_DIR": str(self.pass_dir), "MARBLE_SELF_CHECK": "1"})):
+            with self.subTest(args=args, env=env):
+                self.assertEqual(self.run_check(env=env, args=args), 1)
+                self.assertTrue((self.pass_dir / "models" / "classify-feedback.md").exists())
+                self.assertFalse((self.pass_dir / "models" / "classify-check.json").exists())
     def test_a_missing_model_is_refused_and_explained(self):
         self.answer({"cohere/cmd-unknown": {"tier": "4", "reason": "1180 Elo on the free board"}})
         self.assertEqual(self.run_check(), 1)

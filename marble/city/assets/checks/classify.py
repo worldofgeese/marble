@@ -13,11 +13,18 @@ classify prompt tells the model to read first:
     <pass>/classify-feedback.md      what to fix, for the model
     <pass>/classify-check.json       the verdict, for plan.py
 
+The model runs the same rules itself before it closes the step, with
+`--self-check` (or MARBLE_SELF_CHECK=1): that run prints the verdict and writes
+only the feedback file. It never writes classify-check.json, because only the
+native run's verdict may tell plan.py and stall-watch that a plan passed.
+
 Exit codes: 0 pass, 1 refused (a verdict, costs an attempt), 75 the city or bd
 did not answer (no verdict, no attempt), 78 the check cannot run here: no pass
-directory, no units.json, no repository clone or no `origin/main` in it. A
-missing clone still writes a refused verdict and the feedback file, so plan.py
-reports the reason rather than a missing verdict. Gas City 1.5.1 re-runs only a 75
+directory, no units.json, no repository clone or no `origin/main` in it. The
+native run first removes any verdict an earlier run left, so plan.py never reads
+a stale one. Once it knows the pass directory, a 78 writes a verdict with
+`"kind": "config"` and the feedback file: plan.py then fails the step with the
+reason, because a broken environment is a fault, not a refused plan. Gas City 1.5.1 re-runs only a 75
 without spending an attempt (internal/convergence/gate_infra.go
 ClassifyInfraBlind); it reads 78 like 1, so a 78 spends an attempt and, repeated,
 fails the step when `max_attempts` runs out. The 78 is for the record and for
@@ -51,13 +58,16 @@ form, docs/adr/0003 "free inference only"):
   only whether a unit is running;
 - a check can fail: it does not end in an unconditional success (`|| exit 0`,
   `|| true`, `|| :`, `|| echo ...`, `; true`, `; exit 0`, a bare `exit 0`, `true`
-  or `echo`), it does not spell one out as `or true` (pass gcg-195194), and it reads no
+  or `echo`), and it reads no
   host path the check cannot know exists. The check runs on loving-kypris, and
   the only host files the unit map knows are the repository's (units.json
   `files`, under the host checkout `~/openclaw-config`), the user's unit
   directories and the system trees (`/dev`, `/proc`, `/run`, `/etc`, ...); a
   container's file is read with `podman exec`, a log with `podman logs` or
   `journalctl` (bead home-manager-832c.11.33, live pass ma-e5fhd);
+- a check writes no `or true`: `or` is not shell syntax, so the words become
+  arguments to the command before them, and the check tests the wrong thing and
+  fails a working change (pass gcg-195194);
 - no exact non-database image tag is introduced: the unit floats (a floating
   tag for the same image in the same plan is a float), or the change is class
   hold with a `# marble-hold:` comment carrying the reason, the lift condition
@@ -75,12 +85,16 @@ form, docs/adr/0003 "free inference only"):
   `lift=release:X.Y.Z`, `created=YYYY-MM-DD` and `bead=<id>`. A line without the
   fields is accepted only when the checkout already carries it;
 - the unit a hold names is a key in units.json;
-- a new hold is for a break: a hold on a unit whose only news in
-  freshness/freshness.json is a pending registry digest or floating update is
-  refused unless its title or plan states the break, because the nightly
-  `podman auto-update` applies those. A hold on a locally built image
-  (`AutoUpdate=local`) is refused: auto-update never pulls it, so the hold does
-  nothing (pass gcg-195194, bead home-manager-832c.27);
+- a new hold is for a break. A hold is new when it holds a unit the checkout
+  holds nowhere (holds.read); a change that lifts, edits or relaxes an existing
+  hold is never refused by these two rules, so lifting stays easy. A new hold on
+  a unit that freshness/freshness.json lists with a pending registry digest or
+  floating update is refused unless it states the break: in its hold line's
+  `reason=` first, else in its title or plan (URLs and negations such as "no
+  breaking changes" do not count), because the nightly `podman auto-update`
+  applies those. A new hold on a locally built image (`AutoUpdate=local`) is
+  refused: auto-update never pulls it, so the hold does nothing (pass
+  gcg-195194, bead home-manager-832c.27);
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value;
 - a change a pass deployed and undid (an active tombstone, ADR-0009) is not
@@ -168,12 +182,20 @@ URL_CREDENTIALS = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@", re.I)
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 # Words that state a break, which is what a hold is for.
 BREAK = re.compile(r"(?i)\b(?:break|breaks|breaking|broke|broken|incompatib\w*|regression\w*|"
-                   r"regress(?:es|ed)?|crash\w*|drops|dropped)\b")
+                   r"regress(?:es|ed)?|crash\w*|drops|dropped|remov(?:e|es|ed|al)|no longer|"
+                   r"deprecat\w*|requires? (?:a )?migration|fails? to start|data loss|"
+                   r"corrupt\w*|CVE-\d{4}-\d+)\b")
+# A break word after one of these, in the same clause, says there is no break:
+# "no breaking changes", "does not break".
+NEGATION = re.compile(r"(?i)\b(?:no|not|never|without|nothing|none|cannot|\w+n't)\b")
+URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
 FRESHNESS = Path("freshness") / "freshness.json"
 
 
 # Commands that succeed whatever happened before them.
-ALWAYS_OK = {"true", ":", "echo", "printf", "set"}
+ALWAYS_OK = {"true", ":", "echo", "printf", "set", "sleep"}
+# Words that run the command after them: `command true` is `true`.
+WRAPPERS = {"command", "builtin", "env"}
 OPERATORS = ("||", "&&", ";;", "|&", ">>", ">&", "&>", "<<", "<&", "<>", "|", ";", "&",
              "(", ")", "<", ">")
 REDIRECTS = {">", ">>", ">&", "&>", "<", "<<", "<&", "<>"}
@@ -376,6 +398,28 @@ def hold_missing(change):
     return missing
 
 
+HOLD_START = re.compile(r"#[ \t]*marble-hold:")
+
+
+def hold_lines(text):
+    """Every `# marble-hold:` line a plan's text writes, as (text, hold): on its
+    own line, or inline in backticks (pass gcg-195194 wrote them inline). An
+    inline line ends at its closing backtick, any other at the end of its line.
+    A mention of the form with no fields ("the `# marble-hold:` line") is none."""
+    found = []
+    for line in str(text or "").splitlines():
+        for m in HOLD_START.finditer(line):
+            end = len(line)
+            if m.start() > 0 and line[m.start() - 1] == "`":
+                close = line.find("`", m.end())
+                end = close if close >= 0 else end
+            segment = line[m.start():end]
+            hold = holdlib.parse_line(segment)
+            if hold is not None:
+                found.append((segment, hold))
+    return found
+
+
 def hold_problems(change, units, repo):
     """The problems in the `# marble-hold:` lines a hold's plan writes.
 
@@ -387,21 +431,17 @@ def hold_problems(change, units, repo):
     text = text_of(change)
     problems_found = []
     existing = holdlib.known_lines(repo_dir(repo)) if repo is not None else set()
-    for line in text.splitlines():
-        if holdlib.MARK not in line:
-            continue
-        hold = holdlib.parse_line(line)
-        if hold is None:
-            continue
+    for _, hold in hold_lines(text):
         label = f"`{holdlib.clip_line(hold['text'])}" + "`"
         if not hold["ok"]:
             problems_found.append(f"{label} is not a hold line: {hold['error']}")
             continue
-        if hold["unit"] not in units:
+        known = hold["text"] in existing  # quoted by a lift: the checkout has it
+        if hold["unit"] not in units and not known:
             problems_found.append(
                 f"{label} names `{hold['unit']}`, which is not a unit in units.json. A hold "
                 "names the unit it holds, so its name is in that map.")
-        missing = holdlib.problems(hold, allow_legacy=hold["text"] in existing)
+        missing = holdlib.problems(hold, allow_legacy=known)
         if missing:
             problems_found.append(
                 f"{label} needs {', '.join(missing)}. A hold line is " + holdlib.FORM
@@ -512,25 +552,66 @@ def command_words(words):
     return words
 
 
+def unwrapped(words):
+    """A simple command as (name, arguments): without its keywords, its FOO=bar
+    assignments and the `command`, `builtin` or `env [-i] [FOO=bar]` that only
+    run it, and with the name's directory and case dropped (`/usr/bin/env
+    true`, `TRUE`). Names are lowered because a check that writes `OR TRUE`
+    means the same as `or true`."""
+    words = command_words(words)
+    while words and words[0].rsplit("/", 1)[-1].lower() in WRAPPERS:
+        wrapper = words[0].rsplit("/", 1)[-1].lower()
+        words = words[1:]
+        while words and (words[0].startswith("-") or (
+                wrapper == "env" and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]))):
+            words = words[1:]
+    if not words:
+        return None, []
+    return words[0].rsplit("/", 1)[-1].lower(), words[1:]
+
+
+def status_zero(word):
+    """Whether `exit WORD` exits 0: `0`, `00`, `+0`."""
+    try:
+        return int(word, 10) == 0
+    except ValueError:
+        return False
+
+
 def command_ok(words):
     """Whether this simple command always exits 0."""
-    words = command_words(words)
-    if not words:
+    name, args = unwrapped(words)
+    if name is None:
         return False
-    name = words[0].rsplit("/", 1)[-1]  # /bin/true is true
     if name in ("exit", "return"):
-        return len(words) > 1 and words[1] == "0"
+        return bool(args) and status_zero(args[0])
     return name in ALWAYS_OK
 
 
+def whole_success(words):
+    """Whether these words are one always-ok command and nothing more:
+    `true`, `:`, `exit 0`, `sleep 0`, `echo any words`. `true f` is not: the
+    `or` before it is more likely an argument (`jq -e .a or true f`)."""
+    if not command_ok(words):
+        return False
+    name, args = unwrapped(words)
+    if name in ("echo", "printf"):
+        return True
+    if name in ("exit", "return", "sleep"):
+        return len(args) == 1
+    return not args
+
+
 def prose_or(lists):
-    """`... or true` in a check, or None. The shell has no `or`: the words are
-    `|| true` spelled out to slip past the rule (pass gcg-195194)."""
+    """`... or true` in a check, as (the command, `or true`), or None. Only an
+    `or` followed by a whole always-ok command to the end of its simple command
+    counts (pass gcg-195194 wrote `podman images | grep -q NAME or true`)."""
     for pipes in lists:
         for _, words in pipes:
             for i in range(1, len(words)):
-                if words[i].lower() == "or" and command_ok(words[i + 1:]):
-                    return " ".join(words[i:i + 3])
+                if words[i].lower() == "or" and whole_success(words[i + 1:]):
+                    name, _ = unwrapped(words[:i])
+                    return name or words[0], " ".join(words[i:i + 2])
     return None
 
 
@@ -770,10 +851,6 @@ def vacuous(check):
         return None
     if not lists:
         return None
-    spelled = prose_or(lists)
-    if spelled:
-        return (f"it writes `{spelled}`. The shell has no `or`, so this is `|| "
-                f"{spelled.split(' ', 1)[1]}` in words, which hides a failed test")
     errexit, pipefail = set_flags(lists)
     depth = 0  # inside a loop or an if, an `exit 0` is one branch, not the end
     for pipes in lists[:-1]:
@@ -861,11 +938,27 @@ def host_paths(check):
     return list(dict.fromkeys(found))
 
 
+def spelled_or(check):
+    """(command, `or true`) when the check writes `or true` in words, or None."""
+    flat, _ = substitutions(" ".join(check.split()))
+    try:
+        return prose_or(shell_lists(flat))
+    except ValueError:
+        return None
+
+
 def check_problems(label, check, repo):
     """Why this check cannot prove the change works: it cannot fail, or it
     reads a host path nothing says exists."""
     problems = []
-    why = vacuous(check)
+    spelled = spelled_or(check)
+    if spelled:
+        command, words = spelled
+        problems.append(f"{label}: the check `{clip(check, 120)}` writes `{words}`. `or` is "
+                        f"not shell syntax: `{words}` becomes arguments to `{command}`, so the "
+                        "check tests the wrong thing and fails a working change. Remove it; "
+                        "use `||` only to fail (`|| exit 1`).")
+    why = None if spelled else vacuous(check)
     if why:
         problems.append(f"{label}: the check `{clip(check, 120)}` cannot fail: {why}. A check "
                         "exits nonzero when the change does not work, so drop the "
@@ -923,7 +1016,7 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     low = text.lower()
 
     if cls == "hold":
-        missing = hold_missing(change)
+        missing = [] if lifts_only(change, units, repo) else hold_missing(change)
         if missing:
             problems.append(f"{label}: a hold needs {', '.join(missing)}. The comment goes on the "
                             "line above the Image= it holds, and names the reason, the lift "
@@ -1140,12 +1233,20 @@ def tombstone_problems(n, change, tombs):
 
 
 def read_freshness(pass_dir):
-    """The freshness step's freshness/freshness.json, or {} when there is none."""
+    """The freshness step's freshness/freshness.json, or {} when there is none.
+    Without it the pending-update rule sees no update, so say so on stderr."""
+    path = Path(pass_dir) / FRESHNESS
     try:
-        data = json.loads((Path(pass_dir) / FRESHNESS).read_text())
-    except (OSError, ValueError):
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        print(f"no freshness data, so no hold is checked against pending updates: "
+              f"{path}: {clip(e)}", file=sys.stderr)
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        print(f"no freshness data, so no hold is checked against pending updates: "
+              f"{path} is not an object", file=sys.stderr)
+        return {}
+    return data
 
 
 def fresh_entries(fresh):
@@ -1161,33 +1262,72 @@ def fresh_entries(fresh):
 def held_units(change, units):
     """The units a hold names: in `units`, and in the `# marble-hold:` lines it writes."""
     held = {u.strip() for u in change.get("units") or [] if isinstance(u, str)}
-    for line in text_of(change).splitlines():
-        hold = holdlib.parse_line(line) if holdlib.MARK in line else None
-        if hold and hold.get("unit") in units:
+    for _, hold in hold_lines(text_of(change)):
+        if hold.get("unit") in units:
             held.add(hold["unit"])
     return held
 
 
-def new_hold(change, repo):
-    """Whether a hold adds a hold. A hold whose every `# marble-hold:` line is
-    one the checkout already carries lifts or edits that hold."""
-    lines = [holdlib.parse_line(line) for line in text_of(change).splitlines()
-             if holdlib.MARK in line]
-    lines = [hold for hold in lines if hold]
-    if not lines:
+def checkout_held(repo, units):
+    """The units the checkout already holds (holds.read of the clone)."""
+    if repo is None:
+        return set()
+    return {hold["unit"] for hold in holdlib.read(units, repo_dir(repo))
+            if hold.get("unit")}
+
+
+def lifts_only(change, units, repo):
+    """Whether a hold change only lifts holds: it writes no `# marble-hold:`
+    line and every unit it names is one the checkout already holds. Lifting
+    stays easy, so such a change needs no comment, URL, reason or lift."""
+    named = held_units(change, units)
+    return (not hold_lines(text_of(change)) and bool(named)
+            and named <= checkout_held(repo, units))
+
+
+def new_held(change, units, repo):
+    """The units this hold newly holds: those the checkout holds nowhere. A
+    change to a unit that already has a hold lifts, edits or relaxes it, and
+    the owner's policy keeps lifting easy, so it is never new."""
+    return held_units(change, units) - checkout_held(repo, units)
+
+
+def states_break(text):
+    """Whether this text states a break: a break word that is not part of a
+    URL (`#breaking-changes`) and not negated in its clause ("no breaking
+    changes", "does not break")."""
+    text = URL.sub(" ", str(text or ""))
+    for m in BREAK.finditer(text):
+        clause = re.split(r"[.;:,!?()\n]", text[:m.start()])[-1]
+        if not NEGATION.search(" ".join(clause.split()[-4:])):
+            return True
+    return False
+
+
+def break_stated(change, unit):
+    """Whether the change states a break for this unit: in the `reason=` of a
+    hold line for it first, else in the title or plan without the hold lines
+    (so another unit's reason does not count for this one)."""
+    found = hold_lines(text_of(change))
+    if any(hold.get("unit") == unit and states_break(hold.get("reason"))
+           for _, hold in found):
         return True
-    existing = holdlib.known_lines(repo_dir(repo)) if repo is not None else set()
-    return any(hold["text"] not in existing for hold in lines)
+    prose = f"{change.get('title') or ''}\n{change.get('plan') or ''}"
+    for segment, _ in found:
+        prose = prose.replace(segment, " ")
+    return states_break(prose)
 
 
 def hold_evidence_problems(n, change, units, repo, fresh):
-    """A hold is for a break the release notes show (owner policy: images float).
-    Pass gcg-195194 held three units for their pending digests and a locally
-    built image "until the image is available" (bead home-manager-832c.27)."""
-    if not new_hold(change, repo):
+    """A new hold is for a break the release notes show (owner policy: images
+    float). Pass gcg-195194 held three units for their pending digests and a
+    locally built image "until the image is available" (bead
+    home-manager-832c.27). A unit the checkout already holds is never checked
+    here: lifting or relaxing a hold needs no evidence."""
+    held = new_held(change, units, repo)
+    if not held:
         return []
     label = f"item {n} ({clip(change.get('title') or 'no title', 60)})"
-    held = held_units(change, units)
     local = {u for u in held
              if str((units.get(u) or {}).get("auto_update") or "").strip().lower() == "local"}
     local |= {u for _, u, item in fresh_entries(fresh)
@@ -1200,11 +1340,11 @@ def hold_evidence_problems(n, change, units, repo, fresh):
                         "change.")
     pending = {u for key, u, _ in fresh_entries(fresh)
                if key in ("pending_digests", "floating") and u in held} - local
-    stated = BREAK.search(f"{change.get('title') or ''}\n{change.get('plan') or ''}")
-    if pending and not stated:
-        problems.append(f"{label}: the only news for "
-                        f"{', '.join(f'`{u}`' for u in sorted(pending))} is a pending registry "
-                        "digest or floating update, and the plan states no break. The nightly "
+    unstated = {u for u in pending if not break_stated(change, u)}
+    if unstated:
+        problems.append(f"{label}: {', '.join(f'`{u}`' for u in sorted(unstated))} has a "
+                        "pending registry digest or floating update in freshness.json, and the "
+                        "hold states no break, neither in its `reason=` nor in the plan. The nightly "
                         "`podman auto-update` applies those. Hold only when the release notes "
                         "show a break, and say in the plan what breaks; otherwise drop this "
                         "change.")
@@ -1245,7 +1385,14 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=Non
     return problems
 
 
-def feedback_text(pass_id, problems):
+def feedback_text(pass_id, problems, config=False):
+    if config:
+        return "\n".join([
+            f"# The classify check could not run (pass {pass_id})", "",
+            "This is a fault in the pass's environment, not in your plan:", "",
+            *[f"- {p}" for p in problems], "",
+            "The plan step fails the pass with this reason. Write `classify.json` as the",
+            "step says and close the bead; do not try to fix the environment.", ""])
     lines = [f"# The classify check refused this plan (pass {pass_id})", "",
              "Gas City runs this check again for the next attempt, so fix every item below in",
              "`classify.json` and write it again. Run the check yourself, as the step says,",
@@ -1270,7 +1417,48 @@ GATE = live_gate
 TOMBS = tomblib.active_tombstones
 
 
-def main():
+SELF_CHECK_FLAG = "--self-check"
+
+
+def self_check(argv):
+    """Whether this is the model's own run (`--self-check` or MARBLE_SELF_CHECK=1).
+    It prints the verdict and writes only the feedback file, never
+    classify-check.json: only the native run's verdict may say a plan passed."""
+    return SELF_CHECK_FLAG in (argv or ()) or os.environ.get("MARBLE_SELF_CHECK") == "1"
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def plan_sha(pass_dir):
+    try:
+        return plan_digest((pass_dir / "classify.json").read_bytes())
+    except OSError:
+        return None
+
+
+def cannot_run(pass_dir, problem, mine):
+    """Exit 78 for a broken environment. The native run leaves a verdict with
+    `"kind": "config"` and the feedback file, so plan.py fails the step with the
+    reason instead of reading a stale verdict or taking it for a refused plan."""
+    print(problem, file=sys.stderr)
+    if mine:
+        print("the check cannot run here: stop and close the bead", file=sys.stderr)
+        return EX_CONFIG
+    pass_id = pass_dir.name
+    try:
+        write_json(pass_dir / VERDICT, {
+            "ok": False, "kind": "config", "pass": pass_id, "problems": [problem],
+            "checked": now(), "plan_sha256": plan_sha(pass_dir)})
+        (pass_dir / FEEDBACK).write_text(feedback_text(pass_id, [problem], config=True))
+    except OSError as w:
+        print(f"cannot write the verdict in {pass_dir}: {clip(w)}", file=sys.stderr)
+    return EX_CONFIG
+
+
+def main(argv=()):
+    mine = self_check(argv)
     try:
         pass_dir = resolve_pass_dir()
     except Missing as e:
@@ -1281,46 +1469,38 @@ def main():
         return EX_TEMPFAIL
 
     pass_id = pass_dir.name
+    if not mine:
+        # A verdict from an earlier run must not outlive this one: on an early
+        # exit plan.py would fan out a plan nobody checked.
+        try:
+            (pass_dir / VERDICT).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"cannot remove the old verdict {pass_dir / VERDICT}: {clip(e)}",
+                  file=sys.stderr)
+            return EX_TEMPFAIL
     try:
         units = json.loads((pass_dir / "units.json").read_text())
     except (OSError, ValueError) as e:
-        print(f"units.json is missing or unreadable in {pass_dir}: {clip(e)}", file=sys.stderr)
-        return EX_CONFIG
+        return cannot_run(pass_dir, f"units.json is missing or unreadable in {pass_dir}: "
+                                    f"{clip(e)}", mine)
     if not isinstance(units, dict) or not units:
-        print(f"units.json in {pass_dir} is empty: the context step did not map the units",
-              file=sys.stderr)
-        return EX_CONFIG
+        return cannot_run(pass_dir, f"units.json in {pass_dir} is empty: the context step "
+                                    "did not map the units", mine)
     if not any(isinstance(f, dict) and f.get("image") for f in units.values()):
-        print(f"units.json in {pass_dir} carries no images: the context step wrote an empty map",
-              file=sys.stderr)
-        return EX_CONFIG
+        return cannot_run(pass_dir, f"units.json in {pass_dir} carries no images: the context "
+                                    "step wrote an empty map", mine)
     try:
         repo = open_main(REPO)
     except Missing as e:
-        # No tree to check paths against: refuse with a verdict and feedback, so
-        # plan.py reports the reason and does not fail on a missing verdict.
-        problem = (f"{clip(e)}. The check cannot test the plan's paths, so no plan passes "
-                   "until the clone is back; write classify.json again on the next attempt.")
-        print(problem, file=sys.stderr)
-        try:
-            raw = (pass_dir / "classify.json").read_bytes()
-        except OSError:
-            raw = None
-        try:
-            write_json(pass_dir / VERDICT, {
-                "ok": False, "pass": pass_id, "problems": [problem],
-                "checked": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "plan_sha256": plan_digest(raw) if raw is not None else None})
-            (pass_dir / FEEDBACK).write_text(feedback_text(pass_id, [problem]))
-        except OSError as w:
-            print(f"cannot write the verdict in {pass_dir}: {clip(w)}", file=sys.stderr)
-        return EX_CONFIG
+        return cannot_run(pass_dir, f"{clip(e)}. The check cannot test the plan's paths, so "
+                                    "no plan passes until the clone is back.", mine)
 
     try:
         claims = read_claims(pass_dir)
     except Missing as e:
-        print(clip(e), file=sys.stderr)
-        return EX_CONFIG
+        return cannot_run(pass_dir, clip(e), mine)
 
     digest = None
     try:
@@ -1335,14 +1515,14 @@ def main():
         problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS(),
                                  fresh=read_freshness(pass_dir))
 
-    checked = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    try:
-        write_json(pass_dir / VERDICT, {"ok": not problems, "pass": pass_id,
-                                        "checked": checked, "problems": problems,
-                                        "plan_sha256": digest})
-    except OSError as e:
-        print(f"cannot write {pass_dir / VERDICT}: {clip(e)}", file=sys.stderr)
-        return EX_CONFIG
+    if not mine:
+        try:
+            write_json(pass_dir / VERDICT, {"ok": not problems, "pass": pass_id,
+                                            "checked": now(), "problems": problems,
+                                            "plan_sha256": digest})
+        except OSError as e:
+            print(f"cannot write {pass_dir / VERDICT}: {clip(e)}", file=sys.stderr)
+            return EX_CONFIG
 
     if not problems:
         try:
@@ -1352,6 +1532,9 @@ def main():
         except OSError as e:
             print(f"cannot remove the old feedback file: {clip(e)}", file=sys.stderr)
         print(f"the plan passes: {len(plan['changes'])} changes")
+        if mine:
+            print("self-check only: the step's own check runs again when you close the bead, "
+                  "and it can still refuse the plan")
         return EX_OK
 
     try:
@@ -1367,4 +1550,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
