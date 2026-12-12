@@ -397,11 +397,15 @@ def write_atomic(path, text):
     """Write, fsync and rename, so a crash leaves the old file or the new one."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(tmp, "w") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    tmp.replace(path)
+    try:
+        with open(tmp, "w") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # a full disk leaves no temp file per run
+        raise
     directory = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory)
@@ -688,7 +692,6 @@ def next_batch(state, entries, tdarr, now, dry_run):
     if not chosen:
         return "no candidate matched the census this time"
     total = sum(e["size"] for e in chosen)
-    n = max([state.get("next_batch") or 1] + [b["n"] + 1 for b in state["batches"]])
     # The checks took time: the clock and the actual batch, once more, now.
     at = now + elapsed()
     late = rules.early_gates([], at.astimezone(ZONE), total)
@@ -702,12 +705,13 @@ def next_batch(state, entries, tdarr, now, dry_run):
             work = entry["work"]
             log(f"would queue {rules.tdarr_id(entry['path'])} ({rules.gb(entry['size'])}; "
                 f"{work['kind']} work, size {work['min']:g}-{work['max']:g}x)")
+        n = rules.new_batch_number(dict(state))  # a copy: the number is not taken
         return f"would submit batch {n}: {len(chosen)} files, {rules.gb(total)}"
+    n = rules.new_batch_number(state)  # n, and never again, even when the batch is dropped
     batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
              "closed": None, "verified": False, "recycle": facts["recycle"],
              "before": {e["path"]: rules.row_before(rows[e["path"]]) for e in chosen}}
-    rules.new_batch_number(state)  # n, and never again, even when the batch is dropped
     state["batches"].append(batch)
     for entry in chosen:
         state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat(),

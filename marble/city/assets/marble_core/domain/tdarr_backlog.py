@@ -304,6 +304,10 @@ def check_state(data):
     if data.get("next_batch") is not None and (not isinstance(data["next_batch"], int)
                                                or isinstance(data["next_batch"], bool)):
         raise ValueError("state field 'next_batch' is not an integer")
+    for r in data["resumes"]:
+        if not isinstance(r, dict) or not isinstance(r.get("at"), str):
+            raise ValueError("a resume has no time")
+        datetime.fromisoformat(r["at"])
     if not isinstance(data.get("returned", {}), dict):
         raise ValueError("state field 'returned' is not an object")
     for path, record in data["files"].items():

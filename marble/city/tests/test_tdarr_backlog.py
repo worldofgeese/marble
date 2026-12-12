@@ -721,6 +721,9 @@ class PauseAndState(unittest.TestCase):
                        dict(rules.fresh_state(), files={"a": {"status": "ok", "batch": 1}}),
                        dict(rules.fresh_state(), files={"a": dict(good, at="soon")}),
                        dict(rules.fresh_state(), next_batch=True),
+                       dict(rules.fresh_state(), resumes=[{}]),
+                       dict(rules.fresh_state(), resumes=["x"]),
+                       dict(rules.fresh_state(), resumes=[{"at": "soon"}]),
                        dict(rules.fresh_state(), returned=[]),
                        dict(rules.fresh_state(), batches=[dict(batch, seen_queued="a")]),
                        dict(rules.fresh_state(), batches=[dict(batch, seen_queued=[1])]),
@@ -1375,6 +1378,57 @@ class Run(unittest.TestCase):
         self.assertFalse(set(first[:3]) & set(self.submitted[1]))
         self.assertTrue(set(first[3:]) <= set(self.submitted[1]))
         self.assertEqual([b["n"] for b in self.state()["batches"]], [1, 2])
+
+    def test_a_file_seen_queued_is_taken_though_its_row_ends_as_before(self):
+        def three(paths):  # Tdarr takes 3 of the 5
+            self.submitted.append(list(paths))
+            for p in paths[:3]:
+                self.rows[p]["TranscodeDecisionMaker"] = "Queued"
+        with patch.object(script, "submit", three):
+            self.main()
+        first = self.submitted[0]
+        batch = self.state()["batches"][0]
+        self.assertEqual(batch["seen_queued"], first[:3])
+        for p in first[:3]:  # back to exactly what the row showed before the submit
+            self.rows[p]["TranscodeDecisionMaker"] = "Transcode success"
+            self.assertFalse(rules.moved(self.rows[p], batch["before"][p]))
+            self.assertTrue(script.taken(self.rows[p], batch, p))
+        self.assertFalse(script.taken(self.rows[first[3]], batch, first[3]))
+        self.main(["--resume"])
+        self.main(now=NOW + timedelta(minutes=15))
+        state = self.state()
+        self.assertEqual(state["batches"][0]["files"], first[:3])
+        self.assertFalse(set(first[:3]) & {p for b in self.submitted[1:] for p in b})
+
+    def test_a_second_abandon_of_a_returned_file_needs_attention_unseen(self):
+        with patch.object(script, "submit", lambda paths: self.submitted.append(list(paths))):
+            self.main()  # Tdarr shows none Queued: held, paused
+        first = self.submitted[0]
+        self.assertEqual(self.state()["batches"][0].get("seen_queued", []), [])
+        self.main(["--abandon-batch", "never taken"], now=NOW + timedelta(minutes=5))
+        state = self.state()
+        self.assertEqual(set(state["returned"]), set(first))
+        self.main(["--resume"], now=NOW + timedelta(minutes=10))
+        with patch.object(script, "submit", lambda paths: self.submitted.append(list(paths))):
+            self.main(now=NOW + timedelta(minutes=15))  # again none Queued
+        again = self.submitted[1]
+        self.assertTrue(set(first) & set(again))
+        self.assertEqual(self.state()["batches"][-1].get("seen_queued", []), [])
+        self.main(["--abandon-batch", "still never taken"], now=NOW + timedelta(minutes=20))
+        state = self.state()
+        for p in set(first) & set(again):
+            self.assertEqual(state["files"][p]["status"], "needs-attention")
+            self.assertTrue(state["files"][p]["reason"].endswith(
+                "it was returned to the backlog once already"))
+            self.assertNotIn("Queued", state["files"][p]["reason"])
+
+    def test_a_failed_write_leaves_no_temp_file(self):
+        target = self.dir / "atomic.json"
+        with patch.object(script.os, "fsync", side_effect=OSError(28, "No space left")):
+            with self.assertRaises(OSError):
+                script.write_atomic(target, "{}")
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.dir.glob(".atomic.json.*.tmp")), [])
 
     def test_a_row_that_moved_since_the_submit_counts_as_taken(self):
         def decided(paths):  # Tdarr decides at once, keeping the old date
