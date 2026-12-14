@@ -11,10 +11,10 @@
     },
     "humanizer": {
       "source": "blader/humanizer",
-      "ref": "5b35b0f0d205cdfc36fc3f07930ca5ed1751a2e3",
+      "ref": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
       "sourceType": "github",
       "skillPath": "SKILL.md",
-      "computedHash": "9638a1607165bcd7728ad06a8472ba338fae2d1216142b6afec59fa8c9bf2481",
+      "computedHash": "27056f29f711f28d4f397cb2d8df448f96fac1fa52d1cf90da4feee17690ff62",
       "installMode": "copy"
     }
   }
