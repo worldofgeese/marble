@@ -12,7 +12,60 @@ import subprocess
 import sys
 import time
 
-NAS = r"""
+REPORT = r"""
+import json, re
+from datetime import datetime
+from pathlib import Path
+
+def report_status(root, job):
+    # Attribute a report to the exact footprint, file, job and source.
+    if not job:
+        return 'no-job'
+    details = job.get('job') or {}
+    footprint, file_id, job_id = (details.get('footprintId'), details.get('fileId'),
+                                   details.get('jobId'))
+    if not all(isinstance(s, str) and s and Path(s).name == s and s not in ('.', '..')
+               for s in (footprint, file_id, job_id)) or job_id != job.get('_id'):
+        return 'mismatch'
+    if not isinstance(job.get('end'), (int, float)) or not job['end']:
+        return 'pending'
+    directory = Path(root) / footprint
+    path = directory / file_id
+    if directory.is_symlink() or path.is_symlink() or not path.is_file():
+        return 'missing'
+    try:
+        before = path.stat()
+        if before.st_size > 16_000_000:
+            return 'malformed'
+        source_match, end_ms = False, None
+        with path.open('rb') as stream:
+            for line in stream:
+                if job_id.encode() not in line:
+                    continue
+                if b'fileVersionLogJSONString:' in line or b'fileVersionOriginalLogJSONString:' in line:
+                    try:
+                        source = json.loads(line.split(b'LogJSONString:', 1)[1])['sourceFile']
+                        source_match |= source.get('file') == job.get('file')
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                if b'Item processing end' in line:
+                    stamp = re.search(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z', line)
+                    if stamp:
+                        end_ms = datetime.fromisoformat(
+                            stamp.group().decode().replace('Z', '+00:00')).timestamp() * 1000
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            return 'changing'
+        # Tdarr's report timestamps can use local time with a Z suffix.
+        # The filesystem timestamp is the independent freshness check.
+        if not source_match or end_ms is None or after.st_mtime * 1000 < job['end'] - 120000:
+            return 'mismatch'
+        return 'late' if after.st_mtime * 1000 > job['end'] + 120000 else 'matched'
+    except (OSError, ValueError, OverflowError):
+        return 'malformed'
+"""
+
+NAS = REPORT + r"""
 import hashlib, json, os, re, sqlite3, time, zipfile
 from datetime import datetime
 from pathlib import Path
@@ -46,36 +99,12 @@ deadline = time.monotonic() + 10
 row = db.execute("select json_data from jobsjsondb where json_extract(json_data,'$.end') is not null and json_extract(json_data,'$.job.type')='transcode' order by cast(json_extract(json_data,'$.end') as integer) desc limit 1").fetchone()
 db.close()
 job = json.loads(row[0]) if row else None
-# Report files are indexed by generated names. Compare the latest job's file
-# with recent reports, and keep an unconfirmed result when the bounded scan
-# cannot establish a match.
-report = False
-if job:
-    dirs = sorted((p for p in (server / 'DB2/JobReports').iterdir() if p.is_dir()),
-                  key=lambda p:p.stat().st_mtime, reverse=True)[:100]
-    for directory in dirs:
-        for file in directory.iterdir():
-            if not file.is_file() or file.stat().st_size > 16000000: continue
-            source_match, time_match = False, False
-            with file.open('rb') as stream:
-                for line in stream:
-                    if b'Item processing end' in line:
-                        stamp = re.search(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z', line)
-                        if stamp:
-                            t = datetime.fromisoformat(stamp.group().decode().replace('Z', '+00:00'))
-                            time_match = abs(t.timestamp() * 1000 - job['end']) <= 120000
-                    if b'fileVersionLogJSONString:' not in line and b'fileVersionOriginalLogJSONString:' not in line: continue
-                    try:
-                        source = json.loads(line.split(b'LogJSONString:', 1)[1])['sourceFile']
-                        if source.get('file') == job.get('file'): source_match = True
-                    except (ValueError, KeyError, TypeError): pass
-            if source_match and time_match and file.stat().st_mtime * 1000 >= job['end']: report = True
-            if report: break
-        if report: break
+report = report_status(server / 'DB2/JobReports', job)
 print(json.dumps({'hashes': hashes, 'uid_access': uid,
     'archive_age': int(time.time() - (server / 'nodePlugins.Zip').stat().st_mtime),
     'free': os.statvfs('/volume1/video').f_bavail * os.statvfs('/volume1/video').f_frsize,
-    'job_end': job.get('end') if job else None, 'report_match': report}))
+    'job_end': job.get('end') if job else None, 'report_status': report,
+    'report_match': report in ('matched', 'late')}))
 """
 
 

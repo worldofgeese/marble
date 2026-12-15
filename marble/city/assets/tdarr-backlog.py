@@ -76,6 +76,7 @@ from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip  # noqa: E402
 from marble_core.domain import tdarr_backlog as rules  # noqa: E402
 from marble_core.domain import tdarr_reconciliation as reconciliation  # noqa: E402
+from marble_core.domain import tdarr_cursor as cursor  # noqa: E402
 from marble_core.domain import tdarr_read_retry as read_retry  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
@@ -1196,6 +1197,79 @@ def do_reconcile_apply(proof_path, now, dry_run):
         return 1
 
 
+def do_reconcile_cursor(now, dry_run):
+    """Repair a legacy boundary using the retained closed-batch attribution.
+
+    The lock covers observation, backup and replacement. This command has no
+    dispatch path. A changed row, incomplete history or missing receipt holds
+    the entire migration.
+    """
+    try:
+        with locked(LOCK_WAIT):
+            raw = state_path().read_bytes()
+            state = rules.check_state(json.loads(raw))
+            if state.get("cursor_reconciliation"):
+                log("cursor reconciliation already recorded; no state changed")
+                return 0
+            errors = read_error_rows()
+            ids = {e["_id"] for e in errors}
+            paths = [p for p in state["files"] if rules.tdarr_id(p) in ids]
+            batches = [b for b in state["batches"] if any(p in b["files"] for p in paths)
+                       and b.get("reconciliation")]
+            if len(batches) != 1:
+                raise ValueError("one retained batch attribution is required")
+            digest = batches[0]["reconciliation"]["sha256"]
+            if not isinstance(digest, str) or len(digest) != 64 \
+                    or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError("invalid attribution digest")
+            receipt_path = state_path().with_name("reconcile." + digest + ".json")
+            fd = os.open(receipt_path, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() \
+                        or stat.S_IMODE(info.st_mode) & 0o077:
+                    raise ValueError("attribution is not owner-only")
+                proof = stream.read(1_048_577)
+            if len(proof) > 1_048_576 or hashlib.sha256(proof).hexdigest() != digest:
+                raise ValueError("attribution digest differs")
+            rows, stats = file_rows(paths), stat_files(paths)
+            dispositions = cursor.plan(state, errors, json.loads(proof), digest,
+                                       rows, stats, lambda s: clip(s, 300))
+            # The server and NAS can change independently of the local lock.
+            if errors != read_error_rows() or rows != file_rows(paths) \
+                    or stats != stat_files(paths) or raw != state_path().read_bytes():
+                raise ValueError("state or live evidence changed during reconciliation")
+            if dry_run:
+                log(f"would reconcile {len(dispositions)} cursor ties; no state changed")
+                return 0
+            state_hash = hashlib.sha256(raw).hexdigest()
+            backup = state_path().with_name("state.before-cursor." + state_hash + ".json")
+            evidence = {"state_sha256": state_hash, "attribution_sha256": digest,
+                        "errors_sha256": hashlib.sha256(json.dumps(errors, sort_keys=True)
+                                                         .encode()).hexdigest(),
+                        "dispositions": dispositions}
+            encoded = json.dumps(evidence, sort_keys=True, indent=1) + "\n"
+            evidence_hash = hashlib.sha256(encoded.encode()).hexdigest()
+            receipt = state_path().with_name("cursor." + evidence_hash + ".json")
+            for path, data in ((backup, raw.decode()), (receipt, encoded)):
+                if path.exists():
+                    if path.is_symlink() or path.read_text() != data:
+                        raise ValueError("existing cursor evidence differs")
+                else:
+                    write_atomic(path, data)
+            for ident, disposition in dispositions.items():
+                key = json.dumps([state["errors_seen_ms"], ident], separators=(",", ":"))
+                state.setdefault("error_dispositions", {})[key] = disposition
+            state["errors_seen_ids"] = sorted(dispositions)
+            state["cursor_reconciliation"] = {"at": now.isoformat(), "sha256": evidence_hash}
+            save_state(state)
+            log(f"reconciled {len(dispositions)} cursor ties; pause and batch preserved")
+            return 0
+    except (OSError, ValueError, KeyError, TypeError, Busy, Fatal, Unreachable) as error:
+        warn(f"cursor reconciliation refused: {error}")
+        return 1
+
+
 def do_status(now):
     entries = load_backlog()
     if entries is None:
@@ -1291,6 +1365,8 @@ def main(argv=None, now=None):
                        help="observe an open batch without dispatching or changing state")
     group.add_argument("--reconcile-apply", metavar="PRIVATE_PROOF",
                        help="record independently attributed historical results while paused")
+    group.add_argument("--reconcile-cursor", action="store_true",
+                       help="repair a legacy cursor from retained closed-batch evidence")
     group.add_argument("--resume", action="store_true")
     group.add_argument("--pause", metavar="REASON")
     group.add_argument("--import-census", metavar="FILE")
@@ -1317,6 +1393,8 @@ def main(argv=None, now=None):
         return do_reconcile_only()
     if args.reconcile_apply:
         return do_reconcile_apply(args.reconcile_apply, now, args.dry_run)
+    if args.reconcile_cursor:
+        return do_reconcile_cursor(now, args.dry_run)
     if args.pause is not None and not args.pause.strip():
         warn("--pause needs a reason")
         return 2
