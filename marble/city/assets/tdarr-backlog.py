@@ -51,12 +51,15 @@ Commands (in the city, `podman exec -w /srv/marble/city marble python3 ...`):
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -72,6 +75,8 @@ sys.path.insert(0, str(HERE / "steps"))
 from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip  # noqa: E402
 from marble_core.domain import tdarr_backlog as rules  # noqa: E402
+from marble_core.domain import tdarr_reconciliation as reconciliation  # noqa: E402
+from marble_core.domain import tdarr_read_retry as read_retry  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
 NODE_NAME = "LovingKypris"
@@ -161,6 +166,10 @@ class Unreachable(Exception):
     """A source did not answer."""
 
 
+class TransientRead(Unreachable):
+    """A read-only request may be retried after a persisted delay."""
+
+
 class Fatal(Exception):
     """The run must stop without saving the state."""
 
@@ -187,13 +196,24 @@ def http(path, payload=None, raw=False):
         with urllib.request.urlopen(request, timeout=budget(HTTP_TIMEOUT)) as response:
             body = response.read()
             return body if raw else json.loads(body or b"null")
-    except (OSError, ValueError) as e:  # URLError, HTTPError, timeouts and bad JSON
+    except urllib.error.HTTPError as e:
+        e.close()
+        if path in {"/api/v2/get-nodes", "/api/v2/client/status-tables", "/api/v2/cruddb"} \
+                and e.code in {408, 429, 500, 502, 503, 504}:
+            raise TransientRead(f"{path}: HTTP {e.code}") from e
+        raise Unreachable(f"{path}: HTTP {e.code}") from e
+    except (OSError, ValueError) as e:  # bad JSON is not a transient network failure
+        cause = e.reason if isinstance(e, urllib.error.URLError) else e
+        if path in {"/api/v2/get-nodes", "/api/v2/client/status-tables", "/api/v2/cruddb"} \
+                and (isinstance(cause, (TimeoutError, ConnectionError, socket.gaierror))
+                     or isinstance(cause, OSError) and cause.errno in {101, 110, 111, 104, 113}):
+            raise TransientRead(f"{path}: network unavailable") from e
         raise Unreachable(f"{path}: {e}") from e
 
 
-def table(name, size, sort=None):
+def table(name, size, sort=None, start=0):
     return http("/api/v2/client/status-tables", {"data": {
-        "start": 0, "pageSize": size, "filters": [],
+        "start": start, "pageSize": size, "filters": [],
         "sorts": [{"id": sort, "desc": True}] if sort else [],
         "opts": {"table": name}}})
 
@@ -217,6 +237,38 @@ def file_rows(paths):
     return rows
 
 
+def read_error_rows():
+    """Read a stable, complete error table or refuse to advance the cursor."""
+    def scan():
+        rows, total = [], None
+        while total is None or len(rows) < total:
+            page = rules.check_table(table("table3", ERROR_ROWS, "lastTranscodeDate",
+                                           start=len(rows)), "errors")
+            if total is None:
+                total = page["totalCount"]
+                if total < 0 or total > 5000:
+                    raise Unreachable("error table exceeds safe observation limit")
+            elif page["totalCount"] != total:
+                raise Unreachable("error table changed while paging")
+            part = page["array"]
+            if len(part) > ERROR_ROWS or len(rows) + len(part) > total or not part and len(rows) < total:
+                raise Unreachable("incomplete error table page")
+            rows.extend(part)
+        keys = [(r.get("_id"), rules.ms(r.get("lastTranscodeDate"))) for r in rows]
+        if (any(not isinstance(k[0], str) or not k[0] or not 0 < k[1] < float("inf")
+                for k in keys) or len({k[0] for k in keys}) != len(keys)):
+            raise Unreachable("ambiguous or duplicate error rows")
+        return rows
+
+    first, second = scan(), scan()
+    def identity(rows):
+        return [(r.get("_id"), rules.ms(r.get("lastTranscodeDate")),
+                 r.get("transcodeErrorReason")) for r in rows]
+    if identity(first) != identity(second):
+        raise Unreachable("error table changed during verification")
+    return second
+
+
 def fetch_tdarr(batch_paths):
     """What a run reads from Tdarr 3.12: table1 is the queue, table3 the
     transcode errors (newest first), StagedJSONDB the files being processed.
@@ -229,8 +281,7 @@ def fetch_tdarr(batch_paths):
                 "nodes": rules.check_nodes(http("/api/v2/get-nodes"), NODE_NAME),
                 "queue": rules.check_table(table("table1", 1), "queue"),
                 "staged": rules.check_staged(crud("StagedJSONDB", "getAll")),
-                "errors": rules.check_table(table("table3", ERROR_ROWS, "lastTranscodeDate"),
-                                            "errors")["array"]}
+                "errors": read_error_rows()}
     except rules.Shape as e:  # fail closed: an answer we do not know is no answer
         raise Unreachable(str(e)) from e
 
@@ -374,9 +425,37 @@ def load_state(now, dry_run):
             state, f"the state file is missing ({problem}); the new state starts empty", now))
         return state, problem
     try:
-        return rules.check_state(json.loads(path.read_text())), None
+        raw = path.read_text()
+        state = rules.check_state(json.loads(raw))
     except (OSError, ValueError) as e:
         problem = f"cannot read {path.name}: {clip(e, 200)}"
+    else:
+        if state["version"] == 1:
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            backup = path.with_name(f"state.v1.{digest}.json")
+            if not dry_run:
+                try:
+                    if backup.exists():
+                        if backup.read_text() != raw:
+                            raise OSError("existing migration backup differs")
+                    else:
+                        old_umask = os.umask(0o077)
+                        try:
+                            write_atomic(backup, raw)
+                        finally:
+                            os.umask(old_umask)
+                except OSError as error:
+                    raise Fatal(f"cannot preserve pre-migration state: {error}") from error
+            state["version"] = rules.STATE_VERSION
+            state.setdefault("verification_history", [])
+            state.setdefault("held_imports", {})
+            state.setdefault("error_dispositions", {})
+            if state.get("errors_seen_ms") is not None and "errors_seen_ids" not in state:
+                note = rules.pause(state, "error cursor lacks tie evidence; reconciliation is required", now)
+                if note:
+                    state["outbox"].append(note)
+            return state, None
+        return state, None
     warn(problem)
     if dry_run:
         log("would keep the bad state as state.json.bad and start a paused one")
@@ -396,9 +475,10 @@ def load_state(now, dry_run):
 def write_atomic(path, text):
     """Write, fsync and rename, so a crash leaves the old file or the new one."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(name)
     try:
-        with open(tmp, "w") as handle:
+        with os.fdopen(fd, "w") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -460,28 +540,48 @@ def check_errors(state, tdarr, entries, now):
     rows = tdarr["errors"]
     if state["errors_seen_ms"] is None:
         state["errors_seen_ms"] = rules.newest(rows)
+        state["errors_seen_ids"] = sorted(r["_id"] for r in rows
+                                          if rules.ms(r.get("lastTranscodeDate"))
+                                          == state["errors_seen_ms"])
         log(f"error baseline: {len(rows)} rows, newest {state['errors_seen_ms']:.0f}")
         return
+    if "errors_seen_ids" not in state:
+        stop(state, "error cursor lacks tie evidence; reconciliation is required", now)
+        return
     new = rules.new_errors(rows, state["errors_seen_ms"], state)
-    state["errors_seen_ms"] = max(state["errors_seen_ms"], rules.newest(rows))
     backlog = {rules.tdarr_id(e["path"]): e["path"] for e in entries}
     news = []
     for row in sorted(new, key=lambda r: rules.ms(r.get("lastTranscodeDate"))):
         path, reason = backlog.get(row.get("_id")), row.get("transcodeErrorReason")
-        if path is None or not rules.plugin_error(reason):
+        category, code = rules.result_category(reason)
+        receipt = {"at": now.isoformat(), "row_ms": rules.ms(row.get("lastTranscodeDate")),
+                   "category": category, "code": code, "reason": clip(str(reason or ""), 300)}
+        receipt_key = json.dumps([receipt["row_ms"], row["_id"]], separators=(",", ":"))
+        state.setdefault("error_dispositions", {})[receipt_key] = receipt
+        if path is None and category in {"content", "verify"}:
+            state.setdefault("held_imports", {})[str(row["_id"])] = receipt
+            if category == "verify":
+                note_plugin_error(state, now)
+            continue
+        if not rules.plugin_error(reason):
             news.append(row)
             continue
         state["files"][path] = {"batch": None, "at": now.isoformat(),
                                 "row_ms": rules.ms(row.get("lastTranscodeDate")),
                                 "status": "needs-attention", "reason": clip(str(reason), 300)}
         log(f"{path}: needs-attention (a plugin error outside a batch)")
-        note_plugin_error(state, now)
+        if rules.result_category(reason)[0] == "verify":
+            note_plugin_error(state, now)
     new = news
     if new:
         named = "; ".join(f"{clip(r.get('transcodeErrorReason') or 'no reason', 120)} "
                           f"({Path(str(r.get('_id'))).name})" for r in new[:rules.SHOWN])
         stop(state, f"{len(new)} new Tdarr error row(s) outside the batch in flight: "
                     f"{named}", now)
+    newest = max(state["errors_seen_ms"], rules.newest(rows))
+    old_ids = set(state["errors_seen_ids"]) if newest == state["errors_seen_ms"] else set()
+    old_ids.update(r["_id"] for r in rows if rules.ms(r.get("lastTranscodeDate")) == newest)
+    state["errors_seen_ms"], state["errors_seen_ids"] = newest, sorted(old_ids)
 
 
 def taken(row, batch, path):
@@ -500,13 +600,11 @@ def taken(row, batch, path):
 
 
 def verify_submit(state, batch, rows, now):
-    """Check from the file rows that Tdarr took the batch. All of it: verified,
-    also after a submit that failed once it may have reached Tdarr (a timeout
-    after Tdarr applied it). Otherwise (files Tdarr does not show as taken,
-    after a clean or a failed submit): pause and keep the
-    whole batch, so an update Tdarr applies late is still watched. The first
-    check after the resume settles it: the files Tdarr took stay, the rest go
-    back to the backlog. Returns a line for the log, or None."""
+    """Keep ambiguous submissions intact until every file is accounted for.
+
+    A resume cannot establish that an unseen request was never applied. The
+    caller must continue observing the original batch without resubmitting it.
+    """
     for path in batch["files"]:
         if (rows.get(path) or {}).get("TranscodeDecisionMaker") == "Queued" \
                 and path not in batch.setdefault("seen_queued", []):
@@ -521,18 +619,9 @@ def verify_submit(state, batch, rows, now):
                f"({batch['submit_error']})" if batch.get("submit_error")
                else f"Tdarr answered the submit of batch {batch['n']}")
         stop(state, f"{why}, and Tdarr shows {len(took)} of its {len(batch['files'])} files "
-                    f"as taken; the batch is kept and checked again after the resume", now)
+                    f"as taken; the batch is kept for reconciliation", now)
         return f"batch {batch['n']} held: Tdarr took {len(took)} of {len(batch['files'])}"
-    batch["verified"] = True
-    left = [p for p in batch["files"] if p not in took]
-    for path in left:
-        state["files"].pop(path, None)
-    if not took:
-        state["batches"].remove(batch)
-        return f"batch {batch['n']} dropped after the resume: Tdarr took none of it"
-    batch["files"], batch["bytes"] = took, None
-    return f"batch {batch['n']} cut after the resume to the {len(took)} files Tdarr took" \
-        + (f"; back to the backlog: {'; '.join(left[:rules.SHOWN])}" if left else "")
+    return f"batch {batch['n']} remains held: Tdarr took {len(took)} of {len(batch['files'])}"
 
 
 def check_batch(state, batch, rows, entries, now):
@@ -593,7 +682,8 @@ def check_batch(state, batch, rows, entries, now):
                 kind = "size-mismatch"
             else:
                 record.update(status=kind, size=stat[0])
-        elif kind == "plugin-error" and census[path]["size"] < rules.TINY:
+        elif kind == "plugin-error" and census[path]["size"] < rules.TINY \
+                and rules.result_category(reason)[0] == "content":
             # A file under 1 MB is most likely broken: our plugins' rejection of
             # it needs attention but does not count against the plugin error
             # limits. Any other error on it pauses, as on every file.
@@ -609,9 +699,15 @@ def check_batch(state, batch, rows, entries, now):
         batch["outcomes"][path] = kind
         log(f"batch {batch['n']}: {path}: {record['status']}")
         if kind == "plugin-error":
-            note_plugin_error(state, now)
+            if rules.result_category(reason)[0] == "verify":
+                note_plugin_error(state, now)
+            else:
+                state["streak"] = 0
         else:
             state["history"] = (state["history"] + [kind])[-rules.VERIFY_WINDOW:]
+            if kind == "ok":
+                verified = state.setdefault("verification_history", [])
+                state["verification_history"] = (verified + ["ok"])[-rules.VERIFY_WINDOW:]
             state["streak"] = state["streak"] + 1 if kind in rules.FINISHED else 0
     if len(batch["outcomes"]) == len(batch["files"]):
         batch["closed"] = now.isoformat()
@@ -626,10 +722,12 @@ def check_batch(state, batch, rows, entries, now):
 
 
 def note_plugin_error(state, now):
-    """Count one plugin error against the limits; pause when they are passed."""
+    """Count an output verification failure, excluding ordinary content holds."""
     state["history"] = (state["history"] + ["plugin-error"])[-rules.VERIFY_WINDOW:]
+    verified = state.setdefault("verification_history", [])
+    state["verification_history"] = (verified + ["plugin-error"])[-rules.VERIFY_WINDOW:]
     state["streak"] = 0
-    breach = rules.verify_breach(state["history"])
+    breach = rules.verify_breach(state["verification_history"])
     if breach:
         stop(state, breach, now)
 
@@ -781,7 +879,34 @@ def tick_once(now, dry_run):
         return 0
 
 
-def tick_locked(now, dry_run):
+def fetch_observed(state, paths, now):
+    """Observe only. A failed read can never fall through to dispatch."""
+    stamp = now.timestamp()
+    retry = state.get("tdarr_read_retry")
+    if not read_retry.due(retry, stamp):
+        raise Unreachable("Tdarr read retry is not yet due")
+    try:
+        result = fetch_tdarr(paths)
+    except TransientRead:
+        retry = read_retry.failed(retry, stamp, "tdarr-observation")
+        state["tdarr_read_retry"] = retry
+        if read_retry.exhausted(retry):
+            stop(state, "Tdarr observations remain unavailable after three retries", now)
+        raise
+    except Unreachable:
+        stop(state, "Tdarr observation failed with an unrecognized or permanent error", now)
+        raise
+    if retry:
+        state.pop("tdarr_read_retry", None)
+        if read_retry.exhausted(retry):
+            state["outbox"].append({
+                "subject": "Marble: Tdarr observations recovered",
+                "text": "Tdarr observations are working again. Dispatch remains paused until reviewed.",
+                "key": "tdarr-read-recovered-" + str(int(retry["first_at"]))})
+    return result
+
+
+def tick_locked(now, dry_run, observe_only=False):
     try:
         entries = load_backlog()
         if entries is None:
@@ -792,10 +917,31 @@ def tick_locked(now, dry_run):
         warn(str(e))
         return 1
     did = "paused"
+    if state["paused"]:
+        batch = rules.open_batch(state)
+        try:
+            tdarr = fetch_observed(state, batch["files"] if batch else [], now)
+            check_errors(state, tdarr, entries, now)
+            if batch:
+                # Observation continues during a pause. A late application can
+                # resolve the ambiguity, but never clears the pause itself.
+                if not batch.get("verified") and all(
+                        taken(tdarr["rows"].get(p), batch, p) for p in batch["files"]):
+                    verify_submit(state, batch, tdarr["rows"], now)
+                stats = stat_files(batch["files"])
+                number, observations = reconcile_observations(state, entries, tdarr["rows"], stats)
+                counts = {}
+                for _path, result in observations:
+                    counts[result] = counts.get(result, 0) + 1
+                state["paused_observation"] = {"at": now.isoformat(), "batch": number,
+                                               "counts": counts}
+                did = f"paused: observed batch {number}; outcomes unchanged"
+        except Unreachable as e:
+            did = f"paused: observation unavailable: {e}"
     if not state["paused"]:
         batch = rules.open_batch(state)
         try:
-            tdarr = fetch_tdarr(batch["files"] if batch else [])
+            tdarr = fetch_observed(state, batch["files"] if batch else [], now)
         except Unreachable as e:
             tdarr, did = None, f"skip: Tdarr: {e}"
         if tdarr is not None:
@@ -811,15 +957,17 @@ def tick_locked(now, dry_run):
                 b = rules.open_batch(state)
                 did = did if did.startswith("batch") else \
                     f"batch {b['n']} in flight ({len(b['outcomes'])}/{len(b['files'])} done)"
+            elif observe_only:
+                did = "observed Tdarr without dispatch"
             else:
                 did = next_batch(state, entries, tdarr, now, dry_run)
-        local = now.astimezone(ZONE)
-        if rules.summary_due(state, local):
-            day = local.date().isoformat()
-            state["outbox"].append({"subject": "[silent] Marble: Tdarr backlog daily summary",
-                                    "text": rules.summary_text(state, entries, now),
-                                    "key": f"tdarr-backlog-summary-{day}"})
-            state["summary_date"] = day
+    local = now.astimezone(ZONE)
+    if rules.summary_due(state, local):
+        day = local.date().isoformat()
+        state["outbox"].append({"subject": "[silent] Marble: Tdarr backlog daily summary",
+                                "text": rules.summary_text(state, entries, now),
+                                "key": f"tdarr-backlog-summary-{day}"})
+        state["summary_date"] = day
     state["last_run"] = {"at": now.isoformat(), "did": did}
     log(did)
     if dry_run:
@@ -889,6 +1037,165 @@ def do_import(source, now, dry_run):
     return 0
 
 
+def retry_reads(now, dry_run):
+    """Lightweight scheduled retry. This entry point has no dispatch path."""
+    if not state_path().exists() or not backlog_path().exists():
+        return 0
+    try:
+        with locked(0):
+            state = rules.check_state(json.loads(state_path().read_text()))
+            retry = state.get("tdarr_read_retry")
+            if not retry or not read_retry.due(retry, now.timestamp()):
+                return 0
+            return tick_locked(now, dry_run, observe_only=True)
+    except Busy:
+        return 0
+    except (OSError, ValueError, Fatal) as error:
+        warn(f"read retry refused: {error}")
+        return 1
+
+
+def reconcile_observations(state, entries, rows, stats):
+    """Classify evidence for an open batch without changing its outcomes.
+
+    Matching a current Tdarr row to the NAS is useful evidence, but does not
+    prove that a later import did not produce that generation. Such rows stay
+    uncredited until independent job and manager evidence identifies them.
+    """
+    batch = rules.open_batch(state)
+    if not batch:
+        return None, []
+    census = {entry["path"]: entry for entry in entries}
+    observations = []
+    for path in batch["files"]:
+        if path in batch["outcomes"]:
+            observations.append((path, "already-recorded"))
+            continue
+        row, stat, source = rows.get(path), stats.get(path), census.get(path)
+        if not row or not stat or not source:
+            observations.append((path, "missing-evidence"))
+            continue
+        if row.get("TranscodeDecisionMaker") != "Transcode success":
+            observations.append((path, "non-success-needs-review"))
+            continue
+        try:
+            scan_mtime = int(row["statSync"]["mtimeMs"] / 1000)
+            scan_size = float(row["file_size"]) * 1048576
+            row_time = rules.ms(row.get("lastTranscodeDate"))
+            same_generation = (scan_mtime == stat[1] and abs(scan_size - stat[0]) < 2
+                               and stat[2] != source["inode"]
+                               and stat[1] * 1000 >= batch["submitted_ms"] - 1000
+                               and row_time >= batch["submitted_ms"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            same_generation = False
+        observations.append((path, "matching-row-needs-attribution" if same_generation
+                             else "generation-mismatch"))
+    return batch["n"], observations
+
+
+def do_reconcile_only():
+    """Observe an open batch under the controller lock; never dispatch or save."""
+    try:
+        with locked(LOCK_WAIT):
+            entries = load_backlog()
+            if entries is None or not state_path().exists():
+                raise Fatal("backlog or state missing; reconciliation refused")
+            try:
+                state = rules.check_state(json.loads(state_path().read_text()))
+            except (OSError, ValueError) as error:
+                raise Fatal(f"state invalid; reconciliation refused: {error}") from error
+            batch = rules.open_batch(state)
+            if batch is None:
+                log("no open batch; nothing to reconcile")
+                return 0
+            rows = file_rows(batch["files"])
+            stats = stat_files(batch["files"])
+            number, observations = reconcile_observations(state, entries, rows, stats)
+            log(f"batch {number}: {len(observations)} observations; no state changed")
+            for path, outcome in observations:
+                log(f"{path}: {outcome}")
+            return 0
+    except (Busy, Fatal, Unreachable) as error:
+        warn(str(error))
+        return 1
+
+
+def do_reconcile_apply(proof_path, now, dry_run):
+    """Apply a private, independently collected attribution without dispatch."""
+    try:
+        fd = os.open(proof_path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() \
+                    or stat.S_IMODE(info.st_mode) & 0o077:
+                raise ValueError("attribution must be an owner-only regular file")
+            raw = stream.read(1_048_577)
+        if len(raw) > 1_048_576:
+            raise ValueError("attribution is too large")
+        proof = json.loads(raw)
+        proof_ms = int(datetime.fromisoformat(proof["at"]).timestamp() * 1000)
+        if datetime.fromisoformat(proof["at"]).tzinfo is None:
+            raise ValueError("attribution time has no timezone")
+        digest = hashlib.sha256(raw).hexdigest()
+        with locked(LOCK_WAIT):
+            entries = load_backlog()
+            if entries is None or not state_path().exists():
+                raise ValueError("backlog or state missing")
+            state_raw = state_path().read_bytes()
+            state = rules.check_state(json.loads(state_raw))
+            for prior in state["batches"]:
+                if (prior.get("reconciliation") or {}).get("sha256") == digest:
+                    log("attribution already applied; no state changed")
+                    return 0
+            batch = rules.open_batch(state)
+            if not state["paused"] or not batch:
+                raise ValueError("a paused open batch is required")
+            rows, stats = file_rows(batch["files"]), stat_files(batch["files"])
+            census = {entry["path"]: entry for entry in entries}
+            updates = reconciliation.plan(state, batch, census, rows, stats, proof,
+                                          proof_ms, int(now.timestamp() * 1000))
+            if dry_run:
+                log(f"would record {len(updates)} historical outcomes; no state changed")
+                return 0
+            # Retain exact inputs before the atomic state update. Existing
+            # matching evidence is reusable after an interrupted save.
+            backup = state_path().with_name("state.before-reconcile." +
+                                            hashlib.sha256(state_raw).hexdigest() + ".json")
+            receipt = state_path().with_name("reconcile." + digest + ".json")
+            for path, data in ((backup, state_raw), (receipt, raw)):
+                try:
+                    out = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    if path.is_symlink() or path.read_bytes() != data:
+                        raise ValueError("existing reconciliation evidence differs")
+                else:
+                    with os.fdopen(out, "wb") as stream:
+                        stream.write(data)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+            directory = os.open(state_path().parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            for path, result in updates.items():
+                record = state["files"][path]
+                record.update(status="ok", at=now.isoformat(), acceptance="unverified",
+                              reconciliation_sha256=digest, **result)
+                batch["outcomes"][path] = "ok"
+            batch["reconciliation"] = {"sha256": digest, "at": now.isoformat(),
+                                       "acceptance": "unverified"}
+            batch["verified"] = True
+            batch["closed"] = now.isoformat()
+            state["streak"] = 0
+            save_state(state)
+            log(f"recorded {len(updates)} historical outcomes; dispatch remains paused")
+            return 0
+    except (OSError, ValueError, KeyError, TypeError, Busy, Fatal, Unreachable) as error:
+        warn(f"reconciliation refused: {error}")
+        return 1
+
+
 def do_status(now):
     entries = load_backlog()
     if entries is None:
@@ -950,6 +1257,14 @@ def pause_locked(now, reason, resume, dry_run, abandon=None):
         log(f"batch {batch['n']} abandoned: {abandon}"
             + (". The pause stays; --resume when ready" if state["paused"] else ""))
     elif resume:
+        if state["version"] == 1:
+            warn("state migration is required before resume")
+            return 2
+        batch = rules.open_batch(state)
+        if batch and not batch.get("verified"):
+            warn(f"batch {batch['n']} has an unconfirmed submission; keep observing "
+                 "and reconcile it before resuming")
+            return 2
         if not rules.resume(state, now):
             log("not paused")
             return 0
@@ -970,6 +1285,12 @@ def main(argv=None, now=None):
     parser.add_argument("--dry-run", action="store_true", help="print, write nothing")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--status", action="store_true")
+    group.add_argument("--retry-reads", action="store_true",
+                       help="retry due read-only observations without dispatch")
+    group.add_argument("--reconcile-only", action="store_true",
+                       help="observe an open batch without dispatching or changing state")
+    group.add_argument("--reconcile-apply", metavar="PRIVATE_PROOF",
+                       help="record independently attributed historical results while paused")
     group.add_argument("--resume", action="store_true")
     group.add_argument("--pause", metavar="REASON")
     group.add_argument("--import-census", metavar="FILE")
@@ -990,6 +1311,12 @@ def main(argv=None, now=None):
             return 2
     if args.status:
         return do_status(now)
+    if args.retry_reads:
+        return retry_reads(now, args.dry_run)
+    if args.reconcile_only:
+        return do_reconcile_only()
+    if args.reconcile_apply:
+        return do_reconcile_apply(args.reconcile_apply, now, args.dry_run)
     if args.pause is not None and not args.pause.strip():
         warn("--pause needs a reason")
         return 2

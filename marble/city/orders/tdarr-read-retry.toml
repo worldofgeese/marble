@@ -1,0 +1,7 @@
+# Retry due read-only Tdarr observations. The command cannot dispatch.
+[order]
+description = "Retry due Tdarr observations without dispatching work"
+trigger = "cooldown"
+interval = "1m"
+exec = "assets/tdarr-read-retry.py"
+timeout = "120s"

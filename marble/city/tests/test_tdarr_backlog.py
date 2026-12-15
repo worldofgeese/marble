@@ -310,6 +310,33 @@ class Junk(unittest.TestCase):
 
 
 class Plugins(unittest.TestCase):
+    def test_v2_classification_uses_bounded_reason_not_filename(self):
+        content = DECISION + "[DP2:CONTENT:NAME_CONFLICT] /media/timeout EIO/film.mp4"
+        verify = ("Verify transcode output before replacement: "
+                  "Tdarr_Plugin_local_Verify_Output (policy v2.3.2): "
+                  "[DP2:VERIFY:TRACK_MISSING] /media/ENOSPC/movie.mp4")
+        self.assertEqual(rules.result_category(content), ("content", "NAME_CONFLICT"))
+        self.assertEqual(rules.result_category(verify), ("verify", "TRACK_MISSING"))
+        for reason in (content.replace("NAME_CONFLICT", "UNSUPPORTED"),
+                       content.replace("DP2", "DP9"), "prefix " + content,
+                       content.replace("CONTENT", "VERIFY")):
+            self.assertEqual(rules.result_category(reason)[0], "unknown")
+            self.assertFalse(rules.plugin_error(reason))
+
+    def test_transport_truncation_and_literal_filenames(self):
+        for prefix in (DECISION + "[DP1:CONTENT] ",
+                       "Verify transcode output before replacement: "
+                       "Tdarr_Plugin_local_Verify_Output (policy v2.3.2): [DP1:VERIFY] "):
+            message = prefix + "folder also holds /media/timeout EIO/" + "映画" * 650
+            self.assertTrue(rules.plugin_error(message[:500]))
+            self.assertTrue(rules.plugin_error(message.encode()[:500].decode(errors="ignore")))
+            self.assertFalse(rules.plugin_error("could not start " + message))
+            self.assertFalse(rules.plugin_error(prefix.rstrip()))
+
+    def test_tool_error_and_unknown_codes_still_stop(self):
+        for msg in ("[DP1:TOOL] ENOSPC", "[DP1:UNKNOWN] x", "[DP1:VERIFY] wrong plugin"):
+            self.assertFalse(rules.plugin_error(DECISION + msg + DECIDED))
+
     def test_the_deliberate_messages_of_our_plugins_are_decisions(self):
         for reason in (DECISION_ERROR, VERIFY_ERROR,
                        DECISION + "VocalBoost tag missing after the transcode" + DECIDED,
@@ -609,7 +636,7 @@ class Batches(unittest.TestCase):
         mixed = (["plugin-error"] + ["ok"] * 15) * 3 + ["ok", "ok"]  # 3 in 50 = 6%
         self.assertIn("3 plugin failures in the last 50", rules.verify_breach(mixed))
         self.assertIn("in a row", rules.verify_breach(["ok"] * 47 + ["plugin-error"] * 3))
-        self.assertIn("in the last 5", rules.verify_breach(["ok"] * 4 + ["plugin-error"]))
+        self.assertIsNone(rules.verify_breach(["ok"] * 4 + ["plugin-error"]))
         old = ["plugin-error"] * 2 + ["ok"] * 50  # out of the window
         self.assertIsNone(rules.verify_breach(old))
 
@@ -699,7 +726,7 @@ class PauseAndState(unittest.TestCase):
                                              recycle={"bytes": 4},
                                              before={"a": {"decision": "Not required",
                                                            "ms": 1}})]))
-        for broken in ([], {"version": 1}, dict(rules.fresh_state(), version=2),
+        for broken in ([], {"version": 1}, dict(rules.fresh_state(), version=3),
                        dict(rules.fresh_state(), batches=[{"files": []}]),
                        dict(rules.fresh_state(), batches=[dict(batch, submitted_ms=None)]),
                        dict(rules.fresh_state(), batches=[dict(batch, submitted="soon")]),
@@ -778,7 +805,7 @@ class Run(unittest.TestCase):
     def fake_tdarr(self, paths):
         self.calls.append("tdarr")
         if self.tdarr is None:
-            raise script.Unreachable("/api/v2/get-nodes: connection refused")
+            raise script.TransientRead("/api/v2/get-nodes: connection refused")
         return dict(copy.deepcopy(self.tdarr), rows=self.fake_rows(paths))
 
     def fake_rows(self, paths):
@@ -897,7 +924,7 @@ class Run(unittest.TestCase):
         state = self.state()
         self.assertIsNone(state["paused"])
         self.assertEqual(state["files"][self.submitted[0][0]]["status"], "needs-attention")
-        self.assertEqual(state["history"].count("plugin-error"), 1)
+        self.assertEqual(state.get("verification_history", []).count("plugin-error"), 0)
         self.main(now=later + timedelta(minutes=15))
         self.assertEqual(len(self.submitted), 2)
 
@@ -969,17 +996,29 @@ class Run(unittest.TestCase):
         self.main(now=NOW + timedelta(minutes=30))  # the same row again: counted once
         self.assertEqual(self.state()["history"].count("plugin-error"), 1)
 
-    def test_three_plugin_errors_outside_a_batch_in_a_row_pause(self):
+    def test_three_verifier_errors_outside_a_batch_in_a_row_pause(self):
+        self.main()
+        self.seed_history(["ok"] * 50)
+        left = [e["path"] for e in self.entries if e["path"] not in self.submitted[0]]
+        for i, path in enumerate(left):
+            self.error_row(path, VERIFY_ERROR, 10 + i)
+        self.main(now=NOW + timedelta(minutes=15))
+        self.assertIn("3 plugin failures in a row", self.state()["paused"]["reason"])
+
+    def test_three_content_holds_do_not_trip_verification_breaker(self):
         self.main()
         self.seed_history(["ok"] * 50)
         left = [e["path"] for e in self.entries if e["path"] not in self.submitted[0]]
         for i, path in enumerate(left):
             self.error_row(path, DECISION_ERROR, 10 + i)
         self.main(now=NOW + timedelta(minutes=15))
-        self.assertIn("3 plugin failures in a row", self.state()["paused"]["reason"])
+        state = self.state()
+        self.assertIsNone(state["paused"])
+        self.assertEqual(state["verification_history"], ["ok"] * 50)
+        self.assertTrue(all(state["files"][p]["status"] == "needs-attention" for p in left))
 
     def test_other_new_error_rows_still_pause(self):
-        for which, reason in ((0, INSTALL_ERROR), (None, VERIFY_ERROR),
+        for which, reason in ((0, INSTALL_ERROR),
                               (1, "ffmpeg exited with code 137"),
                               (2, VERIFY + "decode at 600.0 s could not run: spawnSync ffmpeg "
                                "ENOENT"),
@@ -995,6 +1034,28 @@ class Run(unittest.TestCase):
                 self.error_row(path, reason, 10)
                 self.main(now=NOW + timedelta(minutes=15))
                 self.assertIn("new Tdarr error row", self.state()["paused"]["reason"])
+
+    def test_external_content_hold_does_not_enrol_the_historical_census(self):
+        self.main()
+        path = "tv/Not In Census/new.mkv"
+        self.error_row(path, DECISION_ERROR, 10)
+        self.main(now=NOW + timedelta(minutes=15))
+        state = self.state()
+        self.assertIsNone(state["paused"])
+        self.assertNotIn(path, state["files"])
+        self.assertIn(rules.tdarr_id(path), state["held_imports"])
+
+    def test_new_error_at_cursor_timestamp_is_recorded_once(self):
+        self.main()
+        left = [e["path"] for e in self.entries if e["path"] not in self.submitted[0]]
+        self.error_row(left[0], DECISION_ERROR, 10)
+        self.main(now=NOW + timedelta(minutes=15))
+        self.error_row(left[1], DECISION_ERROR, 10)
+        self.main(now=NOW + timedelta(minutes=30))
+        state = self.state()
+        self.assertEqual(state["files"][left[1]]["status"], "needs-attention")
+        self.assertIn(rules.tdarr_id(left[1]), state["errors_seen_ids"])
+        self.assertEqual(len(state["error_dispositions"]), 2)
 
     def test_first_run_sets_the_error_baseline_and_submits_5_smallest(self):
         self.assertEqual(self.main(), 0)
@@ -1070,6 +1131,7 @@ class Run(unittest.TestCase):
     def seed_history(self, history):
         state = self.state()
         state["history"] = history
+        state["verification_history"] = list(history)
         (self.dir / "state.json").write_text(json.dumps(state))
 
     def test_three_verifier_errors_in_a_row_pause(self):
@@ -1085,14 +1147,14 @@ class Run(unittest.TestCase):
         self.assertEqual(len(self.mails), 1)
         self.assertEqual(len(self.submitted), 1)
 
-    def test_an_early_verifier_error_is_over_5_percent_and_pauses(self):
+    def test_an_early_verifier_error_does_not_apply_partial_sample_percentage(self):
         self.main()
         later = NOW + timedelta(minutes=30)
         self.finish(self.submitted[0], later, size=1.0)
         self.finish(self.submitted[0][-1:], later, decision="Transcode error",
                     reason=VERIFY + "moov is not first")
         self.main(now=later)
-        self.assertIn("1 plugin failures in the last 5", self.state()["paused"]["reason"])
+        self.assertIsNone(self.state()["paused"])
 
     def test_any_other_error_on_a_backlog_file_pauses(self):
         self.main()
@@ -1116,9 +1178,11 @@ class Run(unittest.TestCase):
                       state["paused"]["reason"])
         self.assertIn("Failed to install import-fresh", state["paused"]["reason"])
         self.assertEqual(len(self.mails), 1)
-        self.main(now=later + timedelta(minutes=15))  # paused: no Tdarr read, no new mail
+        self.main(now=later + timedelta(minutes=15))  # paused: observe, but do not dispatch
         self.assertEqual(len(self.mails), 1)
-        self.assertEqual(self.calls.count("tdarr"), 2)
+        self.assertEqual(self.calls.count("tdarr"), 3)
+        self.assertEqual(len(self.submitted), 1)
+        self.assertEqual(self.state()["paused_observation"]["batch"], 1)
 
     def test_an_old_error_row_does_not_pause(self):
         self.main()
@@ -1131,7 +1195,7 @@ class Run(unittest.TestCase):
         self.main(now=NOW + timedelta(minutes=15))
         self.assertEqual(self.submitted, [])
         self.assertEqual(self.mails, [])  # a person paused it
-        self.assertNotIn("tdarr", self.calls)
+        self.assertIn("tdarr", self.calls)
         self.assertEqual(self.main(["--resume"]), 0)
         self.assertIsNone(self.state()["paused"])
         self.assertEqual(self.state()["resumes"][0]["was"]["reason"], "watching a film")
@@ -1242,14 +1306,13 @@ class Run(unittest.TestCase):
                       "HTTP Error 500)", state["paused"]["reason"])
         self.assertIn("0 of its 5 files", state["paused"]["reason"])
         self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
-        # after the resume, the files Tdarr never took go back to the backlog
-        self.main(["--resume"])
+        # A resume cannot prove the request was never applied.
+        self.assertEqual(self.main(["--resume"]), 2)
         self.main(now=NOW + timedelta(minutes=15))
-        self.assertIn("batch 1 dropped after the resume", self.out)
         state = self.state()
-        self.assertEqual(len(state["batches"]), 1)  # the dropped one is gone
-        self.assertEqual(state["batches"][0]["files"], sent)  # the same files, sent again
-        self.assertEqual(len(self.submitted), 1)
+        self.assertEqual(state["batches"][0]["files"], sent)
+        self.assertFalse(state["batches"][0]["verified"])
+        self.assertEqual(self.submitted, [])
 
     def test_a_failed_submit_and_read_back_hold_the_batch(self):
         def refuse(paths):
@@ -1279,11 +1342,14 @@ class Run(unittest.TestCase):
         self.assertEqual(len(state["batches"][0]["files"]), 5)
         for p in late:  # Tdarr applies the update after the read-back
             self.rows[p]["TranscodeDecisionMaker"] = "Queued"
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         self.main(now=NOW + timedelta(minutes=15))
         state = self.state()
         self.assertTrue(state["batches"][0]["verified"])
         self.assertEqual(state["batches"][0]["files"], late)
+        self.assertIsNotNone(state["paused"])
+        self.assertEqual(self.main(["--resume"]), 0)
+        self.main(now=NOW + timedelta(minutes=30))
         self.assertIn("batch 1 in flight (0/5 done)", self.out)
         later = NOW + timedelta(minutes=45)
         self.finish(late, later, size=1.0)
@@ -1353,7 +1419,7 @@ class Run(unittest.TestCase):
             self.assertEqual(state["files"][p]["status"], "needs-attention")
             self.assertIn("returned to the backlog once already", state["files"][p]["reason"])
 
-    def test_a_partial_take_then_a_resume_submits_nothing_twice(self):
+    def test_a_partial_take_cannot_resume_or_resubmit(self):
         def three(paths):  # Tdarr takes 3 of the 5
             self.submitted.append(list(paths))
             for p in paths[:3]:
@@ -1364,20 +1430,17 @@ class Run(unittest.TestCase):
         self.assertIn("Tdarr shows 3 of its 5 files as taken", self.state()["paused"]["reason"])
         for p in first[:3]:  # decided during the pause, with the old date
             self.rows[p]["TranscodeDecisionMaker"] = "Not required"
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         later = NOW + timedelta(minutes=15)
         self.main(now=later)
         state = self.state()
         batch = state["batches"][0]
-        self.assertEqual(batch["files"], first[:3])
-        self.assertTrue(batch["closed"])
-        self.assertEqual(set(batch["outcomes"].values()), {"not-required"})
+        self.assertEqual(batch["files"], first)
+        self.assertFalse(batch["verified"])
+        self.assertFalse(batch["closed"])
         self.main(now=later + timedelta(minutes=15))
-        # the 3 Tdarr took are not sent again; the 2 it never took go in batch 2
-        self.assertEqual(len(self.submitted), 2)
-        self.assertFalse(set(first[:3]) & set(self.submitted[1]))
-        self.assertTrue(set(first[3:]) <= set(self.submitted[1]))
-        self.assertEqual([b["n"] for b in self.state()["batches"]], [1, 2])
+        self.assertEqual(self.submitted, [first])
+        self.assertEqual([b["n"] for b in self.state()["batches"]], [1])
 
     def test_a_file_seen_queued_is_taken_though_its_row_ends_as_before(self):
         def three(paths):  # Tdarr takes 3 of the 5
@@ -1394,11 +1457,11 @@ class Run(unittest.TestCase):
             self.assertFalse(rules.moved(self.rows[p], batch["before"][p]))
             self.assertTrue(script.taken(self.rows[p], batch, p))
         self.assertFalse(script.taken(self.rows[first[3]], batch, first[3]))
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         self.main(now=NOW + timedelta(minutes=15))
         state = self.state()
-        self.assertEqual(state["batches"][0]["files"], first[:3])
-        self.assertFalse(set(first[:3]) & {p for b in self.submitted[1:] for p in b})
+        self.assertEqual(state["batches"][0]["files"], first)
+        self.assertEqual(self.submitted, [first])
 
     def test_a_second_abandon_of_a_returned_file_needs_attention_unseen(self):
         with patch.object(script, "submit", lambda paths: self.submitted.append(list(paths))):
@@ -1446,15 +1509,14 @@ class Run(unittest.TestCase):
         self.main(now=NOW + timedelta(minutes=15))
         self.assertTrue(self.state()["batches"][0]["closed"])
 
-    def test_a_dropped_batch_number_is_not_used_again(self):
+    def test_an_unconfirmed_batch_number_is_not_reused(self):
         with patch.object(script, "submit", lambda paths: None):  # Tdarr took none
             self.main()
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         self.main(now=NOW + timedelta(minutes=15))
-        self.assertIn("batch 1 dropped after the resume", self.err + self.out)
         state = self.state()
-        self.assertEqual([b["n"] for b in state["batches"]], [2])
-        self.assertEqual(state["next_batch"], 3)
+        self.assertEqual([b["n"] for b in state["batches"]], [1])
+        self.assertEqual(state["next_batch"], 2)
 
     def test_a_save_that_fails_before_the_submit_skips_and_mails_once(self):
         calls = []
@@ -1534,7 +1596,7 @@ class Run(unittest.TestCase):
         self.assertEqual(self.state()["batches"], [])
         self.assertIn("before it reached Tdarr", self.out)
 
-    def test_tdarr_queued_part_of_the_batch_cuts_it_and_pauses(self):
+    def test_tdarr_queued_part_of_the_batch_keeps_it_and_pauses(self):
         def part(paths):
             self.fake_submit(paths[:3])
         with patch.object(script, "submit", part):
@@ -1545,12 +1607,12 @@ class Run(unittest.TestCase):
         self.assertEqual(len(state["batches"][0]["files"]), 5)  # kept whole while paused
         self.assertIn("shows 3 of its 5 files as taken", state["paused"]["reason"])
         self.assertEqual(len(self.mails), 1)
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         self.main(now=NOW + timedelta(minutes=15))
         state = self.state()
-        self.assertEqual(state["batches"][0]["files"], sent)
-        self.assertIn("cut after the resume to the 3 files Tdarr took", self.out)
-        self.assertEqual(sum(1 for f in state["files"].values() if f["status"] == "queued"), 3)
+        self.assertEqual(len(state["batches"][0]["files"]), 5)
+        self.assertFalse(state["batches"][0]["verified"])
+        self.assertEqual(sum(1 for f in state["files"].values() if f["status"] == "queued"), 5)
 
     def test_tdarr_answered_but_queued_nothing_pauses(self):
         with patch.object(script, "submit", lambda paths: None):
@@ -1558,10 +1620,11 @@ class Run(unittest.TestCase):
         state = self.state()
         self.assertEqual(len(state["batches"]), 1)
         self.assertIn("shows 0 of its 5 files as taken", state["paused"]["reason"])
-        self.main(["--resume"])
+        self.assertEqual(self.main(["--resume"]), 2)
         with patch.object(script, "submit", lambda paths: None):
             self.main(now=NOW + timedelta(minutes=15))
-        self.assertIn("batch 1 dropped after the resume", self.out)
+        self.assertEqual(self.state()["batches"][0]["files"], state["batches"][0]["files"])
+        self.assertIsNotNone(self.state()["paused"])
 
     def test_the_next_run_checks_the_submit_when_this_one_could_not(self):
         reads = []
@@ -1704,7 +1767,9 @@ class Run(unittest.TestCase):
         self.main(now=later + timedelta(minutes=15))  # the next run finds it again
         self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
         self.main(now=later + timedelta(minutes=30))
-        self.assertEqual(len(self.mails), 1)
+        self.assertEqual([m["subject"] for m in self.mails],
+                         ["Marble: Tdarr backlog paused",
+                          "[silent] Marble: Tdarr backlog daily summary"])
 
     def test_an_unexpected_error_mails_with_a_daily_key(self):
         with patch.object(script, "check_errors", side_effect=RuntimeError("boom")):
@@ -1781,6 +1846,112 @@ class Run(unittest.TestCase):
         self.assertIn("Last run: submitted batch 1: 5 files", summary["text"])
 
 
+class ReconcileOnly(unittest.TestCase):
+    def test_v1_migration_backs_up_original_and_keeps_cursor_uncertain(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            state = rules.fresh_state()
+            state.update(version=1, errors_seen_ms=1000)
+            raw = json.dumps(state) + "\n"
+            (directory / "state.json").write_text(raw)
+            with patch.object(script, "STATE_DIR", directory):
+                migrated, problem = script.load_state(NOW, False)
+            self.assertIsNone(problem)
+            self.assertEqual(migrated["version"], 2)
+            self.assertIn("tie evidence", migrated["paused"]["reason"])
+            self.assertNotIn("errors_seen_ids", migrated)
+            backups = list(directory.glob("state.v1.*.json"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(), raw)
+            self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+            self.assertEqual((directory / "state.json").read_text(), raw)
+
+    def test_v1_migration_fails_closed_when_backup_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            state = dict(rules.fresh_state(), version=1)
+            path = directory / "state.json"
+            raw = json.dumps(state)
+            path.write_text(raw)
+            with patch.object(script, "STATE_DIR", directory), \
+                    patch.object(script, "write_atomic", side_effect=OSError("full")):
+                with self.assertRaises(script.Fatal):
+                    script.load_state(NOW, False)
+            self.assertEqual(path.read_text(), raw)
+
+    def test_v1_state_cannot_resume_before_migration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            state = dict(rules.fresh_state(), version=1,
+                         paused={"reason": "hold", "since": NOW.isoformat()})
+            (directory / "state.json").write_text(json.dumps(state))
+            (directory / "backlog.jsonl").write_text("")
+            with patch.object(script, "STATE_DIR", directory), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(script.main(["--resume"], NOW), 2)
+            self.assertEqual(json.loads((directory / "state.json").read_text()), state)
+
+    def test_51_external_holds_are_recorded_and_cursor_is_tie_safe(self):
+        state = rules.fresh_state()
+        state.update(errors_seen_ms=1000, errors_seen_ids=["/media/old"])
+        rows = [{"_id": f"/media/import-{index}", "lastTranscodeDate": 1000,
+                 "transcodeErrorReason": DECISION_ERROR} for index in range(51)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            script.check_errors(state, {"errors": rows}, [], NOW)
+        self.assertIsNone(state["paused"])
+        self.assertEqual(len(state["held_imports"]), 51)
+        self.assertEqual(len(state["error_dispositions"]), 51)
+        self.assertEqual(len(state["errors_seen_ids"]), 52)
+        self.assertEqual(state["files"], {})
+        with contextlib.redirect_stdout(io.StringIO()):
+            script.check_errors(state, {"errors": rows}, [], NOW)
+        self.assertEqual(len(state["error_dispositions"]), 51)
+
+    def test_old_cursor_without_tie_evidence_stops_without_advancing(self):
+        state = rules.fresh_state()
+        state["errors_seen_ms"] = 1000
+        with contextlib.redirect_stdout(io.StringIO()):
+            script.check_errors(state, {"errors": []}, [], NOW)
+        self.assertIn("tie evidence", state["paused"]["reason"])
+        self.assertEqual(state["errors_seen_ms"], 1000)
+
+    def test_matching_generation_remains_uncredited_and_mismatch_is_held(self):
+        path = "movies/example.mp4"
+        state = rules.fresh_state()
+        state["batches"] = [{"n": 10, "files": [path], "outcomes": {},
+                             "submitted_ms": 1_000_000, "closed": None}]
+        entry = {"path": path, "inode": 12}
+        row = {"TranscodeDecisionMaker": "Transcode success", "lastTranscodeDate": 1_010_000,
+               "statSync": {"mtimeMs": 1_009_000}, "file_size": 2.0}
+        before = copy.deepcopy(state)
+        _, found = script.reconcile_observations(state, [entry], {path: row},
+                                                 {path: (2097152, 1009, 13)})
+        self.assertEqual(found, [(path, "matching-row-needs-attribution")])
+        self.assertEqual(state, before)
+        _, found = script.reconcile_observations(state, [entry], {path: row},
+                                                 {path: (2097153, 1008, 13)})
+        self.assertEqual(found, [(path, "generation-mismatch")])
+
+    def test_command_observes_paused_batch_without_dispatch_or_save(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = rules.fresh_state()
+            state["paused"] = {"reason": "hold", "since": NOW.isoformat()}
+            state["batches"] = [{"n": 10, "files": [], "outcomes": {}, "closed": None,
+                                 "submitted_ms": 1, "submitted": NOW.isoformat()}]
+            directory = Path(temp)
+            (directory / "state.json").write_text(json.dumps(state))
+            (directory / "backlog.jsonl").write_text("")
+            before = (directory / "state.json").read_bytes()
+            with patch.object(script, "STATE_DIR", directory), \
+                    patch.object(script, "file_rows", return_value={}), \
+                    patch.object(script, "stat_files", return_value={}), \
+                    patch.object(script, "submit", side_effect=AssertionError("submitted")), \
+                    patch.object(script, "save_state", side_effect=AssertionError("saved")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(script.main(["--reconcile-only", "--dry-run"], NOW), 0)
+            self.assertEqual((directory / "state.json").read_bytes(), before)
+
+
 class Order(unittest.TestCase):
     def test_the_order_runs_the_script_every_15_minutes(self):
         order = tomllib.loads((CITY / "orders" / "tdarr-backlog.toml").read_text())["order"]
@@ -1836,7 +2007,12 @@ class Adapters(unittest.TestCase):
             if path == "/api/v2/get-nodes":
                 return answers.get("nodes", FIXTURE["nodes"])
             if path == "/api/v2/client/status-tables":
-                return answers.get(data["opts"]["table"], FIXTURE[data["opts"]["table"]])
+                name = data["opts"]["table"]
+                if name == "table3" and name not in answers:
+                    result = copy.deepcopy(FIXTURE[name])
+                    result["totalCount"] = len(result["array"])
+                    return result
+                return answers.get(name, FIXTURE[name])
             if path == "/api/v2/cruddb" and data["collection"] == "StagedJSONDB":
                 return answers.get("staged", [])
             if path == "/api/v2/cruddb" and data["mode"] == "getById":
@@ -1851,6 +2027,34 @@ class Adapters(unittest.TestCase):
         self.assertEqual(found["rows"], {path: FIXTURE["file"], "tv/none.mp4": None})
         self.assertEqual(found["errors"], FIXTURE["table3"]["array"])
         self.assertIn("2 Tdarr workers busy", rules.tdarr_busy(found, script.NODE_NAME))
+
+    def test_error_pagination_reads_51_and_rejects_an_incomplete_page(self):
+        rows = [{"_id": f"/media/{i}", "lastTranscodeDate": 1000 - i,
+                 "transcodeErrorReason": "failure"} for i in range(51)]
+        def fake_table(name, size, sort=None, start=0):
+            return {"totalCount": len(rows), "array": rows[start:start + size]}
+        with patch.object(script, "table", side_effect=fake_table):
+            self.assertEqual(script.read_error_rows(), rows)
+        def incomplete(name, size, sort=None, start=0):
+            return {"totalCount": len(rows), "array": rows[:size] if start == 0 else []}
+        with patch.object(script, "table", side_effect=incomplete):
+            with self.assertRaises(script.Unreachable):
+                script.read_error_rows()
+        duplicate = [rows[0], dict(rows[0], lastTranscodeDate=999)]
+        with patch.object(script, "table", return_value={"totalCount": 2, "array": duplicate}):
+            with self.assertRaises(script.Unreachable):
+                script.read_error_rows()
+        calls = 0
+        def changed(name, size, sort=None, start=0):
+            nonlocal calls
+            calls += 1
+            result = copy.deepcopy(rows[0])
+            if calls == 2:
+                result["transcodeErrorReason"] = "different"
+            return {"totalCount": 1, "array": [result]}
+        with patch.object(script, "table", side_effect=changed):
+            with self.assertRaises(script.Unreachable):
+                script.read_error_rows()
 
     def test_an_unexpected_shape_is_unreachable(self):
         node = {k: v for k, v in FIXTURE["nodes"]["3XH8uXT"].items() if k != "nodePaused"}

@@ -17,7 +17,7 @@ import json
 import re
 from datetime import datetime, time, timedelta, timezone
 
-STATE_VERSION = 1
+STATE_VERSION = 2
 
 # The census line class that is backlog; `faststart` files are already fine.
 BACKLOG_CLASS = "mdat_first"
@@ -64,6 +64,27 @@ EXTRA_DIRS = frozenset({"featurettes", "extras", "behind the scenes", "deleted s
 # name proves nothing. A plugin decision is an error whose message is one of
 # the two deliberate rejections our v2.2 plugins throw (failJob in main.body.js,
 # the "output rejected" throw in verify.body.js); every other error pauses at once.
+# Tdarr stores only the first 500 characters. Match the fixed envelope,
+# never the filename or decoder text. Keep legacy messages during rollout.
+CONTENT_V1 = re.compile(
+    r"^(?:H264 QSV 8-bit AAC Direct Play: )?"
+    r"Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v\d+(?:\.\d+)*: \[DP1:CONTENT\] \S")
+VERIFY_V1 = re.compile(
+    r"^(?:Verify transcode output before replacement: )?"
+    r"Tdarr_Plugin_local_Verify_Output \(policy v\d+(?:\.\d+)*\): \[DP1:VERIFY\] \S")
+# Only allowlisted bounded reason codes have meaning; free text can contain
+# filenames and must never be scanned for words such as EIO or timeout.
+RESULT_V2 = re.compile(
+    r"^(?:(?:H264 QSV 8-bit AAC Direct Play: )?"
+    r"Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v\d+(?:\.\d+)*: "
+    r"\[DP2:(CONTENT):([A-Z_]{1,32})\]|"
+    r"(?:Verify transcode output before replacement: )?"
+    r"Tdarr_Plugin_local_Verify_Output \(policy v\d+(?:\.\d+)*\): "
+    r"\[DP2:(VERIFY):([A-Z_]{1,32})\])(?: |$)")
+RESULT_REASONS = {
+    "CONTENT": frozenset({"SOURCE_INVALID", "NAME_CONFLICT", "METADATA_AMBIGUOUS"}),
+    "VERIFY": frozenset({"OUTPUT_INVALID", "TRACK_MISSING", "SOURCE_CHANGED"}),
+}
 DECISION_MARK = re.compile(
     r"Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay v\d+(?:\.\d+)*: \S.*"
     r"\. Failing the job instead of skipping it\.", re.DOTALL)
@@ -237,8 +258,8 @@ def check_state(data):
     for key, kind in SHAPE.items():
         if not isinstance(data.get(key), kind):
             raise ValueError(f"state field {key!r} is missing or not a {kind.__name__}")
-    if data["version"] != STATE_VERSION:
-        raise ValueError(f"state version {data['version']}, expected {STATE_VERSION}")
+    if type(data["version"]) is not int or data["version"] not in (1, STATE_VERSION):
+        raise ValueError(f"unsupported state version {data['version']}")
     if data.get("paused") is not None and not isinstance(data["paused"], dict):
         raise ValueError("state field 'paused' is not an object")
     for batch in data["batches"]:
@@ -263,6 +284,19 @@ def check_state(data):
         datetime.fromisoformat(data["paused"]["since"])
     if not _number(data.get("errors_seen_ms"), none=True):
         raise ValueError("state field 'errors_seen_ms' is not a number")
+    seen_ids = data.get("errors_seen_ids")
+    if seen_ids is not None and (not isinstance(seen_ids, list)
+                                 or not all(isinstance(value, str) for value in seen_ids)):
+        raise ValueError("state field 'errors_seen_ids' is invalid")
+    for key in ("held_imports", "error_dispositions"):
+        if not isinstance(data.get(key, {}), dict):
+            raise ValueError(f"state field {key!r} is invalid")
+    observation = data.get("paused_observation")
+    if observation is not None and not (isinstance(observation, dict)
+            and isinstance(observation.get("at"), str)
+            and isinstance(observation.get("batch"), int)
+            and isinstance(observation.get("counts"), dict)):
+        raise ValueError("state field 'paused_observation' is invalid")
     for key in ("summary_date", "last_submit"):
         if data.get(key) is not None and not isinstance(data[key], str):
             raise ValueError(f"state field {key!r} is not a string")
@@ -274,6 +308,10 @@ def check_state(data):
         raise ValueError("state field 'recycle' lacks bytes")
     if not all(isinstance(k, str) for k in data["history"]):
         raise ValueError("state field 'history' holds a non-string")
+    verification_history = data.get("verification_history", [])
+    if not isinstance(verification_history, list) or not all(
+            value in ("ok", "plugin-error") for value in verification_history):
+        raise ValueError("state field 'verification_history' is invalid")
     for batch in data["batches"]:
         if not all(isinstance(v, str) for v in batch["outcomes"].values()) \
                 or not all(isinstance(p, str) for p in batch["files"]) \
@@ -452,9 +490,8 @@ def resume(state, now):
     state["resumes"].append({"at": now.isoformat(), "was": state["paused"]})
     state["paused"] = None
     state["streak"] = 0  # back to small batches after any stop
-    # Error rows written during the pause are not news: the next run takes a
-    # new baseline instead of pausing again on them. So is #recycle.
-    state["errors_seen_ms"] = None
+    # Preserve the error cursor: events that arrived during a pause still need
+    # a durable disposition. The next run establishes a new recycle baseline.
     state["recycle"] = None
     return True
 
@@ -785,14 +822,33 @@ def moved(row, before):
     return bool(row) and before is not None and row_before(row) != before
 
 
+def result_category(reason):
+    """Return an explicit category and bounded reason, or conservative unknown."""
+    text = str(reason or "")
+    match = RESULT_V2.match(text)
+    if match:
+        kind, code = ((match.group(1), match.group(2)) if match.group(1)
+                      else (match.group(3), match.group(4)))
+        if code in RESULT_REASONS[kind]:
+            return kind.lower(), code
+        return "unknown", "UNKNOWN_REASON"
+    if CONTENT_V1.match(text):
+        return "content", "LEGACY_V1"
+    if VERIFY_V1.match(text):
+        return "verify", "LEGACY_V1"
+    if "[DP" in text:
+        return "unknown", "UNKNOWN_ENVELOPE"
+    if (DECISION_MARK.search(text) or VERIFY_MARK.search(text)) and not tool_failure(text):
+        return ("verify" if VERIFY_MARK.search(text) else "content"), "LEGACY"
+    return "unknown", "UNCLASSIFIED"
+
+
 def plugin_error(reason):
     """True only for a deliberate rejection by our decision or verifier plugin
     (DECISION_MARK, VERIFY_MARK) that shows no tool failure: a decision about
     the file. Everything else, the plugin's display name in front of a failed
     dependency install included, is not."""
-    text = str(reason or "")
-    return bool(DECISION_MARK.search(text) or VERIFY_MARK.search(text)) \
-        and not tool_failure(text)
+    return result_category(reason)[0] in {"content", "verify"}
 
 
 def tool_failure(reason):
@@ -888,16 +944,13 @@ def size_ok(census_size, new_size, work):
 
 
 def verify_breach(history):
-    """Why the plugin errors (decision or verifier) are too many, or None. The
-    share is over the last VERIFY_WINDOW backlog outcomes, or over all of them
-    while there are fewer: an early plugin error pauses, which is the point of
-    measuring."""
+    """Stop after three consecutive failures or >5% in a full sample of 50."""
     window = history[-VERIFY_WINDOW:]
     errors = window.count("plugin-error")
     tail = history[-VERIFY_IN_A_ROW:]
     if len(tail) == VERIFY_IN_A_ROW and all(k == "plugin-error" for k in tail):
         return f"{VERIFY_IN_A_ROW} plugin failures in a row"
-    if window and errors / len(window) > VERIFY_MAX_SHARE:
+    if len(window) == VERIFY_WINDOW and errors / len(window) > VERIFY_MAX_SHARE:
         return (f"{errors} plugin failures in the last {len(window)} backlog files "
                 f"(more than {VERIFY_MAX_SHARE:.0%})")
     return None
@@ -911,7 +964,10 @@ def new_errors(rows, seen_ms, state):
     in_flight = {tdarr_id(p) for p in (batch or {}).get("files", [])}
     recorded = {tdarr_id(p): f["row_ms"] for p, f in state["files"].items()
                 if f.get("batch") is not None and f.get("row_ms") is not None}
-    return [r for r in rows if ms(r.get("lastTranscodeDate")) > seen_ms
+    seen_ids = set(state.get("errors_seen_ids") or [])
+    return [r for r in rows if (ms(r.get("lastTranscodeDate")) > seen_ms
+            or "errors_seen_ids" in state and ms(r.get("lastTranscodeDate")) == seen_ms
+            and r.get("_id") not in seen_ids)
             and r.get("_id") not in in_flight
             and ms(r.get("lastTranscodeDate")) > recorded.get(r.get("_id"), -1)]
 
@@ -976,6 +1032,13 @@ def summary_text(state, entries, now):
                          if p["eta"] is not None else "not measured yet")]
     if state["paused"]:
         lines.append(f"Paused since {state['paused']['since'][:16]}: {state['paused']['reason']}")
+    lines.append(f"Held imports: {len(state.get('held_imports', {}))}")
+    unverified = sum(r.get("acceptance") == "unverified" for r in state["files"].values())
+    if unverified:
+        lines.append(f"Historical results awaiting acceptance checks: {unverified}")
+    if state.get("paused_observation"):
+        observed = state["paused_observation"]
+        lines.append(f"Paused batch observation: {observed['batch']} at {observed['at'][:16]} UTC")
     if state.get("last_submit"):
         lines.append(f"Last batch submitted {state['last_submit'][:16]} UTC")
     if state.get("last_run"):
@@ -1009,6 +1072,9 @@ def status_text(state, entries, now):
         lines.append(f"needs attention: {path}: {state['files'][path].get('reason', '')}")
     if state["outbox"]:
         lines.append(f"mail waiting to be sent: {len(state['outbox'])}")
+    unverified = sum(r.get("acceptance") == "unverified" for r in state["files"].values())
+    if unverified:
+        lines.append(f"historical results awaiting acceptance checks: {unverified}")
     if state.get("last_run"):
         lines.append(f"last run: {state['last_run']['at'][:16]}: {state['last_run']['did']}")
     return "\n".join(lines)
