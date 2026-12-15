@@ -23,13 +23,13 @@ RUN apt-get update \
 # GC_COMMIT is the exact upstream commit the edge asset was built from;
 # factory-packs pins city packs to this same commit so binary and packs never drift.
 ARG GC_VERSION=edge
-ARG GC_COMMIT=5568fd28150e99af826a714e4784adc8532ba537
-ARG GC_SHA256=052c482c723e89e501aff1bc7b81763114b89c07eeed39b7ae35dd2cf2a211d8
+ARG GC_COMMIT=bed0f70e2bc18b97bde56696d16e73bbea236cc4
+ARG GC_SHA256=417d18a7c8c90465808636efe8eec77039322554de436e932a03171d8f693811
 ARG BD_VERSION=1.4.0
 ARG BD_SHA256=aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d
 # Dolt 2.6.0 or newer: the first release that distrusts the compromised eMudhra CAs.
-ARG DOLT_VERSION=2.8.3
-ARG DOLT_SHA256=48841c8c8f84de37703ebf42225a7d2d0bd44a5b837339e63d9d11eb794c4d65
+ARG DOLT_VERSION=2.8.4
+ARG DOLT_SHA256=a495dad5d367267f518ed11b39632d7491602dc7dfa441adf3841c7d426eddbe
 # OpenCode 2's TUI takes no --model, which Gas City's opencode provider passes
 # (gc 1.5.1); held until gascity supports OpenCode 2.
 # marble-hold: opencode <2 https://github.com/gastownhall/gascity/issues/8161 reason="OpenCode 2's TUI takes no --model, which the Gas City opencode provider passes" lift=issue created=2026-11-12 bead=home-manager-832c.30
@@ -43,8 +43,8 @@ ARG GH_VERSION=2.107.0
 ARG GH_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
 ARG KETCH_VERSION=0.22.1
 ARG KETCH_SHA256=8647e5818a98fbf7160958ccb14454359a5034994046046fc7266e07fc7620ff
-ARG AGENT_BROWSER_VERSION=0.45.0
-ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
+ARG AGENT_BROWSER_VERSION=0.45.1
+ARG AGENT_BROWSER_SHA256=02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603
 
 RUN set -eu; cd /tmp; \
     fetch() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c -; }; \
