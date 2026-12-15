@@ -1043,6 +1043,27 @@ def summary_text(state, entries, now):
         lines.append(f"Last batch submitted {state['last_submit'][:16]} UTC")
     if state.get("last_run"):
         lines.append(f"Last run: {state['last_run']['did']}")
+    successes = [r["at"] for r in state["files"].values()
+                 if r.get("status") == "ok" and isinstance(r.get("at"), str)]
+    lines.append("Last recorded success: " + (max(successes)[:16] + " UTC" if successes else "none"))
+    categories = {}
+    for r in state["files"].values():
+        if r.get("status") in STOPPED and isinstance(r.get("reason"), str):
+            category, _ = result_category(r["reason"])
+            categories[category] = categories.get(category, 0) + 1
+    if categories:
+        lines.append("Held failure categories: " + ", ".join(
+            f"{k} {v}" for k, v in sorted(categories.items())))
+    retry = state.get("tdarr_read_retry")
+    if retry:
+        try:
+            eligible = datetime.fromtimestamp(retry["eligible_at"], timezone.utc)
+            lines.append(f"Read retries: {retry['attempt']}, next eligible {eligible:%Y-%m-%d %H:%M} UTC")
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            lines.append("Read retry timing unavailable")
+    else:
+        lines.append("Read retries pending: 0")
+    lines.append("Acquisitions, remuxes and encodes: no verified counters available")
     return ". ".join(line.rstrip(".") for line in lines) + "."
 
 
