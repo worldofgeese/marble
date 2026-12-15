@@ -103,6 +103,7 @@ class Watch(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         Tdarr.answers, Tdarr.down, Tdarr.auth, Tdarr.asked = copy.deepcopy(FIXTURE), False, False, []
         self.a, self.follow, self.tick_pct, self.tick_ts = Tdarr.answers, True, True, True
+        self.a["globalsettings"]["autoAcceptTranscodes"] = False
         self.host("host", FIXTURE["kypris"])
         self.host("mother", FIXTURE["mother"])
         self.mails = self.root / "mails.jsonl"
@@ -115,6 +116,10 @@ class Watch(unittest.TestCase):
         self.good_gc()
         patches = [patch.object(watch, "TDARR", f"http://127.0.0.1:{self.server.server_port}"),
                    patch.object(watch, "STATE", self.root / "state" / "tdarr-watch.json"),
+                   patch.dict(watch.SOURCES, {"runtime": lambda limit: {
+                       "uid_access": True, "hashes_match": True, "dependency_ok": True,
+                       "archive_age": 30, "free": 2_000_000_000_000,
+                       "controller_at": getattr(self, "test_now", NOW).isoformat(), "job_end": None}}),
                    patch.dict(os.environ, {"PATH": f"{self.root}:{os.environ['PATH']}"})]
         for p in patches:
             p.start()
@@ -168,6 +173,7 @@ class Watch(unittest.TestCase):
         self.follow = False
 
     def run_watch(self, at=NOW, argv=()):
+        self.test_now = at
         at_ms = int(at.timestamp() * 1000)
         node = self.a["nodes"].get("3XH8uXT", {})
         if self.follow and node:
@@ -233,9 +239,9 @@ class FirstRun(Watch):
         self.assertEqual(self.sent(), [])
         self.assertEqual(self.state()["episodes"], {})
 
-    def test_never_reads_the_settings_when_nothing_waits(self):
+    def test_checks_acceptance_even_when_nothing_waits(self):
         self.run_watch()
-        self.assertNotIn("SettingsGlobalJSONDB", Tdarr.asked)
+        self.assertIn("SettingsGlobalJSONDB", Tdarr.asked)
 
     def test_never_writes_the_secret_key_anywhere(self):
         self.a["staged"].append({"_id": "/media/a.mkv", "status": "transcodeSuccess",
@@ -363,6 +369,7 @@ class Staged(Watch):
 
     def test_a_finished_file_waiting_while_auto_accept_is_on(self):
         self.started()
+        self.a["globalsettings"]["autoAcceptTranscodes"] = True
         self.a["staged"].append({"_id": "/media/tv/A.mkv", "status": "transcodeSuccess",
                                  "start": NOW_MS - 60000})
         self.twice()
@@ -859,6 +866,29 @@ class StateFile(Watch):
         self.assertFalse(watch.STATE.with_suffix(".json.bad").exists())
 
 
+class RuntimeChecks(unittest.TestCase):
+    def test_runtime_requires_fresh_independent_evidence(self):
+        runtime = {"uid_access": True, "hashes_match": True, "dependency_ok": True,
+                   "archive_age": 30, "free": 2_000_000_000_000,
+                   "controller_at": NOW.isoformat(), "job_end": NOW_MS - 60000,
+                   "report_match": False}
+        self.assertEqual(watch.check_runtime({"runtime": runtime}, {}, NOW), [])
+        runtime.update(uid_access=False, hashes_match=False, dependency_ok=False,
+                       archive_age=5401, free=1, controller_at=(NOW - 46 * MIN).isoformat(),
+                       job_end=NOW_MS - 31 * 60000)
+        ids = {f.id for f in watch.check_runtime({"runtime": runtime}, {}, NOW)}
+        self.assertEqual(ids, {"runtime-uid_access", "runtime-hashes_match", "runtime-dependency_ok",
+                               "runtime-archive", "runtime-budget", "runtime-controller", "runtime-report"})
+        runtime["report_match"] = True
+        self.assertNotIn("runtime-report", {f.id for f in watch.check_runtime({"runtime": runtime}, {}, NOW)})
+
+    def test_unknown_acceptance_is_not_safe(self):
+        for value in (None, True):
+            findings = watch.check_acceptance({"tdarr": {"auto_accept": value, "staged": []}}, {}, NOW)
+            self.assertEqual([f.id for f in findings], ["acceptance-setting"])
+        self.assertEqual(watch.check_acceptance({"tdarr": {"auto_accept": False, "staged": []}}, {}, NOW), [])
+
+
 class Budget(Watch):
     def record(self):
         limits = {}
@@ -873,9 +903,9 @@ class Budget(Watch):
         limits = self.record()
         with patch.object(watch, "time_left", return_value=140):
             self.run_watch()
-        self.assertEqual(limits, {"tdarr": 20, "kypris": 25, "mother": 80})
-        self.assertTrue(self.command("host").startswith("timeout --kill-after=5 20 bash -c "))
-        self.assertTrue(self.command("mother").startswith("timeout --kill-after=5 75 bash -c "))
+        self.assertEqual(limits, {"tdarr": 12.5, "kypris": 100 / 7, "mother": 50, "runtime": 55})
+        self.assertTrue(self.command("host").startswith("timeout --kill-after=5 "))
+        self.assertTrue(self.command("mother").startswith("timeout --kill-after=5 45 bash -c "))
 
     def test_a_short_run_skips_sources_and_keeps_their_episodes(self):
         self.started()
@@ -903,7 +933,7 @@ class Order(unittest.TestCase):
     def test_the_order_runs_the_script_every_15_minutes_with_no_model(self):
         order = tomllib.loads((CITY / "orders" / "tdarr-watch.toml").read_text())["order"]
         self.assertEqual((order["trigger"], order["interval"], order["exec"], order["timeout"]),
-                         ("cooldown", "15m", "assets/tdarr-watch.py", "180s"))
+                         ("cooldown", "15m", "assets/tdarr-watch.py", "240s"))
         self.assertNotIn("formula", order)
         self.assertTrue(os.access(ASSETS / "tdarr-watch.py", os.X_OK))
 

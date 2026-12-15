@@ -84,12 +84,13 @@ DRIFT_LINES = 6  # report lines named in a drift mail
 # run one after the other; each gets its weight's share of what is left after
 # MAIL_RESERVE (time the mails keep), at most its cap, so a slow Tdarr cannot
 # starve the ssh calls. Mother's share holds the drift check's 60 s.
-ORDER_TIMEOUT = 180  # orders/tdarr-watch.toml timeout
+ORDER_TIMEOUT = 240  # orders/tdarr-watch.toml timeout
 HTTP_TIMEOUT = 10
 MAIL_TIMEOUT = 20
 MAIL_RESERVE = 40
 MIN_SHARE = 5  # below this a source is skipped for the run, not called down
-SHARES = (("tdarr", 1, 25), ("kypris", 1, 25), ("mother", 3, 80))  # weight, cap (s)
+SHARES = (("tdarr", 1, 25), ("kypris", 1, 25), ("mother", 3, 80),
+          ("runtime", 3, 55))  # weight, cap (s)
 REMOTE_MARGIN = 5  # the remote timeout ends this long before the local one
 
 # /srv/marble is the openclaw_marble_work volume: it outlives the container and
@@ -170,12 +171,11 @@ def fetch_tdarr(limit):
         "health_errors": table("table6", "lastHealthCheckDate", ERROR_ROWS).get("array") or [],
         "auto_accept": None,
     }
-    # The API has no lighter read of one setting, so the settings document (it
-    # also holds the server's secret key, never kept) is read only when a staged
-    # file waits, the one time autoAcceptTranscodes matters.
-    if any(waiting(e) for e in staged):
-        settings = crud("SettingsGlobalJSONDB", "getById", "globalsettings") or {}
-        found["auto_accept"] = bool(settings.get("autoAcceptTranscodes"))
+    # Keep only the boolean. An absent setting is unknown and must not be
+    # interpreted as proof that automatic acceptance is disabled.
+    settings = crud("SettingsGlobalJSONDB", "getById", "globalsettings") or {}
+    value = settings.get("autoAcceptTranscodes")
+    found["auto_accept"] = value if isinstance(value, bool) else None
     return found
 
 
@@ -245,9 +245,28 @@ def fetch_mother(limit):
                          "echo @@nas; df -P /volume1; " + check + "echo @@end", limit)
 
 
-SOURCES = {"tdarr": fetch_tdarr, "kypris": fetch_kypris, "mother": fetch_mother}
+def fetch_runtime(limit):
+    """Run the read-only host probe and read the local controller timestamp."""
+    source = Path(__file__).with_name("tdarr-runtime-probe.py").read_bytes()
+    try:
+        result = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                                 "host", "python3", "-B", "-", "--host"], input=source,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+                                timeout=budget(limit))
+        data = json.loads(result.stdout)
+        path = Path(os.environ.get("MARBLE_TDARR_BACKLOG_STATE") or "/srv/marble/state/tdarr-backlog")
+        state = json.loads((path / "state.json").read_text())
+        data["controller_at"] = state["last_run"]["at"]
+        data["paused"] = bool(state.get("paused"))
+        return data
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise Unreachable("runtime health evidence is incomplete") from None
+
+
+SOURCES = {"tdarr": fetch_tdarr, "kypris": fetch_kypris, "mother": fetch_mother,
+           "runtime": fetch_runtime}
 SOURCE_NAMES = {"tdarr": "the Tdarr server on mother", "kypris": "loving-kypris",
-                "mother": "mother"}
+                "mother": "mother", "runtime": "the Tdarr runtime health probe"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -609,6 +628,46 @@ def check_drift(data, state, now):
         ["The watch cannot check the Tdarr config on mother for drift"] + why))]
 
 
+def check_runtime(data, state, now):
+    """Check actual service access and deployed files without starting work."""
+    runtime = data["runtime"]
+    findings = []
+    for key, title in (("uid_access", "service permissions"), ("hashes_match", "plugin hashes"),
+                       ("dependency_ok", "node dependency")):
+        if runtime.get(key) is not True:
+            findings.append(Finding("runtime-" + key, "Tdarr " + title, sentences([
+                "The runtime probe could not confirm Tdarr " + title,
+                "New conversions require a fresh preflight"])))
+    age, free = runtime.get("archive_age"), runtime.get("free")
+    if not isinstance(age, int) or not -120 <= age <= 5400:
+        findings.append(Finding("runtime-archive", "Tdarr archive age", sentences([
+            "The plugin archive is outside its 90-minute freshness window"])))
+    if not isinstance(free, int) or free < 1_500_000_000_000:
+        findings.append(Finding("runtime-budget", "Tdarr storage budget", sentences([
+            "The NAS has less than the 1.5 TB recovery floor or its free space is unknown"])))
+    at = aware(runtime.get("controller_at"))
+    if at is None or not timedelta(minutes=-2) <= now - at <= timedelta(minutes=45):
+        findings.append(Finding("runtime-controller", "Tdarr controller freshness", sentences([
+            "The controller has no fresh run within 45 minutes"])))
+    end = ms_time(runtime.get("job_end"))
+    if end and now - end > timedelta(minutes=30) and runtime.get("report_match") is not True:
+        findings.append(Finding("runtime-report", "Tdarr job report unconfirmed", sentences([
+            "The latest completed transcode has no matching report in the bounded recent scan",
+            "Check report creation and service permissions before further work"])))
+    return findings
+
+
+def check_acceptance(data, state, now):
+    tdarr = data["tdarr"]
+    value = tdarr.get("auto_accept")
+    if value is False or value is True and any(waiting(e) for e in tdarr["staged"]):
+        return []
+    return [Finding("acceptance-setting", "Tdarr acceptance setting", sentences([
+        "Automatic acceptance is enabled" if value is True else
+        "The automatic acceptance setting could not be confirmed",
+        "Keep automatic acceptance disabled until the supervised trial passes"]))]
+
+
 # (name, sources it needs, function). The state records which check owns each
 # episode, so an episode ends only when its own check ran and no longer finds it.
 CHECKS = [
@@ -619,6 +678,8 @@ CHECKS = [
     ("node-log", ("kypris",), check_node_log),
     ("space", ("mother",), check_space),
     ("drift", ("mother",), check_drift),
+    ("runtime", ("runtime",), check_runtime),
+    ("acceptance", ("tdarr",), check_acceptance),
 ]
 
 
