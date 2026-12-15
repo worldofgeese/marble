@@ -50,10 +50,10 @@ from _common import clip, host_command, sentences  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
 NODE_NAME = "LovingKypris"
-# The worker limits the node must keep. Tdarr writes them back from its UI, so a
-# change there (or a node that re-registers with the defaults) shows up here.
-EXPECTED_LIMITS = {"healthcheckcpu": 0, "healthcheckgpu": 0,
-                   "transcodecpu": 1, "transcodegpu": 2}
+# Qualification permits one conversion at a time. Zero workers is a valid
+# drained state. Worker limits are also checked when a node re-registers.
+WORKER_CAPS = {"healthcheckcpu": 0, "healthcheckgpu": 0,
+               "transcodecpu": 1, "transcodegpu": 1}
 WORKER_NO_PROGRESS = timedelta(hours=1)  # percentage unchanged this long
 WORKER_STALE = timedelta(minutes=30)  # statusTs older than this
 STAGED_MAX_AGE = timedelta(hours=2)
@@ -176,6 +176,7 @@ def fetch_tdarr(limit):
     settings = crud("SettingsGlobalJSONDB", "getById", "globalsettings") or {}
     value = settings.get("autoAcceptTranscodes")
     found["auto_accept"] = value if isinstance(value, bool) else None
+    found["stage_limit"] = settings.get("stagedFileLimit")
     return found
 
 
@@ -488,8 +489,11 @@ def check_node(data, state, now):
             + (f"{said(now - seen)} ago" if seen else "never"),
             f"The limit is {said(NODE_STALE)}"])))
     limits = node.get("workerLimits") or {}
-    wrong = [f"{k} is {limits.get(k)}, expected {v}" for k, v in EXPECTED_LIMITS.items()
-             if limits.get(k) != v]
+    wrong = [f"{k} is {limits.get(k)}, expected {'0' if cap == 0 else '0 or 1'}"
+             for k, cap in WORKER_CAPS.items()
+             if type(limits.get(k)) is not int or not 0 <= limits[k] <= cap]
+    if not wrong and limits["transcodecpu"] + limits["transcodegpu"] > 1:
+        wrong.append("More than one conversion worker is enabled")
     if wrong:
         found.append(Finding("node-limits", "node worker limits changed", sentences(
             [f"{NODE_NAME} has other worker limits than expected"] + wrong)))
@@ -633,7 +637,7 @@ def check_runtime(data, state, now):
     runtime = data["runtime"]
     findings = []
     for key, title in (("uid_access", "service permissions"), ("hashes_match", "plugin hashes"),
-                       ("dependency_ok", "node dependency")):
+                       ("dependency_ok", "node dependency"), ("policy_approved", "approved production policy")):
         if runtime.get(key) is not True:
             findings.append(Finding("runtime-" + key, "Tdarr " + title, sentences([
                 "The runtime probe could not confirm Tdarr " + title,
@@ -660,12 +664,16 @@ def check_runtime(data, state, now):
 def check_acceptance(data, state, now):
     tdarr = data["tdarr"]
     value = tdarr.get("auto_accept")
-    if value is False or value is True and any(waiting(e) for e in tdarr["staged"]):
-        return []
-    return [Finding("acceptance-setting", "Tdarr acceptance setting", sentences([
-        "Automatic acceptance is enabled" if value is True else
-        "The automatic acceptance setting could not be confirmed",
-        "Keep automatic acceptance disabled until the supervised trial passes"]))]
+    findings = []
+    if value is not False:
+        findings.append(Finding("acceptance-setting", "Tdarr acceptance setting", sentences([
+            "Automatic acceptance is enabled" if value is True else
+            "The automatic acceptance setting could not be confirmed",
+            "Keep automatic acceptance disabled until the supervised trial passes"])))
+    if str(tdarr.get("stage_limit")) != "1":
+        findings.append(Finding("stage-limit", "Tdarr staging limit", sentences([
+            "The staging limit could not be confirmed as one"])))
+    return findings
 
 
 # (name, sources it needs, function). The state records which check owns each
@@ -775,6 +783,32 @@ def save_state(state):
     tmp.replace(STATE)
 
 
+def record_run(state, now, reasons):
+    """Keep a bounded rolling record of skipped checks and their reasons."""
+    cutoff = now - timedelta(hours=24)
+    history = state.get("skip_history", [])
+    if not isinstance(history, list):
+        history = []
+    history = [r for r in history if isinstance(r, dict) and aware(r.get("at"))
+               and cutoff <= aware(r["at"]) <= now and isinstance(r.get("reasons"), list)]
+    state["skip_history"] = (history + [{"at": now.isoformat(), "reasons": sorted(set(reasons))}])[-192:]
+
+
+def skip_summary(state, now):
+    history = state.get("skip_history", [])
+    if not isinstance(history, list):
+        history = []
+    rows = [r for r in history if isinstance(r, dict) and aware(r.get("at"))
+            and now - timedelta(hours=24) <= aware(r["at"]) <= now
+            and isinstance(r.get("reasons"), list)]
+    counts = {}
+    for row in rows:
+        for reason in set(x for x in row["reasons"] if isinstance(x, str)):
+            counts[reason] = counts.get(reason, 0) + 1
+    return {"runs": len(rows), "first": min((r["at"] for r in rows), default=None),
+            "last": max((r["at"] for r in rows), default=None), "reasons": counts}
+
+
 def key(fid, since):
     return f"tdarr-{fid}-{int(datetime.fromisoformat(since).timestamp())}"
 
@@ -837,15 +871,20 @@ def down_finding(source, e):
 
 
 def main(argv=None, now=None):
-    dry_run = "--dry-run" in (argv if argv is not None else sys.argv[1:])
+    args = argv if argv is not None else sys.argv[1:]
+    dry_run = "--dry-run" in args
     now = now or datetime.now(timezone.utc)
+    if "--skip-summary" in args:
+        print(json.dumps(skip_summary(load_state(True), now), sort_keys=True))
+        return 0
     state = load_state(dry_run)
     episodes = state.setdefault("episodes", {})
     data, down, skipped = gather()
-    current, events, ran, failed, notes = {}, [], set(), 0, []
+    current, events, ran, failed, notes, skip_reasons = {}, [], set(), 0, [], []
     for source in SOURCES:
         if source in skipped:
             notes.append(f"source {source} skipped: {skipped[source]}")
+            skip_reasons.append(f"source:{source}:time-budget")
             continue
         ran.add(f"source:{source}")
         if source in down:
@@ -853,11 +892,13 @@ def main(argv=None, now=None):
             current[f.id] = (f"source:{source}", f)
     for name, needs, check in CHECKS:
         if any(s not in data for s in needs):
+            skip_reasons.extend(f"check:{name}:source-{s}-unavailable" for s in needs if s not in data)
             continue
         try:
             found = check(data, state, now)
         except Missing as e:
             notes.append(f"check {name} skipped: {e}")
+            skip_reasons.append(f"check:{name}:missing-input:{clip(str(e), 120)}")
             continue
         except Exception as e:  # one broken check must not stop the others
             print(f"tdarr-watch: check {name} failed: {why(e)}", file=sys.stderr)
@@ -927,6 +968,7 @@ def main(argv=None, now=None):
     else:
         for note in notes:
             print(f"tdarr-watch: {note}", file=sys.stderr)
+        record_run(state, now, skip_reasons)
         try:
             save_state(state)
         except OSError as e:

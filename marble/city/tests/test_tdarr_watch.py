@@ -104,6 +104,8 @@ class Watch(unittest.TestCase):
         Tdarr.answers, Tdarr.down, Tdarr.auth, Tdarr.asked = copy.deepcopy(FIXTURE), False, False, []
         self.a, self.follow, self.tick_pct, self.tick_ts = Tdarr.answers, True, True, True
         self.a["globalsettings"]["autoAcceptTranscodes"] = False
+        self.a["globalsettings"]["stagedFileLimit"] = "1"
+        self.a["nodes"]["3XH8uXT"]["workerLimits"]["transcodegpu"] = 0
         self.host("host", FIXTURE["kypris"])
         self.host("mother", FIXTURE["mother"])
         self.mails = self.root / "mails.jsonl"
@@ -117,7 +119,7 @@ class Watch(unittest.TestCase):
         patches = [patch.object(watch, "TDARR", f"http://127.0.0.1:{self.server.server_port}"),
                    patch.object(watch, "STATE", self.root / "state" / "tdarr-watch.json"),
                    patch.dict(watch.SOURCES, {"runtime": lambda limit: {
-                       "uid_access": True, "hashes_match": True, "dependency_ok": True,
+                       "uid_access": True, "hashes_match": True, "dependency_ok": True, "policy_approved": True,
                        "archive_age": 30, "free": 2_000_000_000_000,
                        "controller_at": getattr(self, "test_now", NOW).isoformat(), "job_end": None}}),
                    patch.dict(os.environ, {"PATH": f"{self.root}:{os.environ['PATH']}"})]
@@ -373,9 +375,9 @@ class Staged(Watch):
         self.a["staged"].append({"_id": "/media/tv/A.mkv", "status": "transcodeSuccess",
                                  "start": NOW_MS - 60000})
         self.twice()
-        [(subject, text, _)] = self.sent()
-        self.assertEqual(subject, "Marble: Tdarr — staged file while auto-accept is on")
-        self.assertIn("1 finished file waits in staging", text)
+        sent = {subject: text for subject, text, _ in self.sent()}
+        self.assertIn("Marble: Tdarr — Tdarr acceptance setting", sent)
+        self.assertIn("1 finished file waits in staging", sent["Marble: Tdarr — staged file while auto-accept is on"])
 
     def test_a_file_waiting_for_review_over_2_hours(self):
         self.started()
@@ -402,6 +404,16 @@ class Staged(Watch):
 
 
 class Node(Watch):
+    def test_drained_or_single_worker_is_allowed(self):
+        node = self.a["nodes"]["3XH8uXT"]
+        node["workerLimits"]["transcodecpu"] = 0
+        data = {"tdarr": {"nodes": {"node": node}}}
+        self.assertNotIn("node-limits", {f.id for f in watch.check_node(data, {}, NOW)})
+        node["workerLimits"]["transcodegpu"] = 1
+        self.assertNotIn("node-limits", {f.id for f in watch.check_node(data, {}, NOW)})
+        node["workerLimits"]["transcodecpu"] = 1
+        self.assertIn("node-limits", {f.id for f in watch.check_node(data, {}, NOW)})
+
     def test_the_node_is_missing(self):
         self.started()
         self.follow = False
@@ -867,26 +879,38 @@ class StateFile(Watch):
 
 
 class RuntimeChecks(unittest.TestCase):
+    def test_skipped_runs_are_counted_and_expire(self):
+        state = {}
+        watch.record_run(state, NOW - timedelta(hours=25), ["old"])
+        watch.record_run(state, NOW - MIN, ["source:mother:time-budget"] * 2)
+        watch.record_run(state, NOW, [])
+        summary = watch.skip_summary(state, NOW)
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(summary["reasons"], {"source:mother:time-budget": 1})
+
     def test_runtime_requires_fresh_independent_evidence(self):
-        runtime = {"uid_access": True, "hashes_match": True, "dependency_ok": True,
+        runtime = {"uid_access": True, "hashes_match": True, "dependency_ok": True, "policy_approved": True,
                    "archive_age": 30, "free": 2_000_000_000_000,
                    "controller_at": NOW.isoformat(), "job_end": NOW_MS - 60000,
                    "report_match": False}
         self.assertEqual(watch.check_runtime({"runtime": runtime}, {}, NOW), [])
-        runtime.update(uid_access=False, hashes_match=False, dependency_ok=False,
+        runtime.update(uid_access=False, hashes_match=False, dependency_ok=False, policy_approved=False,
                        archive_age=5401, free=1, controller_at=(NOW - 46 * MIN).isoformat(),
                        job_end=NOW_MS - 31 * 60000)
         ids = {f.id for f in watch.check_runtime({"runtime": runtime}, {}, NOW)}
-        self.assertEqual(ids, {"runtime-uid_access", "runtime-hashes_match", "runtime-dependency_ok",
+        self.assertEqual(ids, {"runtime-uid_access", "runtime-hashes_match", "runtime-dependency_ok", "runtime-policy_approved",
                                "runtime-archive", "runtime-budget", "runtime-controller", "runtime-report"})
         runtime["report_match"] = True
         self.assertNotIn("runtime-report", {f.id for f in watch.check_runtime({"runtime": runtime}, {}, NOW)})
 
     def test_unknown_acceptance_is_not_safe(self):
         for value in (None, True):
-            findings = watch.check_acceptance({"tdarr": {"auto_accept": value, "staged": []}}, {}, NOW)
+            findings = watch.check_acceptance({"tdarr": {"auto_accept": value, "stage_limit": "1", "staged": []}}, {}, NOW)
             self.assertEqual([f.id for f in findings], ["acceptance-setting"])
-        self.assertEqual(watch.check_acceptance({"tdarr": {"auto_accept": False, "staged": []}}, {}, NOW), [])
+        self.assertEqual(watch.check_acceptance({"tdarr": {"auto_accept": False, "stage_limit": "1", "staged": []}}, {}, NOW), [])
+        for limit in (None, 0, 100):
+            findings = watch.check_acceptance({"tdarr": {"auto_accept": False, "stage_limit": limit}}, {}, NOW)
+            self.assertEqual([f.id for f in findings], ["stage-limit"])
 
 
 class Budget(Watch):

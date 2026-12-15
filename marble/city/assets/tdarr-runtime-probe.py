@@ -72,7 +72,11 @@ from pathlib import Path
 root = Path('/volume1/homes/taohansen/docker/tdarr')
 server = root / 'server/Tdarr'
 names = ('Local/Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay.js',
-         'Local/Tdarr_Plugin_local_Verify_Output.js', 'package.json')
+         'Local/Tdarr_Plugin_local_Verify_Output.js',
+         'Local/Tdarr_Plugin_local_Policy_Production.js',
+         'Local/Tdarr_Plugin_local_Policy_Production_Verify.js', 'package.json')
+approved = ('28d576271bde308256cfd7a7becb263b97355b68fbdcc22d2a495c36cced9a1b',
+            'ca9178837438c4a66be0b2b4f428b08bf3b89a47db1d137c867c09b0cf94f3b1')
 digest = lambda b: hashlib.sha256(b).hexdigest()
 with zipfile.ZipFile(server / 'nodePlugins.Zip') as archive:
     hashes = []
@@ -100,7 +104,8 @@ row = db.execute("select json_data from jobsjsondb where json_extract(json_data,
 db.close()
 job = json.loads(row[0]) if row else None
 report = report_status(server / 'DB2/JobReports', job)
-print(json.dumps({'hashes': hashes, 'uid_access': uid,
+print(json.dumps({'hashes': hashes, 'policy_approved': tuple(h[0] for h in hashes[2:4]) == approved,
+    'uid_access': uid,
     'archive_age': int(time.time() - (server / 'nodePlugins.Zip').stat().st_mtime),
     'free': os.statvfs('/volume1/video').f_bavail * os.statvfs('/volume1/video').f_frsize,
     'job_end': job.get('end') if job else None, 'report_status': report,
@@ -116,13 +121,15 @@ def host_probe():
     data = json.loads(command(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                                'mother', 'python3 -B -'], NAS.encode(), 25))
     names = ('Local/Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay.js',
-             'Local/Tdarr_Plugin_local_Verify_Output.js', 'package.json')
+             'Local/Tdarr_Plugin_local_Verify_Output.js',
+             'Local/Tdarr_Plugin_local_Policy_Production.js',
+             'Local/Tdarr_Plugin_local_Policy_Production_Verify.js', 'package.json')
     root = '/app/Tdarr_Node/assets/app/plugins/'
     for name, hashes in zip(names, data['hashes']):
         hashes.append(hashlib.sha256(command(['podman', 'exec', 'tdarr-node', 'cat', root + name])).hexdigest())
     dep = json.loads(command(['podman', 'exec', 'tdarr-node', 'cat',
                               root + 'node_modules/import-fresh/package.json']))['version']
-    data['hashes_match'] = len(data['hashes']) == 3 and all(len(h) == 4 and len(set(h)) == 1 for h in data.pop('hashes'))
+    data['hashes_match'] = len(data['hashes']) == len(names) and all(len(h) == 4 and len(set(h)) == 1 for h in data.pop('hashes'))
     data['dependency_ok'] = dep == '3.3.1'
     return data
 
