@@ -75,8 +75,8 @@ names = ('Local/Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay.js',
          'Local/Tdarr_Plugin_local_Verify_Output.js',
          'Local/Tdarr_Plugin_local_Policy_Production.js',
          'Local/Tdarr_Plugin_local_Policy_Production_Verify.js', 'package.json')
-approved = ('28d576271bde308256cfd7a7becb263b97355b68fbdcc22d2a495c36cced9a1b',
-            'ca9178837438c4a66be0b2b4f428b08bf3b89a47db1d137c867c09b0cf94f3b1')
+approved = ('b413da44174122ba29de7a2a3e76034e76aa7360bfa5c8ea4503bdd2856c4bdb',
+            'fda474c7739a0b406193bf7724204aeaefe1aa8d802f534413063bc7f9bc26ef')
 digest = lambda b: hashlib.sha256(b).hexdigest()
 with zipfile.ZipFile(server / 'nodePlugins.Zip') as archive:
     hashes = []
