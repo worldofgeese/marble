@@ -110,8 +110,15 @@ class RunTests(Base):
         cmd = (self.root / "mother.cmd").read_text()
         self.assertTrue(cmd.startswith("timeout --kill-after="))
         self.assertIn("cd /volume1/homes/taohansen/docker", cmd)
-        self.assertIn("exec python3 tdarr/original-language/build-lookup.py", cmd)
+        self.assertIn("python3 -B tdarr/original-language/build-lookup.py &&", cmd)
+        self.assertIn("exec python3 -B tdarr/policy/title_policy.py", cmd)
+        self.assertIn("--overrides tdarr/policy/title-overrides.json", cmd)
+        self.assertIn("--output /volume1/video/.tdarr/title-policy.json", cmd)
         self.assertNotIn("--dry-run", cmd)
+
+    def test_dry_run_applies_to_both_lookups(self):
+        cmd = lang.remote_script(True)
+        self.assertEqual(cmd.count("--dry-run"), 2)
 
     def test_good_run_is_silent(self):
         rc, out, err = self.run_main()

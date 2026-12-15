@@ -33,6 +33,9 @@ from _common import clip, host_command, sentences  # noqa: E402
 DOCKER_DIR = "/volume1/homes/taohansen/docker"  # kypris/mother-stack on mother
 SCRIPT = "tdarr/original-language/build-lookup.py"
 LOOKUP = "/volume1/video/.tdarr/original-language.json"
+TITLE_SCRIPT = "tdarr/policy/title_policy.py"
+TITLE_OVERRIDES = "tdarr/policy/title-overrides.json"
+TITLE_LOOKUP = "/volume1/video/.tdarr/title-policy.json"
 ORDER_TIMEOUT = 120  # orders/tdarr-original-language.toml timeout
 SSH_CAP = 90
 MAIL_TIMEOUT = 20
@@ -46,10 +49,14 @@ STATE = Path(os.environ.get("MARBLE_TDARR_LANG_STATE")
 
 
 def remote_script(dry_run):
+    option = " --dry-run" if dry_run else ""
     return (f"cd {DOCKER_DIR} || exit 1; "
             f"[ -f {SCRIPT} ] || {{ echo '{DOCKER_DIR}/{SCRIPT} is not on mother' >&2; "
             f"exit {MISSING}; }}; "
-            f"exec python3 {SCRIPT}" + (" --dry-run" if dry_run else ""))
+            f"[ -f {TITLE_SCRIPT} ] && [ -f {TITLE_OVERRIDES} ] || {{ "
+            f"echo 'title policy source is not on mother' >&2; exit {MISSING}; }}; "
+            f"python3 -B {SCRIPT}{option} && exec python3 -B {TITLE_SCRIPT} "
+            f"--overrides {TITLE_OVERRIDES} --output {TITLE_LOOKUP}{option}")
 
 
 def refresh(dry_run):
