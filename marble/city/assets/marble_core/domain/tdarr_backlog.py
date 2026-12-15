@@ -78,6 +78,11 @@ RESULT_V2 = re.compile(
     r"(?:Verify transcode output before replacement: )?"
     r"Tdarr_Plugin_local_Verify_Output \(policy v\d+(?:\.\d+)*\): "
     r"\[DP2:(VERIFY):([A-Z_]{1,32})\])(?: |$)")
+PRODUCTION_RESULT = re.compile(
+    r"^(?:(?:Reviewed media policy: )?Tdarr_Plugin_local_Policy_Production v\d+(?:\.\d+)*: "
+    r"\[DP2:(CONTENT):([A-Z_]{1,32})\]|"
+    r"(?:Independent media verification: )?Tdarr_Plugin_local_Policy_Production_Verify "
+    r"\(policy v\d+(?:\.\d+)*\): \[DP2:(VERIFY):([A-Z_]{1,32})\])(?: |$)")
 RESULT_REASONS = {
     "CONTENT": frozenset({"SOURCE_INVALID", "NAME_CONFLICT", "METADATA_AMBIGUOUS"}),
     "VERIFY": frozenset({"OUTPUT_INVALID", "TRACK_MISSING", "SOURCE_CHANGED"}),
@@ -816,7 +821,7 @@ def moved(row, before):
 def result_category(reason):
     """Return an explicit category and bounded reason, or conservative unknown."""
     text = str(reason or "")
-    match = RESULT_V2.match(text)
+    match = RESULT_V2.match(text) or PRODUCTION_RESULT.match(text)
     if match:
         kind, code = ((match.group(1), match.group(2)) if match.group(1)
                       else (match.group(3), match.group(4)))
