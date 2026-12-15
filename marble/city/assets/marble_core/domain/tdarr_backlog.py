@@ -42,9 +42,6 @@ RECYCLE = "/volume1/video/#recycle"  # empty today (recycle bin off); absent pas
 SECONDS_PER_GB = 300
 
 # Batches.
-FIRST_BATCH = 5
-MAX_BATCH = 25
-GROW_AFTER = 100  # clean files in a row until the batch reaches MAX_BATCH
 SMALLEST_FIRST = 50  # the first files submitted go smallest first, to measure
 MEASURE_MIN = 300_000_000  # ... of the files of at least this size
 TINY = 1_000_000  # files under this go last; an error on one needs attention
@@ -759,12 +756,6 @@ def nas_gates(facts):
 
 # ---------------------------------------------------------------- batches
 
-def batch_size(streak):
-    """FIRST_BATCH, growing with the clean streak to MAX_BATCH at GROW_AFTER."""
-    grown = (MAX_BATCH - FIRST_BATCH) * min(max(streak, 0), GROW_AFTER) // GROW_AFTER
-    return FIRST_BATCH + grown
-
-
 def pick(entries, files, limit):
     """Up to limit pending census entries, in the order to try them. Until
     SMALLEST_FIRST files were submitted, the smallest films and episodes of at
@@ -1079,7 +1070,7 @@ def status_text(state, entries, now):
              f"remaining: {p['remaining']} ({gb(p['remaining_bytes'])}), pending {p['pending']}",
              "pace: " + (f"about {said(p['eta'])} to go" if p["eta"] is not None
                          else "not measured yet"),
-             f"next batch: {batch_size(state['streak'])} files (clean streak {state['streak']})"]
+             f"next batch: {state.get('rollout', {}).get('tier', 1)} files (clean streak {state['streak']})"]
     batch = open_batch(state)
     if batch:
         lines.append(f"in flight: batch {batch['n']}, {len(batch['files'])} files, "

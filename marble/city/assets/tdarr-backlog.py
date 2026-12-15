@@ -77,6 +77,7 @@ from _common import clip  # noqa: E402
 from marble_core.domain import tdarr_backlog as rules  # noqa: E402
 from marble_core.domain import tdarr_reconciliation as reconciliation  # noqa: E402
 from marble_core.domain import tdarr_cursor as cursor  # noqa: E402
+from marble_core.domain import tdarr_rollout as rollout  # noqa: E402
 from marble_core.domain import tdarr_read_retry as read_retry  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
@@ -352,6 +353,95 @@ def stat_files(paths):
         else:
             raise Unreachable(f"stat answered {clip(line, 80)!r} for {path}")
     return found
+
+
+FINGERPRINT = """
+import hashlib,json,os,sys
+from pathlib import Path
+p=Path(json.load(sys.stdin))
+root=Path('/volume1/video')
+if p.resolve(strict=True)!=p or root not in p.parents or not p.is_file(): raise SystemExit(2)
+def ident():
+ s=p.stat()
+ return dict(device=s.st_dev,inode=s.st_ino,bytes=s.st_size,mtime_ns=s.st_mtime_ns,ctime_ns=s.st_ctime_ns)
+before=ident()
+h=hashlib.sha256()
+with p.open('rb') as f:
+ for chunk in iter(lambda:f.read(1048576),b''): h.update(chunk)
+if ident()!=before: raise SystemExit(2)
+print(json.dumps(dict(before,sha256=h.hexdigest())))
+"""
+
+
+def fingerprint_file(path):
+    try:
+        value = json.loads(ssh_mother("python3 -B -c " + sh_quote(FINGERPRINT),
+                                      json.dumps(rules.nas_path(path))))
+        if not rollout.generation(value):
+            raise ValueError("invalid fingerprint")
+        return value
+    except (ValueError, TypeError):
+        raise Unreachable("source fingerprint unavailable") from None
+
+
+def admitted_paths():
+    command = ("python3 -B /volume1/homes/taohansen/docker/tdarr/recovery/"
+               "production_gate.py --list")
+    try:
+        paths = json.loads(ssh_mother(command, ""))
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            raise ValueError("invalid admission list")
+        return set(paths)
+    except (ValueError, TypeError):
+        raise Unreachable("production admission list unavailable") from None
+
+
+def rollout_ready(state, now):
+    """Advance only after native post-checks bind every submitted generation."""
+    batches = [b for b in state["batches"] if b.get("admissions") and b.get("closed")
+               and not b.get("rollout_verified")]
+    if not batches:
+        return True
+    batch = batches[0]
+    if any(v != "ok" for v in batch["outcomes"].values()) \
+            or len(batch["outcomes"]) != len(batch["files"]):
+        state.setdefault("rollout", {})["tier"] = 1
+        stop(state, f"batch {batch['n']} needs independent review before further dispatch", now)
+        return False
+    request = [{"path": rules.nas_path(p), "admission": batch["admissions"][p]}
+               for p in batch["files"]]
+    try:
+        command = ("python3 -B /volume1/homes/taohansen/docker/tdarr/recovery/"
+                   "production_disposition.py --outcomes")
+        evidence = json.loads(ssh_mother(command, json.dumps(request)))
+    except (Unreachable, ValueError, TypeError):
+        return False
+    records = [evidence.get(r["path"], {}) for r in request] if isinstance(evidence, dict) else []
+    if len(records) != len(request) or not all(r.get("verified") is True for r in records):
+        return False
+    tier = rollout.limit(state)
+    device = all(r.get("device_verified") is True for r in records)
+    if tier == 1 and not device:
+        return False
+    rollout.record_clean_batch(state, ["verified"] * len(records), device)
+    batch["rollout_verified"] = now.isoformat()
+    return True
+
+
+def read_admissions(paths):
+    """Ask the NAS gate to revalidate signed, protected per-generation evidence."""
+    if not paths:
+        return {}
+    command = ("python3 -B /volume1/homes/taohansen/docker/tdarr/recovery/"
+               "production_gate.py --check")
+    try:
+        result = json.loads(ssh_mother(command, json.dumps([rules.nas_path(p) for p in paths])))
+        if not isinstance(result, dict):
+            raise ValueError("invalid admission response")
+        return {p: result[rules.nas_path(p)] for p in paths
+                if rules.nas_path(p) in result and isinstance(result[rules.nas_path(p)], dict)}
+    except (ValueError, TypeError):
+        raise Unreachable("production admission evidence unavailable") from None
 
 
 def sh_quote(text):
@@ -634,6 +724,11 @@ def check_batch(state, batch, rows, entries, now):
         if batch not in state["batches"] or state["paused"]:
             return
     census = {e["path"]: e for e in entries}
+    for path, admission in batch.get("admissions", {}).items():
+        fp = admission["fingerprint"]
+        if path in census:
+            census[path] = dict(census[path], size=fp["bytes"],
+                                mtime=fp["mtime_ns"] / 1_000_000_000, inode=fp["inode"])
     seen = batch.setdefault("seen_queued", [])
     ended = {}
     for path in batch["files"]:
@@ -698,6 +793,9 @@ def check_batch(state, batch, rows, entries, now):
                         f"file {path}: {clip(reason, 200)}", now)
         state["files"][path] = record
         batch["outcomes"][path] = kind
+        retry = state.get("retry_requests", {}).get(path)
+        if retry and retry.get("status") == "submitted" and retry.get("batch") == batch["n"]:
+            retry.update(status="observed", outcome=kind, ended=now.isoformat())
         log(f"batch {batch['n']}: {path}: {record['status']}")
         if kind == "plugin-error":
             if rules.result_category(reason)[0] == "verify":
@@ -740,8 +838,21 @@ def elapsed():
 def next_batch(state, entries, tdarr, now, dry_run):
     """Submit the next batch when every gate is clear. Returns what it did."""
     local = now.astimezone(ZONE)
-    size = rules.batch_size(state["streak"])
-    candidates = rules.pick(entries, state["files"], 2 * size)
+    size = rollout.limit(state)
+    if not rollout_ready(state, now):
+        return "skip: previous batch needs verified acceptance or device evidence"
+    try:
+        admitted = admitted_paths()
+    except Unreachable as e:
+        return f"skip: {e}"
+    candidates = rules.pick([e for e in entries if rules.nas_path(e["path"]) in admitted],
+                            state["files"], 2 * size)
+    retry = None
+    for path, request in sorted(state.get("retry_requests", {}).items()):
+        if request.get("status") == "requested":
+            retry = path
+            candidates = [e for e in entries if e["path"] == path]
+            break
     if not candidates:
         return "nothing left to submit"
     busy = rules.tdarr_busy(tdarr, NODE_NAME)
@@ -764,12 +875,29 @@ def next_batch(state, entries, tdarr, now, dry_run):
     try:
         stats = stat_files([e["path"] for e in candidates])
         rows = file_rows([e["path"] for e in candidates])
+        admissions = read_admissions([e["path"] for e in candidates])
     except Unreachable as e:
         return f"skip: {e}"
     chosen = []
     for entry in candidates:
         path = entry["path"]
-        why = rules.census_check(entry, stats.get(path))
+        admission = admissions.get(path) or {}
+        fingerprint = admission.get("fingerprint")
+        if not rollout.generation(fingerprint) or not rollout.digest(admission.get("policy")) \
+                or not rollout.digest(admission.get("receipt_sha256")) \
+                or not rollout.digest(admission.get("manifest_sha256")) \
+                or admission.get("route") not in ("cpu", "qsv"):
+            continue
+        if retry:
+            if not rollout.eligible(state["retry_requests"][path], fingerprint, admission["policy"]):
+                continue
+            why = None  # The explicitly requested generation replaces the old census identity.
+        else:
+            why = rules.census_check(entry, stats.get(path))
+        actual = stats.get(path)
+        if why is None and (not actual or (fingerprint["bytes"], fingerprint["mtime_ns"] // 1_000_000_000,
+                          fingerprint["inode"]) != tuple(actual)):
+            continue
         if why is None and not rows.get(path):
             why = "unknown"
         if why is None and (rows[path].get("TranscodeDecisionMaker") == "Queued"
@@ -784,8 +912,11 @@ def next_batch(state, entries, tdarr, now, dry_run):
                                                "unknown": "Tdarr has no row for it"}[why]}
             log(f"{'would skip' if dry_run else 'skipped'} {path}: {why}")
             continue
+        if retry:
+            entry = dict(entry, size=fingerprint["bytes"],
+                         mtime=fingerprint["mtime_ns"] / 1_000_000_000, inode=fingerprint["inode"])
         entry = dict(entry, work=rules.expected_work(rows[path], entry["size"]))
-        chosen.append(entry)
+        chosen.append(dict(entry, admission=admission))
         if len(chosen) == size:
             break
     if not chosen:
@@ -810,17 +941,24 @@ def next_batch(state, entries, tdarr, now, dry_run):
     batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
              "closed": None, "verified": False, "recycle": facts["recycle"],
-             "before": {e["path"]: rules.row_before(rows[e["path"]]) for e in chosen}}
+             "before": {e["path"]: rules.row_before(rows[e["path"]]) for e in chosen},
+             "admissions": {e["path"]: e["admission"] for e in chosen}}
     state["batches"].append(batch)
     for entry in chosen:
         state["files"][entry["path"]] = {"status": "queued", "batch": n, "at": at.isoformat(),
                                          "work": entry["work"]}
+    if retry:
+        state["retry_requests"][retry].update(status="submitted", batch=n)
     try:
         save_state(state)  # recorded before the submit: never a batch Tdarr has and we lack
     except OSError as e:
         state["batches"].remove(batch)
         for entry in chosen:
             del state["files"][entry["path"]]
+        if retry:
+            state["files"][retry] = state["retry_requests"][retry]["previous"]
+            state["retry_requests"][retry].update(status="requested")
+            state["retry_requests"][retry].pop("batch", None)
         return f"skip: cannot save the state before the submit, so no batch: {clip(e, 200)}"
     try:
         submit(batch["files"])
@@ -829,6 +967,10 @@ def next_batch(state, entries, tdarr, now, dry_run):
             state["batches"].remove(batch)
             for entry in chosen:
                 del state["files"][entry["path"]]
+            if retry:
+                state["files"][retry] = state["retry_requests"][retry]["previous"]
+                state["retry_requests"][retry].update(status="requested")
+                state["retry_requests"][retry].pop("batch", None)
             return f"submit failed before it reached Tdarr, batch {n} dropped: {e}"
         batch["submit_error"] = clip(e, 200)  # Tdarr may have it: the rows tell
         warn(f"submit of batch {n} failed, checking whether Tdarr took it: {e}")
@@ -1288,6 +1430,27 @@ def do_status(now):
     return 0
 
 
+def do_request_retry(path, policy, now, dry_run):
+    """Record one generation-specific intent. Dispatch remains separately gated."""
+    try:
+        with locked(LOCK_WAIT):
+            entries = load_backlog()
+            state = rules.check_state(json.loads(state_path().read_bytes()))
+            if not state["paused"] or rules.open_batch(state) or not entries \
+                    or path not in {e["path"] for e in entries}:
+                raise ValueError("a paused, closed backlog and exact census path are required")
+            fingerprint = fingerprint_file(path)
+            changed = rollout.request(state, path, fingerprint, policy, now.isoformat())
+            if changed and not dry_run:
+                save_state(state)
+            log("retry intent " + ("recorded" if changed and not dry_run else
+                                   "would be recorded" if changed else "already recorded"))
+            return 0
+    except (OSError, ValueError, Busy, Unreachable) as error:
+        warn(f"retry request refused: {error}")
+        return 1
+
+
 def do_abandon(now, why, dry_run):
     return do_pause(now, None, False, dry_run, abandon=why)
 
@@ -1367,6 +1530,10 @@ def main(argv=None, now=None):
                        help="record independently attributed historical results while paused")
     group.add_argument("--reconcile-cursor", action="store_true",
                        help="repair a legacy cursor from retained closed-batch evidence")
+    group.add_argument("--request-retry", metavar="CENSUS_PATH",
+                       help="record one paused, generation-specific retry intent")
+    parser.add_argument("--retry-policy", metavar="SHA256",
+                        help="policy hash for --request-retry")
     group.add_argument("--resume", action="store_true")
     group.add_argument("--pause", metavar="REASON")
     group.add_argument("--import-census", metavar="FILE")
@@ -1395,6 +1562,11 @@ def main(argv=None, now=None):
         return do_reconcile_apply(args.reconcile_apply, now, args.dry_run)
     if args.reconcile_cursor:
         return do_reconcile_cursor(now, args.dry_run)
+    if args.request_retry:
+        return do_request_retry(args.request_retry, args.retry_policy, now, args.dry_run)
+    if args.retry_policy:
+        warn("--retry-policy requires --request-retry")
+        return 2
     if args.pause is not None and not args.pause.strip():
         warn("--pause needs a reason")
         return 2

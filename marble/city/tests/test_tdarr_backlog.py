@@ -34,6 +34,7 @@ from marble_core.domain import tdarr_backlog as rules  # noqa: E402
 spec = importlib.util.spec_from_file_location("tdarr_backlog_script", ASSETS / "tdarr-backlog.py")
 script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(script)
+real_rollout_ready = script.rollout_ready
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "tdarr-backlog.json").read_text())
 CPH = ZoneInfo("Europe/Copenhagen")
@@ -517,9 +518,15 @@ class Mother(unittest.TestCase):
 
 
 class Batches(unittest.TestCase):
-    def test_size_grows_from_5_to_25_over_100_clean_files(self):
-        self.assertEqual([rules.batch_size(s) for s in (0, 4, 5, 50, 99, 100, 500)],
-                         [5, 5, 6, 15, 24, 25, 25])
+    def test_rollout_requires_verified_tiers(self):
+        from marble_core.domain import tdarr_rollout as rollout
+        state = {}
+        self.assertEqual(rollout.limit(state), 1)
+        self.assertFalse(rollout.record_clean_batch(state, ["verified"]))
+        for tier, next_tier in ((1, 5), (5, 10), (10, 25), (25, 25)):
+            self.assertEqual(rollout.limit(state), tier)
+            self.assertTrue(rollout.record_clean_batch(state, ["verified"] * tier, True))
+            self.assertEqual(rollout.limit(state), next_tier)
 
     def test_measure_with_the_smallest_files_of_300_mb_then_extras_and_tiny_files_last(self):
         sizes = [("tv/A/S01E01.mp4", 2_000_000_000), ("tv/A/S01E02.mp4", 400_000_000),
@@ -790,10 +797,16 @@ class Run(unittest.TestCase):
         for name, fake in (("STATE_DIR", self.dir),
                            ("fetch_tdarr", self.fake_tdarr), ("file_rows", self.fake_rows),
                            ("stat_files", self.fake_stat), ("mother_facts", self.fake_mother),
+                           ("admitted_paths", lambda: {rules.nas_path(e["path"]) for e in self.entries}),
+                           ("read_admissions", self.fake_admissions),
+                           ("rollout_ready", lambda state, now: True),
                            ("submit", self.fake_submit), ("run", self.fake_run)):
             patcher = patch.object(script, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(script.rollout, "limit", return_value=5)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.main(["--import-census", str(self.write_census())])
 
     def write_census(self):
@@ -814,6 +827,18 @@ class Run(unittest.TestCase):
     def fake_stat(self, paths):
         self.calls.append("stat")
         return {p: self.nas.get(p) for p in paths}
+
+    def fake_admissions(self, paths):
+        entries = {e["path"]: e for e in self.entries}
+        result = {}
+        for p in paths:
+            e = entries[p]
+            size, mtime, inode = self.nas.get(p) or (e["size"], int(e["mtime"]), e["inode"])
+            result[p] = {"fingerprint": {"device": 1, "inode": inode, "bytes": size,
+                "mtime_ns": mtime * 1000000000, "ctime_ns": mtime * 1000000000, "sha256": "a" * 64},
+                "policy": "b" * 64, "receipt_sha256": "c" * 64,
+                "manifest_sha256": "d" * 64, "route": "cpu"}
+        return result
 
     def fake_mother(self):
         self.calls.append("mother")
@@ -848,6 +873,43 @@ class Run(unittest.TestCase):
                 self.nas[p] = (int(self.size[p] * size), int(now.timestamp()), 9000)
 
     # tests
+    def test_retry_is_single_generation_and_preserves_failure(self):
+        path = self.entries[0]["path"]
+        state = self.state()
+        state["paused"] = {"reason": "test hold", "since": NOW.isoformat()}
+        state["files"][path] = {"status": "needs-attention", "reason": "original failure",
+                                "at": NOW.isoformat()}
+        script.save_state(state)
+        fp = self.fake_admissions([path])[path]["fingerprint"]
+        with patch.object(script, "fingerprint_file", return_value=fp):
+            self.assertEqual(self.main(["--request-retry", path, "--retry-policy", "b" * 64,
+                                        "--dry-run"]), 0)
+            self.assertNotIn("retry_requests", self.state())
+            self.assertEqual(self.main(["--request-retry", path, "--retry-policy", "b" * 64]), 0)
+            self.assertEqual(self.main(["--request-retry", path, "--retry-policy", "b" * 64]), 0)
+        self.assertEqual(self.state()["files"][path]["reason"], "original failure")
+        self.assertEqual(self.main(["--resume"]), 0)
+        self.main()
+        self.assertEqual(self.submitted, [[path]])
+        self.assertEqual(self.state()["retry_requests"][path]["status"], "submitted")
+
+    def test_rollout_waits_for_native_and_device_evidence(self):
+        state = {"files": {}, "batches": [{"n": 11, "files": ["tv/A.mkv"],
+            "closed": "now", "outcomes": {"tv/A.mkv": "ok"},
+            "admissions": {"tv/A.mkv": {"policy": "b" * 64}}}]}
+        key = rules.nas_path("tv/A.mkv")
+        with patch.object(script.rollout, "limit", return_value=1):
+            with patch.object(script, "ssh_mother", return_value="{}"):
+                self.assertFalse(real_rollout_ready(state, NOW))
+            with patch.object(script, "ssh_mother", return_value=json.dumps(
+                    {key: {"verified": True, "device_verified": False}})):
+                self.assertFalse(real_rollout_ready(state, NOW))
+            with patch.object(script, "ssh_mother", return_value=json.dumps(
+                    {key: {"verified": True, "device_verified": True}})):
+                self.assertTrue(real_rollout_ready(state, NOW))
+        self.assertEqual(state["rollout"]["tier"], 5)
+        self.assertTrue(state["batches"][0]["rollout_verified"])
+
     def test_import_is_once_and_dry_run_import_writes_nothing(self):
         self.assertEqual(len((self.dir / "backlog.jsonl").read_text().splitlines()), 8)
         self.assertEqual(self.main(["--import-census", str(self.write_census())]), 2)
