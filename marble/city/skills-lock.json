@@ -3,10 +3,10 @@
   "skills": {
     "simple-english": {
       "source": "AminBlg/SimpleEnglish",
-      "ref": "300432a9e4c473229a7049ab61b8ca2522d9214c",
+      "ref": "734fff77690391ec107790eb8faebf2af599d28d",
       "sourceType": "github",
       "skillPath": "skills/simple-english/SKILL.md",
-      "computedHash": "6e790385d3462e7d02270ca86db479a22d69f8a87fa16afeb85343ff42ff18af",
+      "computedHash": "ba835a288aedefa620ac15699f46e1b1afb04224b5416abecf6a1ba058c58777",
       "installMode": "copy"
     },
     "humanizer": {
