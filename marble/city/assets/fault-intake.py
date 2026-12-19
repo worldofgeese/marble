@@ -45,6 +45,7 @@ INCIDENT_WINDOW = timedelta(minutes=2)
 INCIDENT_UNITS = 3
 COOLDOWN = timedelta(minutes=15)  # per unit (spec #1104 §8 build defaults)
 ATTEMPT_WINDOW = timedelta(hours=1)
+LOOKBACK = "1h"
 MAX_ATTEMPTS = 3
 TARGETS, FAULTS, ATTEMPT = "marble.fault_targets", "marble.faults", "marble.attempt"
 INCIDENT, STARTED = "marble.incident", "marble.fault_started"
@@ -80,8 +81,13 @@ def save_state(state):
 
 
 def new_faults(cursor):
-    """(events after cursor, oldest first; the new cursor)."""
-    out = run("gc", "events", "--type", faults.FAULT, "--after", str(cursor))
+    """(events after cursor, oldest first; the new cursor).
+
+    gc events takes --after only with --follow, so this lists the last
+    LOOKBACK and drops what the cursor has seen. The sweep runs every 2
+    minutes; a fault older than LOOKBACK is no longer news.
+    """
+    out = run("gc", "events", "--type", faults.FAULT, "--since", LOOKBACK)
     events = []
     for line in out.splitlines():
         try:
@@ -90,7 +96,7 @@ def new_faults(cursor):
             continue
         if isinstance(event, dict) and isinstance(event.get("seq"), int):
             events.append(event)
-    events.sort(key=lambda e: e["seq"])
+    events = sorted((e for e in events if e["seq"] > cursor), key=lambda e: e["seq"])
     return events, max([cursor] + [e["seq"] for e in events])
 
 

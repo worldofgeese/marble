@@ -47,8 +47,8 @@ class FakeGc:
         if a[:3] == ["gc", "events", "--seq"]:
             return "999\n"
         if a[:2] == ["gc", "events"]:
-            after = int(a[a.index("--after") + 1])
-            return "".join(json.dumps(e) + "\n" for e in self.events if e["seq"] > after)
+            assert a[a.index("--since") + 1] == fi.LOOKBACK, a
+            return "".join(json.dumps(e) + "\n" for e in self.events)
         if a[:3] == ["gc", "bd", "list"]:
             return json.dumps([b for b in self.beads.values() if "--all" in a or b["status"] != "closed"])
         if a[:3] == ["gc", "bd", "create"]:
@@ -114,6 +114,9 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(self.taken, [(("loving-kypris/jellyfin",), bead["id"])])
         self.assertEqual(self.gc.emitted[-1]["state"], "working")
         self.assertEqual(json.loads(self.state.read_text())["cursor"], 100)
+        self.gc.slung.clear()
+        fi.main()  # the same event is not handled twice
+        self.assertEqual(self.gc.slung, [])
 
     def test_repeat_joins_the_running_agent(self):
         bid = self.gc.bead("loving-kypris/jellyfin", started=10)
