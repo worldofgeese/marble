@@ -35,6 +35,8 @@ spec = importlib.util.spec_from_file_location("tdarr_backlog_script", ASSETS / "
 script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(script)
 real_rollout_ready = script.rollout_ready
+real_rollout_limit = script.rollout.limit
+real_route_matrix_ready = script.route_matrix_ready
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "tdarr-backlog.json").read_text())
 CPH = ZoneInfo("Europe/Copenhagen")
@@ -800,6 +802,8 @@ class Run(unittest.TestCase):
                            ("admitted_paths", lambda: {rules.nas_path(e["path"]) for e in self.entries}),
                            ("read_admissions", self.fake_admissions),
                            ("rollout_ready", lambda state, now: True),
+                           ("route_matrix_ready", lambda state: True),
+                           ("batch_route_matches", lambda state, admission: True),
                            ("submit", self.fake_submit), ("run", self.fake_run)):
             patcher = patch.object(script, name, fake)
             patcher.start()
@@ -896,7 +900,7 @@ class Run(unittest.TestCase):
     def test_rollout_waits_for_native_and_device_evidence(self):
         state = {"files": {}, "batches": [{"n": 11, "files": ["tv/A.mkv"],
             "closed": "now", "outcomes": {"tv/A.mkv": "ok"},
-            "admissions": {"tv/A.mkv": {"policy": "b" * 64}}}]}
+            "admissions": {"tv/A.mkv": {"policy": "b" * 64, "route": "cpu"}}}]}
         key = rules.nas_path("tv/A.mkv")
         with patch.object(script.rollout, "limit", return_value=1):
             with patch.object(script, "ssh_mother", return_value="{}"):
@@ -905,10 +909,79 @@ class Run(unittest.TestCase):
                     {key: {"verified": True, "device_verified": False}})):
                 self.assertFalse(real_rollout_ready(state, NOW))
             with patch.object(script, "ssh_mother", return_value=json.dumps(
-                    {key: {"verified": True, "device_verified": True}})):
+                    {key: {"verified": True, "device_verified": True, "route_device_verified": True}})):
                 self.assertTrue(real_rollout_ready(state, NOW))
         self.assertEqual(state["rollout"]["tier"], 5)
         self.assertTrue(state["batches"][0]["rollout_verified"])
+
+    @patch.object(script.rollout, "limit", new=real_rollout_limit)
+    def test_partial_rollout_is_accounted_without_advancing(self):
+        paths = ["tv/A.mkv", "tv/B.mkv"]
+        state = {"rollout": {"tier": 5, "policy": "b" * 64, "route": "cpu"}, "files": {}, "batches": [{"n": 12, "files": paths,
+            "closed": "now", "rollout_tier": 5, "outcomes": dict.fromkeys(paths, "ok"),
+            "admissions": dict.fromkeys(paths, {"policy": "b" * 64, "route": "cpu"})}]}
+        evidence = {rules.nas_path(p): {"verified": True, "device_verified": False,
+                                       "route_device_verified": True} for p in paths}
+        with patch.object(script, "ssh_mother", return_value=json.dumps(evidence)):
+            self.assertTrue(real_rollout_ready(state, NOW))
+        self.assertEqual(state["rollout"]["tier"], 5)
+        self.assertIn("rollout_accounted", state["batches"][0])
+        self.assertNotIn("rollout_verified", state["batches"][0])
+        with patch.object(script, "ssh_mother", side_effect=AssertionError("already accounted")):
+            self.assertTrue(real_rollout_ready(state, NOW))
+
+    @patch.object(script.rollout, "limit", new=real_rollout_limit)
+    def test_rollout_rejects_changed_tier_and_failed_promotion(self):
+        path = "tv/A.mkv"
+        batch = {"n": 13, "files": [path], "closed": "now", "rollout_tier": 5,
+                 "outcomes": {path: "ok"}, "admissions": {path: {"policy": "b" * 64, "route": "cpu"}}}
+        state = {"rollout": {"tier": 1}, "files": {}, "batches": [batch]}
+        evidence = {rules.nas_path(path): {"verified": True, "device_verified": True, "route_device_verified": True}}
+        with patch.object(script, "ssh_mother", return_value=json.dumps(evidence)), \
+             patch.object(script, "stop") as stop:
+            self.assertFalse(real_rollout_ready(state, NOW))
+            stop.assert_called_once()
+        batch["rollout_tier"] = 1
+        with patch.object(script, "ssh_mother", return_value=json.dumps(evidence)), \
+             patch.object(script.rollout, "record_clean_batch", return_value=False):
+            self.assertFalse(real_rollout_ready(state, NOW))
+        self.assertNotIn("rollout_verified", batch)
+
+    @patch.object(script.rollout, "limit", new=real_rollout_limit)
+    def test_rollout_rehearsal_all_tiers_and_mixed_failure(self):
+        state = {"files": {}, "batches": []}
+        for tier, following in ((1, 5), (5, 10), (10, 25), (25, 25)):
+            paths = ["tv/fixture-%d.mkv" % i for i in range(tier)]
+            batch = {"n": tier, "files": paths, "closed": "now", "rollout_tier": tier,
+                     "outcomes": dict.fromkeys(paths, "ok"),
+                     "admissions": dict.fromkeys(paths, {"policy": "b" * 64, "route": "cpu"})}
+            state["batches"].append(batch)
+            evidence = {rules.nas_path(p): {"verified": True, "device_verified": True,
+                                            "route_device_verified": True} for p in paths}
+            with patch.object(script, "ssh_mother", return_value=json.dumps(evidence)):
+                self.assertTrue(real_rollout_ready(state, NOW))
+            state = json.loads(json.dumps(state))  # restart from persisted state
+            self.assertEqual(state["rollout"]["tier"], following)
+        bad = {"n": 26, "files": ["tv/bad.mkv"], "closed": "now", "rollout_tier": 25,
+               "outcomes": {"tv/bad.mkv": "failed"}, "admissions": {"tv/bad.mkv": {}}}
+        state["batches"].append(bad)
+        with patch.object(script, "stop") as stop:
+            self.assertFalse(real_rollout_ready(state, NOW))
+            stop.assert_called_once()
+        self.assertEqual(state["rollout"]["tier"], 1)
+        self.assertNotIn("rollout_verified", bad)
+
+    @patch.object(script.rollout, "limit", new=real_rollout_limit)
+    def test_expanded_dispatch_rechecks_current_signed_matrix(self):
+        state = {"rollout": {"tier": 5, "policy": "b" * 64, "route": "cpu"}}
+        with patch.object(script, "ssh_mother", return_value="false"):
+            self.assertFalse(real_route_matrix_ready(state))
+        with patch.object(script, "ssh_mother", return_value="true") as ssh:
+            self.assertTrue(real_route_matrix_ready(state))
+            self.assertIn("--device-matrix", ssh.call_args.args[0])
+        state["rollout"].pop("policy")
+        with patch.object(script, "ssh_mother", side_effect=AssertionError("no policy")):
+            self.assertFalse(real_route_matrix_ready(state))
 
     def test_import_is_once_and_dry_run_import_writes_nothing(self):
         self.assertEqual(len((self.dir / "backlog.jsonl").read_text().splitlines()), 8)

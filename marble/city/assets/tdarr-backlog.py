@@ -399,11 +399,13 @@ def admitted_paths():
 def rollout_ready(state, now):
     """Advance only after native post-checks bind every submitted generation."""
     batches = [b for b in state["batches"] if b.get("admissions") and b.get("closed")
-               and not b.get("rollout_verified")]
+               and not (b.get("rollout_verified") or b.get("rollout_accounted"))]
     if not batches:
         return True
     batch = batches[0]
-    if any(v != "ok" for v in batch["outcomes"].values()) \
+    if not batch["files"] or set(batch["admissions"]) != set(batch["files"]) \
+            or set(batch["outcomes"]) != set(batch["files"]) \
+            or any(v != "ok" for v in batch["outcomes"].values()) \
             or len(batch["outcomes"]) != len(batch["files"]):
         state.setdefault("rollout", {})["tier"] = 1
         stop(state, f"batch {batch['n']} needs independent review before further dispatch", now)
@@ -420,12 +422,61 @@ def rollout_ready(state, now):
     if len(records) != len(request) or not all(r.get("verified") is True for r in records):
         return False
     tier = rollout.limit(state)
+    if batch.get("rollout_tier", tier) != tier or len(records) > tier:
+        state.setdefault("rollout", {})["tier"] = 1
+        stop(state, f"batch {batch['n']} rollout tier differs from dispatch", now)
+        return False
+    admissions = list(batch["admissions"].values())
+    if not all(isinstance(a, dict) and rollout.digest(a.get("policy")) and a.get("route") in ("cpu", "qsv")
+               for a in admissions):
+        return False
+    bindings = {(a["policy"], a["route"]) for a in admissions}
+    if len(bindings) != 1:
+        return False
+    policy, route = next(iter(bindings))
+    if not rollout.digest(policy) or route not in ("cpu", "qsv"):
+        return False
+    prior = state.get("rollout") or {}
+    if tier > 1 and (prior.get("policy"), prior.get("route")) != (policy, route):
+        state.setdefault("rollout", {})["tier"] = 1
+        stop(state, f"batch {batch['n']} policy or route differs from rollout", now)
+        return False
+    if not all(r.get("route_device_verified") is True for r in records):
+        return False
     device = all(r.get("device_verified") is True for r in records)
     if tier == 1 and not device:
         return False
-    rollout.record_clean_batch(state, ["verified"] * len(records), device)
+    if len(records) < tier:
+        # A short tail is fully accounted for, but cannot advance a tier.
+        batch["rollout_accounted"] = now.isoformat()
+        return True
+    if not rollout.record_clean_batch(state, ["verified"] * len(records), device):
+        return False
+    state["rollout"].update(policy=policy, route=route)
     batch["rollout_verified"] = now.isoformat()
     return True
+
+
+def route_matrix_ready(state):
+    """Recheck the signed route matrix before dispatching an expanded tier."""
+    if rollout.limit(state) == 1:
+        return True
+    control = state.get("rollout") or {}
+    policy, route = control.get("policy"), control.get("route")
+    if not rollout.digest(policy) or route not in ("cpu", "qsv"):
+        return False
+    command = ("python3 -B /volume1/homes/taohansen/docker/tdarr/recovery/"
+               "production_disposition.py --device-matrix")
+    try:
+        return json.loads(ssh_mother(command, json.dumps({"policy": policy, "route": route}))) is True
+    except (Unreachable, ValueError, TypeError):
+        return False
+
+
+def batch_route_matches(state, admission):
+    control = state.get("rollout") or {}
+    return rollout.digest(control.get("policy")) and control.get("route") in ("cpu", "qsv") \
+        and (admission.get("policy"), admission.get("route")) == (control["policy"], control["route"])
 
 
 def read_admissions(paths):
@@ -841,6 +892,8 @@ def next_batch(state, entries, tdarr, now, dry_run):
     size = rollout.limit(state)
     if not rollout_ready(state, now):
         return "skip: previous batch needs verified acceptance or device evidence"
+    if not route_matrix_ready(state):
+        return "skip: current route needs signed projector matrix evidence"
     try:
         admitted = admitted_paths()
     except Unreachable as e:
@@ -887,6 +940,8 @@ def next_batch(state, entries, tdarr, now, dry_run):
                 or not rollout.digest(admission.get("receipt_sha256")) \
                 or not rollout.digest(admission.get("manifest_sha256")) \
                 or admission.get("route") not in ("cpu", "qsv"):
+            continue
+        if size > 1 and not batch_route_matches(state, admission):
             continue
         if retry:
             if not rollout.eligible(state["retry_requests"][path], fingerprint, admission["policy"]):
@@ -941,6 +996,7 @@ def next_batch(state, entries, tdarr, now, dry_run):
     batch = {"n": n, "submitted": at.isoformat(), "submitted_ms": int(at.timestamp() * 1000),
              "files": [e["path"] for e in chosen], "bytes": total, "outcomes": {},
              "closed": None, "verified": False, "recycle": facts["recycle"],
+             "rollout_tier": rollout.limit(state),
              "before": {e["path"]: rules.row_before(rows[e["path"]]) for e in chosen},
              "admissions": {e["path"]: e["admission"] for e in chosen}}
     state["batches"].append(batch)
