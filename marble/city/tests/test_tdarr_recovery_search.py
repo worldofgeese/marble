@@ -22,7 +22,7 @@ class SearchServiceTests(unittest.TestCase):
         run = MODULE["run"]
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no-eligible-item\n", "")) as call:
             self.assertEqual(run(), "no-eligible-item")
-            self.assertIn("search-a4f701a", call.call_args.args[0][-1])
+            self.assertIn("search-a5eb627", call.call_args.args[0][-1])
 
     def test_unrecognized_or_failed_result_is_held(self):
         run = MODULE["run"]
@@ -56,6 +56,17 @@ class SearchServiceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE["accounting"]()
                 self.assertEqual(json.loads(state.with_suffix(".accounting.json").read_text()), data)
+
+
+
+class WaitState(unittest.TestCase):
+    def test_waiting_counts_as_success_only_with_clean_exit(self):
+        for inspect in (True,False):
+            with patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0,'waiting-for-idle','')) as call:
+                self.assertEqual(MODULE['run'](inspect),'waiting-for-idle')
+                call.return_value = subprocess.CompletedProcess([],1,'waiting-for-idle','')
+                with self.assertRaises(ValueError):
+                    MODULE['run'](inspect)
 
 
 if __name__ == "__main__":

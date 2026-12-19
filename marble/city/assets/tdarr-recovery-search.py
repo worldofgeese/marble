@@ -9,12 +9,12 @@ import tempfile
 import time
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a4f701a/"
+RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a5eb627/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
-ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a4f701a/"
+ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a5eb627/"
               "tdarr/acquisition/recovery_search_status.py")
-OUTCOMES = {"active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
+OUTCOMES = {"waiting-for-idle", "active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
             "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
 
 
@@ -23,7 +23,7 @@ def run(inspect=False):
     command = f'timeout --kill-after=5 3500 python3 -B "{RUNNER}" --inventory-root {INVENTORY} {mode}'
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
                             capture_output=True, text=True, timeout=3550)
-    allowed = {"inspection-ready", "allowance-or-cooldown", "no-eligible-item", "preflight-budget-exhausted"} \
+    allowed = {"waiting-for-idle", "inspection-ready", "allowance-or-cooldown", "no-eligible-item", "preflight-budget-exhausted"} \
         if inspect else OUTCOMES
     outcome = result.stdout.strip()
     if result.returncode or outcome not in allowed:
