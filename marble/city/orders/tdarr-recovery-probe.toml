@@ -1,0 +1,7 @@
+# Read-only, sequential metadata probes. No manager searches or media writes.
+[order]
+description = "Probe up to 25 historical Tdarr recovery candidates"
+trigger = "cooldown"
+interval = "15m"
+exec = "assets/tdarr-recovery-inventory.py --probe"
+timeout = "180s"

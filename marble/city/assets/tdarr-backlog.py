@@ -1439,6 +1439,16 @@ def do_status(now):
               f"observed {age} seconds ago; {json.dumps(counts, sort_keys=True)}")
     except (OSError, ValueError, KeyError, TypeError):
         print("recovery inventory: no valid scheduled observation")
+    try:
+        probe = json.loads(inventory["STATE"].with_suffix(".probes.json").read_text())
+        coverage = probe["coverage"]
+        if set(coverage) != {"below", "above", "review", "failed"} or any(
+                type(v) is not int or v < 0 for v in coverage.values()) or sum(coverage.values()) > 2692:
+            raise ValueError("invalid probe coverage")
+        print(f"recovery probes: {json.dumps(coverage, sort_keys=True)}; "
+              f"observed {max(0, int(now.timestamp()) - int(probe['observed_at']))} seconds ago")
+    except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
+        print("recovery probes: no valid scheduled observation")
     return 0
 
 

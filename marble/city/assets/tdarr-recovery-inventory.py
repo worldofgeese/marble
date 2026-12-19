@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 
-REMOTE = 'timeout --kill-after=5 200 python3 -B "$HOME/docker/tdarr/recovery-inventory-9d7d9e2/run_recovery_inventory.py"'
+ROOT = '$HOME/docker/tdarr/recovery-inventory-0bc48af'
+REMOTE = f'timeout --kill-after=5 200 python3 -B "{ROOT}/run_recovery_inventory.py"'
+PROBE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/probe_recovery_inventory.py"'
 STATE = Path(os.environ.get("MARBLE_TDARR_INVENTORY_STATE") or
              "/srv/marble/state/tdarr-recovery-inventory.json")
 STATUSES = {"identity-review", "prior-review", "probe-required", "unmonitored",
@@ -24,31 +26,52 @@ def validate(value):
     return value
 
 
-def main():
-    if sys.argv[1:] == ["--status"]:
-        print(STATE.read_text(), end="")
-        return
-    if sys.argv[1:]:
-        raise ValueError("unexpected arguments")
-    result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             "mother", REMOTE], capture_output=True, text=True, timeout=215)
-    if result.returncode:
-        raise ValueError("NAS census failed")
-    counts = validate(json.loads(result.stdout))
-    import time
-    data = {"observed_at": int(time.time()), "summary": counts}
+def write_state(path, data):
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=STATE.parent, prefix=".tdarr-inventory-")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tdarr-inventory-")
     try:
         with os.fdopen(fd, "w") as stream:
             json.dump(data, stream, sort_keys=True)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, STATE)
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def main():
+    if sys.argv[1:] == ["--status"]:
+        print(STATE.read_text(), end="")
+        return
+    probing = sys.argv[1:] == ["--probe"]
+    if sys.argv[1:] and not probing:
+        raise ValueError("unexpected arguments")
+    result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                             "mother", PROBE if probing else REMOTE],
+                            capture_output=True, text=True, timeout=215)
+    if result.returncode:
+        raise ValueError("NAS census failed")
+    data = json.loads(result.stdout)
+    if probing:
+        if not isinstance(data, dict) or set(data) != {"run", "coverage", "observed_at"}:
+            raise ValueError("invalid probe counts")
+        for field, keys, maximum in (("run", {"measured", "review", "failed", "changed"}, 25),
+                                     ("coverage", {"below", "above", "review", "failed"}, 2692)):
+            counts = data[field]
+            if not isinstance(counts, dict) or set(counts) != keys or any(
+                    type(n) is not int or n < 0 for n in counts.values()) or sum(counts.values()) > maximum:
+                raise ValueError("invalid probe counts")
+        if type(data["observed_at"]) is not int:
+            raise ValueError("invalid observation time")
+        write_state(STATE.with_suffix(".probes.json"), data)
+        print(json.dumps(data, sort_keys=True))
+        return
+    counts = validate(data)
+    import time
+    data = {"observed_at": int(time.time()), "summary": counts}
+    write_state(STATE, data)
     print(json.dumps(data, sort_keys=True))
 
 
