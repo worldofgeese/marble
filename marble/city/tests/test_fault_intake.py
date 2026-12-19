@@ -69,6 +69,8 @@ class FakeGc:
                 elif x == "-d":
                     bead["description"] = a[i + 1]
             return ""
+        if a[0] == "ssh":
+            return "2026-12-19T09:59 jellyfin[1]: config missing\n"
         if a[:2] == ["gc", "sling"]:
             self.slung.append(a[3])
             return ""
@@ -110,6 +112,8 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(bead["metadata"][fi.TARGETS], "loving-kypris/jellyfin")
         self.assertEqual(bead["metadata"][fi.ATTEMPT], "1")
         self.assertIn("f-1", bead["description"])
+        self.assertIn("config missing", bead["description"])
+        self.assertIn("Gates:", bead["description"])
         self.assertEqual(self.gc.slung, [bead["id"]])
         self.assertEqual(self.taken, [(("loving-kypris/jellyfin",), bead["id"])])
         self.assertEqual(self.gc.emitted[-1]["state"], "working")
@@ -175,6 +179,16 @@ class IntakeTest(unittest.TestCase):
         fi.main()
         [bead] = self.filed()
         self.assertIn("change nothing", bead["description"])
+
+    def test_owner_keep_markers_reach_the_agent(self):
+        quadlets = Path(self.tmp.name) / "openclaw.quadlets"
+        quadlets.write_text("# FileName=jellyfin\n[Container]\n"
+                            "# owner-keep: Memory=4G reason=\"transcodes\" decided=2026-12-19\nMemory=4G\n")
+        with mock.patch.object(fi, "QUADLETS", quadlets):
+            self.gc.fault("jellyfin.service", "f-1")
+            fi.main()
+        [bead] = self.filed()
+        self.assertIn("keeps Memory=4G (transcodes)", bead["description"])
 
     def test_first_run_starts_at_head(self):
         self.state.unlink()
