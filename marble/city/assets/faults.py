@@ -3,7 +3,8 @@
 A failure wakes an agent before it reaches Tao. Anything that sees a failure
 emits one `homelab.fault` event in the city: marble/unit-alert.py for a failed
 host unit, and the city's probes (stall-watch, suspension-watch) for their own
-red. The homelab-reflex order starts an agent on it.
+red. The homelab-fault order hands it to a fault agent
+(assets/fault-intake.py).
 
 The agent reports its work as `homelab.fault.update` events with the fault's
 id in the payload:

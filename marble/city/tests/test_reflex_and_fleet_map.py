@@ -1,4 +1,5 @@
-"""Tests for event-driven homelab reflexes (15.4) and living topology map (15.5)."""
+"""Tests for the living topology map (15.5). The homelab reflex became the fault
+agent (ticket #1107, tests/test_fault_intake.py)."""
 import importlib.util
 import json
 import tomllib
@@ -27,21 +28,6 @@ HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when ret
 
 def row(local, state="0A", inode="1"):
     return f"   0: {local} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 100 0 0 10 0\n"
-
-
-class HomelabReflexTest(unittest.TestCase):
-    def test_reflex_order_uses_native_event_trigger_and_scout_formula(self):
-        order = tomllib.loads((CITY / "orders" / "homelab-reflex.toml").read_text())["order"]
-        self.assertEqual(order["trigger"], "event")
-        self.assertEqual(order["on"], "homelab.fault")
-        self.assertEqual(order["formula"], "homelab-reflex")
-
-        formula = tomllib.loads((CITY / "formulas" / "homelab-reflex.toml").read_text())
-        self.assertEqual(formula["formula"], "homelab-reflex")
-        self.assertEqual((formula.get("requires") or {}).get("formula_compiler"), ">=2.0.0")
-        steps = formula["steps"]
-        self.assertEqual(len(steps), 1)
-        self.assertEqual(steps[0]["metadata"]["gc.run_target"], "scout")
 
 
 class FleetMapTest(unittest.TestCase):

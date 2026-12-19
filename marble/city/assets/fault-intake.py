@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Hand each homelab.fault to one fault agent (ticket #1107, spec #1104 §3).
+
+The orders homelab-fault (on every homelab.fault event) and
+homelab-fault-sweep (every 2 minutes, for an event the first one missed) run
+this script. It reads the faults after its cursor in state/fault-intake.json
+and, for each one, in this order:
+
+1. The unit is already in an open fault bead: the fault joins that bead, and
+   its agent reads it there. A repeat never starts a second agent.
+2. A fault bead opened less than INCIDENT_WINDOW ago: the fault joins it.
+   With 3 or more units the bead is an incident, and its agent looks for the
+   shared cause first.
+3. The unit had MAX_ATTEMPTS fault beads in the last hour: Marble stops. It
+   starts no agent and tells Tao what it tried, through the fault's update.
+4. A fault bead on the unit closed less than COOLDOWN ago: no new agent; the
+   fault's own alert reaches Tao after 30 minutes.
+5. Otherwise it files a fault bead, claims the unit for it (unit_claims), and
+   slings it to the fault agent.
+
+The fault bead is the agent's whole task: its description says what failed
+and what to do. It carries marble.fault_targets, marble.faults and
+marble.attempt. The agent closes it; the claim sweep then frees its claims.
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # no __pycache__ in the city
+import faults  # noqa: E402
+import unit_claims  # noqa: E402
+from workflows import CITY, deadline, run  # noqa: E402
+
+ORDER_TIMEOUT = 120  # orders/homelab-fault.toml and homelab-fault-sweep.toml timeout
+STATE = CITY.parent / "state" / "fault-intake.json"
+LOCK = CITY.parent / "state" / "fault-intake.lock"
+LABEL = "marble-fault"
+AGENT = "fault"
+INCIDENT_WINDOW = timedelta(minutes=2)
+INCIDENT_UNITS = 3
+COOLDOWN = timedelta(minutes=15)  # per unit (spec #1104 §8 build defaults)
+ATTEMPT_WINDOW = timedelta(hours=1)
+MAX_ATTEMPTS = 3
+TARGETS, FAULTS, ATTEMPT = "marble.fault_targets", "marble.faults", "marble.attempt"
+INCIDENT, STARTED = "marble.incident", "marble.fault_started"
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def stamp(when):
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse(text):
+    try:
+        return datetime.fromisoformat((text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_name(STATE.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, STATE)
+
+
+def new_faults(cursor):
+    """(events after cursor, oldest first; the new cursor)."""
+    out = run("gc", "events", "--type", faults.FAULT, "--after", str(cursor))
+    events = []
+    for line in out.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and isinstance(event.get("seq"), int):
+            events.append(event)
+    events.sort(key=lambda e: e["seq"])
+    return events, max([cursor] + [e["seq"] for e in events])
+
+
+def head():
+    return int(run("gc", "events", "--seq").strip() or 0)
+
+
+def fault_beads(statuses):
+    beads = json.loads(run("gc", "bd", "list", "-l", LABEL, "--json", "--limit", "0",
+                           *(["--all"] if "closed" in statuses else [])) or "[]")
+    return [b for b in beads if b.get("status") in statuses]
+
+
+def targets_of(bead):
+    return set(((bead.get("metadata") or {}).get(TARGETS) or "").split())
+
+
+def describe(event):
+    """(target, fault id, one line about the fault) for an event."""
+    payload = event.get("payload") or {}
+    host = payload.get("host") or unit_claims.HOST
+    unit = payload.get("unit") or event.get("subject") or "unknown"
+    fault = payload.get("fault") or f"event-{event['seq']}"
+    line = (f"- `{fault}` ({payload.get('kind', 'fault')}) on {host}: {event.get('message', '')}"
+            f" (event {event['seq']}, subject `{event.get('subject', '')}`)")
+    return unit_claims.target(unit, host), fault, line
+
+
+def update(event, fault, state, note):
+    """Tell whoever waits on this fault (unit-alert.py) what Marble does."""
+    body = json.dumps({"fault": fault, "state": state, "note": note})
+    try:
+        run("gc", "event", "emit", faults.UPDATE, "--subject", event.get("subject") or fault,
+            "--payload", body, timeout=faults.EMIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass  # the fault's own 30-minute alert still reaches Tao
+
+
+def task(target, attempt, line, refused):
+    """The fault bead's description: the agent's whole task."""
+    held = (f"\n\nThe claim on {target} was refused: {'; '.join(refused)}. Another agent works on it. "
+            "Diagnose and explain; change nothing on this unit." if refused else "")
+    last = (f"\n\nThis is attempt {attempt} of {MAX_ATTEMPTS} on {target} within an hour. If you cannot "
+            "fix it, leave the unit in a safe state (as it is, or stopped if it is crash-looping and "
+            "stopping it loses nothing) and say so in your note." if attempt >= MAX_ATTEMPTS else
+            f"\n\nAttempt {attempt} of {MAX_ATTEMPTS} on {target} within an hour.")
+    return f"Faults:\n{line}{held}{last}"
+
+
+def join(bead, event, target, fault, line, now):
+    meta = bead.get("metadata") or {}
+    targets = targets_of(bead) | {target}
+    ids = [f for f in (meta.get(FAULTS) or "").split() if f] + [fault]
+    sets = [f"{TARGETS}={' '.join(sorted(targets))}", f"{FAULTS}={' '.join(ids)}"]
+    incident = len(targets) >= INCIDENT_UNITS
+    if incident:
+        sets.append(f"{INCIDENT}=yes")
+    args = ["gc", "bd", "update", bead["id"], "--append-notes",
+            f"{stamp(now)} joined:\n{line}" + ("\nThis is now an incident: look for the shared cause first."
+                                              if incident and meta.get(INCIDENT) != "yes" else "")]
+    for kv in sets:
+        args += ["--set-metadata", kv]
+    run(*args)
+    holder = bead["id"]
+    taken, refused = unit_claims.take([target], holder, AGENT, now)
+    why = "the same unit's fault" if target in targets_of(bead) else "a fault in the same minutes"
+    update(event, fault, "working", f"Marble's fault agent on {bead['id']} took this with {why}."
+           + (f" Its claim was refused: {'; '.join(refused)}." if refused else ""))
+    return f"{fault}: joined {bead['id']} ({why})"
+
+
+def handle(event, now):
+    target, fault, line = describe(event)
+    open_beads = fault_beads(("open", "in_progress", "blocked"))
+    for bead in open_beads:
+        if target in targets_of(bead):
+            return join(bead, event, target, fault, line, now)
+    recent = [b for b in open_beads
+              if (parse((b.get("metadata") or {}).get(STARTED)) or now - INCIDENT_WINDOW * 2) > now - INCIDENT_WINDOW]
+    if recent:
+        return join(recent[0], event, target, fault, line, now)
+    mine = [b for b in fault_beads(("closed",)) if target in targets_of(b)]
+    lately = [b for b in mine if (parse((b.get("metadata") or {}).get(STARTED)) or now) > now - ATTEMPT_WINDOW]
+    if len(lately) >= MAX_ATTEMPTS:
+        tried = "; ".join(f"{b['id']}: {b.get('close_reason') or 'no note'}" for b in lately[-MAX_ATTEMPTS:])
+        update(event, fault, "explained",
+               f"Marble stopped on {target}: {len(lately)} fix attempts in the last hour did not hold. "
+               f"It tried: {tried}. It starts no new agent on this unit for now.")
+        return f"{fault}: stopped, {len(lately)} attempts on {target} in the last hour"
+    closed = [parse(b.get("closed_at")) for b in mine]
+    last = max([c for c in closed if c], default=None)
+    if last and now - last < COOLDOWN:
+        update(event, fault, "working", f"Marble's fault agent worked on {target} "
+               f"{int((now - last).total_seconds() // 60)} minutes ago and it failed again. Marble waits "
+               f"out its {int(COOLDOWN.total_seconds() // 60)}-minute cooldown; this alert goes to Tao.")
+        return f"{fault}: cooldown on {target}"
+    attempt = len(lately) + 1
+    meta = {TARGETS: target, FAULTS: fault, ATTEMPT: str(attempt), STARTED: stamp(now)}
+    created = json.loads(run("gc", "bd", "create", f"fault: {target}", "-t", "task", "-l", LABEL,
+                             "--metadata", json.dumps(meta), "-d", task(target, attempt, line, []),
+                             "--json"))
+    bead_id = (created[0] if isinstance(created, list) else created)["id"]
+    taken, refused = unit_claims.take([target], bead_id, AGENT, now)
+    if refused:
+        run("gc", "bd", "update", bead_id, "-d", task(target, attempt, line, refused))
+    run("gc", "sling", AGENT, bead_id)
+    update(event, fault, "working", f"Marble's fault agent took it on {bead_id}.")
+    return f"{fault}: filed {bead_id} for {target}, attempt {attempt}"
+
+
+def main():
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("fault-intake: another run holds the lock")
+            return 0
+        state = load_state()
+        if "cursor" not in state:  # first run: no history, only what comes next
+            save_state({"cursor": head()})
+            print("fault-intake: started at the event head")
+            return 0
+        events, cursor = new_faults(state["cursor"])
+        for event in events:
+            now = now_utc()
+            try:
+                print(f"fault-intake: {handle(event, now)}")
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError, unit_claims.ClaimError) as e:
+                # Keep the cursor here: the next run tries this fault again.
+                print(f"fault-intake: event {event['seq']}: {e}", file=sys.stderr)
+                save_state({"cursor": event["seq"] - 1})
+                return 1
+            save_state({"cursor": event["seq"]})
+        save_state({"cursor": cursor})
+    return 0
+
+
+if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
+    sys.exit(main())

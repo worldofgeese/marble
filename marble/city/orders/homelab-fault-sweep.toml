@@ -1,0 +1,9 @@
+# The same intake every 2 minutes (ticket #1107), for a homelab.fault event
+# the event order missed. A lock keeps the two orders from running at once.
+[order]
+description = "Pick up any homelab.fault the event order missed"
+trigger = "cooldown"
+interval = "2m"
+exec = "assets/fault-intake.py"
+timeout = "120s"
+schema = 1

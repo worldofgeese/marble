@@ -1,0 +1,11 @@
+# Hand each homelab.fault to a fault agent (ticket #1107, spec #1104 §3). It
+# replaces the homelab-reflex order, whose 10-minute order-wide cooldown
+# dropped every other fault. assets/fault-intake.py reads the faults after its
+# cursor, so a fault that fires while a run is busy is taken by the next run.
+[order]
+description = "Hand each homelab.fault to one fault agent, grouping repeats and incidents"
+trigger = "event"
+on = "homelab.fault"
+exec = "assets/fault-intake.py"
+timeout = "120s"
+schema = 1

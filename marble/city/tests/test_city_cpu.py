@@ -66,12 +66,14 @@ class WakeNudgeOrders(unittest.TestCase):
 
     def test_no_marble_agent_waits_in_its_session_for_routed_work(self):
         agents = sorted(p for p in AGENTS.iterdir() if (p / "agent.toml").is_file())
-        self.assertEqual([p.name for p in agents], ["maintainer", "reviewer", "runner", "scout"])
+        self.assertEqual([p.name for p in agents], ["fault", "maintainer", "reviewer", "runner", "scout"])
         for agent in agents:
             with (agent / "agent.toml").open("rb") as handle:
                 conf = tomllib.load(handle)
             with self.subTest(agent=agent.name):
-                self.assertLessEqual(conf.get("max_active_sessions", 1), 1)
+                # The fault agent runs up to 3 sessions, one per fault bead
+                # (ticket #1107); each still works one routed step and ends.
+                self.assertLessEqual(conf.get("max_active_sessions", 1), 3 if agent.name == "fault" else 1)
                 if conf.get("lifecycle") == "one_shot":
                     continue
                 # A non-one_shot agent must claim its one step on start and end

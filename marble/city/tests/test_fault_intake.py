@@ -1,0 +1,198 @@
+"""Fault intake (ticket #1107): one fault agent per fault, repeats and
+incidents grouped, a 15-minute cooldown per unit, a stop after 3 attempts."""
+import importlib.util
+import json
+import sys
+import tempfile
+import tomllib
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+CITY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CITY / "assets"))
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fault_intake", CITY / "assets" / "fault-intake.py")
+fi = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fi)
+
+NOW = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+
+
+def ago(minutes):
+    return fi.stamp(NOW - timedelta(minutes=minutes))
+
+
+class FakeGc:
+    def __init__(self):
+        self.events, self.beads, self.emitted, self.slung, self.next = [], {}, [], [], 0
+
+    def fault(self, unit, fault, host="loving-kypris"):
+        seq = 100 + len(self.events)
+        self.events.append({"seq": seq, "type": "homelab.fault", "subject": f"{host}/{unit}",
+                            "message": f"{unit} failed",
+                            "payload": {"fault": fault, "host": host, "unit": unit, "kind": "unit-failed"}})
+
+    def bead(self, targets, status="open", started=0, closed=None, reason=""):
+        self.next += 1
+        bid = f"ma-{self.next}"
+        self.beads[bid] = {"id": bid, "status": status, "close_reason": reason,
+                           "closed_at": ago(closed) if closed is not None else None,
+                           "metadata": {fi.TARGETS: targets, fi.STARTED: ago(started)}, "notes": ""}
+        return bid
+
+    def __call__(self, *args, timeout=None):
+        a = list(args)
+        if a[:3] == ["gc", "events", "--seq"]:
+            return "999\n"
+        if a[:2] == ["gc", "events"]:
+            after = int(a[a.index("--after") + 1])
+            return "".join(json.dumps(e) + "\n" for e in self.events if e["seq"] > after)
+        if a[:3] == ["gc", "bd", "list"]:
+            return json.dumps([b for b in self.beads.values() if "--all" in a or b["status"] != "closed"])
+        if a[:3] == ["gc", "bd", "create"]:
+            self.next += 1
+            bid = f"ma-{self.next}"
+            self.beads[bid] = {"id": bid, "status": "open", "title": a[3],
+                               "metadata": json.loads(a[a.index("--metadata") + 1]),
+                               "description": a[a.index("-d") + 1], "notes": ""}
+            return json.dumps({"id": bid})
+        if a[:3] == ["gc", "bd", "update"]:
+            bead = self.beads[a[3]]
+            for i, x in enumerate(a):
+                if x == "--set-metadata":
+                    k, v = a[i + 1].split("=", 1)
+                    bead["metadata"][k] = v
+                elif x == "--append-notes":
+                    bead["notes"] += a[i + 1]
+                elif x == "-d":
+                    bead["description"] = a[i + 1]
+            return ""
+        if a[:2] == ["gc", "sling"]:
+            self.slung.append(a[3])
+            return ""
+        if a[:3] == ["gc", "event", "emit"]:
+            self.emitted.append(json.loads(a[a.index("--payload") + 1]))
+            return ""
+        raise AssertionError(a)
+
+
+class IntakeTest(unittest.TestCase):
+    def setUp(self):
+        self.gc = FakeGc()
+        self.tmp = tempfile.TemporaryDirectory()
+        state = Path(self.tmp.name) / "fault-intake.json"
+        self.refused = []
+        self.taken = []
+        def take(targets, holder, actor, now):
+            self.taken.append((tuple(targets), holder))
+            return ([], list(self.refused))
+        for p in (mock.patch.object(fi, "run", self.gc), mock.patch.object(fi, "STATE", state),
+                  mock.patch.object(fi, "LOCK", state.with_suffix(".lock")),
+                  mock.patch.object(fi, "now_utc", lambda: NOW), mock.patch.object(fi, "deadline"),
+                  mock.patch.object(fi.unit_claims, "take", take)):
+            p.start()
+            self.addCleanup(p.stop)
+        state.write_text(json.dumps({"cursor": 99}))
+        self.state = state
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def filed(self):
+        return [b for b in self.gc.beads.values() if "description" in b]
+
+    def test_new_fault_files_claims_and_slings(self):
+        self.gc.fault("jellyfin.service", "f-1")
+        self.assertEqual(fi.main(), 0)
+        [bead] = self.filed()
+        self.assertEqual(bead["metadata"][fi.TARGETS], "loving-kypris/jellyfin")
+        self.assertEqual(bead["metadata"][fi.ATTEMPT], "1")
+        self.assertIn("f-1", bead["description"])
+        self.assertEqual(self.gc.slung, [bead["id"]])
+        self.assertEqual(self.taken, [(("loving-kypris/jellyfin",), bead["id"])])
+        self.assertEqual(self.gc.emitted[-1]["state"], "working")
+        self.assertEqual(json.loads(self.state.read_text())["cursor"], 100)
+
+    def test_repeat_joins_the_running_agent(self):
+        bid = self.gc.bead("loving-kypris/jellyfin", started=10)
+        self.gc.fault("jellyfin.service", "f-2")
+        fi.main()
+        self.assertEqual(self.gc.slung, [])
+        self.assertIn("f-2", self.gc.beads[bid]["notes"])
+        self.assertIn("f-2", self.gc.beads[bid]["metadata"][fi.FAULTS])
+
+    def test_three_units_in_two_minutes_are_one_incident(self):
+        for i, unit in enumerate(("a.service", "b.service", "c.service")):
+            self.gc.fault(unit, f"f-{i}")
+        fi.main()
+        self.assertEqual(len(self.gc.slung), 1)
+        [bead] = self.filed()
+        self.assertEqual(bead["metadata"][fi.TARGETS].split(),
+                         ["loving-kypris/a", "loving-kypris/b", "loving-kypris/c"])
+        self.assertEqual(bead["metadata"][fi.INCIDENT], "yes")
+        self.assertIn("shared cause", bead["notes"])
+
+    def test_unrelated_fault_later_gets_its_own_agent(self):
+        self.gc.bead("loving-kypris/a", started=5)
+        self.gc.fault("b.service", "f-b")
+        fi.main()
+        self.assertEqual(len(self.gc.slung), 1)
+
+    def test_cooldown_per_unit(self):
+        self.gc.bead("loving-kypris/a", status="closed", started=20, closed=10)
+        self.gc.fault("a.service", "f-a")
+        self.gc.fault("b.service", "f-b")
+        fi.main()
+        self.assertEqual(len(self.gc.slung), 1)  # b only
+        self.assertIn("cooldown", self.gc.emitted[0]["note"])
+
+    def test_stops_after_three_attempts_in_an_hour(self):
+        for m in (50, 34, 18):
+            self.gc.bead("loving-kypris/a", status="closed", started=m, closed=m - 1, reason=f"restarted {m}")
+        self.gc.fault("a.service", "f-a")
+        fi.main()
+        self.assertEqual(self.gc.slung, [])
+        self.assertEqual(self.gc.emitted[0]["state"], "explained")
+        self.assertIn("restarted 18", self.gc.emitted[0]["note"])
+
+    def test_third_attempt_is_told_to_leave_it_safe(self):
+        for m in (50, 30):
+            self.gc.bead("loving-kypris/a", status="closed", started=m, closed=m - 5)
+        self.gc.fault("a.service", "f-a")
+        fi.main()
+        [bead] = self.filed()
+        self.assertEqual(bead["metadata"][fi.ATTEMPT], "3")
+        self.assertIn("safe state", bead["description"])
+
+    def test_refused_claim_says_change_nothing(self):
+        self.refused = ["loving-kypris/a (held by shepherd for ma-9)"]
+        self.gc.fault("a.service", "f-a")
+        fi.main()
+        [bead] = self.filed()
+        self.assertIn("change nothing", bead["description"])
+
+    def test_first_run_starts_at_head(self):
+        self.state.unlink()
+        self.gc.fault("a.service", "f-a")
+        fi.main()
+        self.assertEqual(json.loads(self.state.read_text())["cursor"], 999)
+        self.assertEqual(self.gc.slung, [])
+
+
+class OrdersTest(unittest.TestCase):
+    def test_orders_replace_the_reflex(self):
+        self.assertFalse((CITY / "orders" / "homelab-reflex.toml").exists())
+        event = tomllib.loads((CITY / "orders" / "homelab-fault.toml").read_text())["order"]
+        self.assertEqual((event["trigger"], event["on"], event["exec"]),
+                         ("event", "homelab.fault", "assets/fault-intake.py"))
+        self.assertNotIn("cooldown", event)
+        sweep = tomllib.loads((CITY / "orders" / "homelab-fault-sweep.toml").read_text())["order"]
+        self.assertEqual(sweep["exec"], "assets/fault-intake.py")
+        agent = tomllib.loads((CITY / "agents" / "fault" / "agent.toml").read_text())
+        self.assertGreaterEqual(agent["max_active_sessions"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
