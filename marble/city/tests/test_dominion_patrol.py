@@ -15,7 +15,6 @@ def _load(name):
 discover = _load("dominion-discover")
 topgrade = _load("dominion-topgrade")
 profile = _load("dominion-profile")
-upstream = _load("dominion-upstream")
 
 
 class DominionPatrolTest(unittest.TestCase):
@@ -78,14 +77,6 @@ class DominionPatrolTest(unittest.TestCase):
         self.assertEqual(len(anomalies), 1)
         self.assertEqual(anomalies[0]["process"], "tracker-miner")
         self.assertGreater(new_base["tracker-miner"], 5.0)
-
-    def test_upstream_deduplicates_and_stages_or_files(self):
-        anom = {"host": "mahakala", "process": "tracker-miner", "cpu": 78.4, "baseline_cpu": 5.0}
-        dup = upstream.file_upstream_issue("org/repo", anom, existing_titles=["tracker-miner runaway CPU"])
-        self.assertEqual(dup["status"], "duplicate")
-        filed = upstream.file_upstream_issue("org/repo", anom, apply=True, runner=lambda cmd: "https://github.com/org/repo/issues/99")
-        self.assertEqual(filed["status"], "filed")
-        self.assertEqual(filed["url"], "https://github.com/org/repo/issues/99")
 
 
 if __name__ == "__main__":
