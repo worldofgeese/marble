@@ -97,6 +97,10 @@ form, docs/adr/0003 "free inference only"):
   gcg-195194, bead home-manager-832c.27);
 - no secret is written in plaintext into the plan, title or check: name the
   secret's file or Podman secret, never its value;
+- a change does not say it removes a setting that a `# owner-keep:` marker in
+  main's openclaw.quadlets keeps (marble_core/domain/owner_keep.py reads the
+  words; the deploy step's diff gate is the authority and refuses the commit
+  with owner_keep_refused whatever the plan said);
 - a change a pass deployed and undid (an active tombstone, ADR-0009) is not
   planned again, even under a reworded title, while the tombstone lasts. It may
   come back once if its `plan` names the revert commit and the new approach; a
@@ -126,6 +130,7 @@ _ASSETS_DIR = str(Path(__file__).resolve().parents[1])
 if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import changes as _domain_changes
+from marble_core.domain import owner_keep
 from marble_core.domain.changes import (
     clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
 )
@@ -1119,7 +1124,27 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     for finding in secret_findings(text):
         problems.append(f"{label}: {finding}. Name the secret's file or Podman secret instead, "
                         "and never write the value in the plan.")
+    for kept in owner_keep.plan_removals(text, owner_keeps(repo), file=BUNDLE):
+        problems.append(f"{label}: {owner_keep.describe(kept)}. A `# owner-keep:` marker is the "
+                        "owner's decision: plan no change that removes its setting or the marker; "
+                        "the deploy step refuses it.")
     return problems
+
+
+def owner_keeps(repo):
+    """(unit, token, marker) for every `# owner-keep:` token in main's bundle:
+    origin/main for a Main, the file on disk for a plain directory (a test's
+    checkout), none without a repository."""
+    if repo is None:
+        return []
+    if isinstance(repo, Main):
+        text = git(repo.repo, "show", f"{MAIN}:{BUNDLE}") or ""
+    else:
+        try:
+            text = (Path(repo) / BUNDLE).read_text(errors="replace")
+        except OSError:
+            text = ""
+    return owner_keep.kept(text, name=BUNDLE)
 
 
 def recreated_units(change):

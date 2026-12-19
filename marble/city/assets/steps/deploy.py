@@ -41,6 +41,15 @@ step's summary; a refusal fails the step with gc.failure_reason
 backup_gate_refused, and a Zerobyte that cannot be read fails it with
 backup_gate_unavailable, which is infrastructure and not a missing backup.
 
+Before the backup gate, the owner-keep gate (gate_owner_keep,
+marble_core/domain/owner_keep.py) refuses a change that drops or edits a
+`# owner-keep:` marker, removes a token a marker keeps, or deletes a marked
+unit section, in any file the change touches. The verdict goes to
+<pass>/owner-keep.json and into this step's summary; a refusal fails the step
+with gc.failure_reason owner_keep_refused, and nothing is pushed (2026-12-16:
+pass gcg-336422 removed foundryvtt's CONTAINER_PRESERVE_CONFIG=true and the
+owner's Foundry settings were lost).
+
 The push step hands the deploy step its commit, paths and restart set through
 <pass>/push-<change>.json; a push step that skipped or failed makes the deploy
 step close skipped with the same marble.result, and never install. The result
@@ -62,6 +71,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
 import native_worktree as wt  # noqa: E402
+from marble_core.domain import owner_keep  # noqa: E402
 
 CLONE = "/srv/marble/openclaw-config"
 # The directory name of the live host checkout (~/openclaw-config) that unit
@@ -720,6 +730,31 @@ def gate_backups(paths, restart):
                                 previous=before, jobs=jobs, worktree=root, restore=restore)
 
 
+def gate_owner_keep(diff_range="origin/main..HEAD"):
+    """The owner-keep gate's report when the change touches a file whose main
+    text carries a `# owner-keep:` marker, or None when it touches none.
+
+    Each changed file is read on both sides (a rename from its old name, a
+    deleted file as empty) and owner_keep.problems compares them, per unit
+    section in openclaw.quadlets and as one section anywhere else. A side git
+    cannot read raises RuntimeError: the caller refuses, it never assumes the
+    marker is gone or kept.
+    """
+    base, head = (re.split(r"\.\.\.?", diff_range, maxsplit=1) + ["HEAD"])[:2]
+    found = []
+    for line in git("diff", "--name-status", "-M", diff_range).splitlines():
+        status, rest = line.split("\t", 1)
+        old, new = rest.split("\t")[0], rest.split("\t")[-1]
+        if status.startswith("A"):
+            continue
+        before = git("show", f"{base}:{old}")
+        if owner_keep.PREFIX not in before:
+            continue
+        after = "" if status.startswith("D") else git("show", f"{head}:{new}")
+        found += owner_keep.problems(before, after, file=old, bundle=old == BUNDLE)
+    return owner_keep.report(found) if found else None
+
+
 def result(outcome, res, change, summary, gc=None, cleanup=True, **extra):
     """Close the step with marble.result res. cleanup=False keeps the change's
     worktree: a push that went out leaves it for the deploy step, which installs
@@ -847,6 +882,19 @@ def push_main():
     if foreign:
         push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
                     f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
+
+    try:
+        kept = gate_owner_keep(diff_range)
+    except RuntimeError as e:
+        kept = {"state": "refused", "reason": owner_keep.REFUSED, "problems": [],
+                "message": f"Owner-keep gate could not read the change, so it refuses it: {e}"}
+    if kept:
+        kept_path = PASS_DIR / "owner-keep.json"
+        kept_path.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
+        print(f"owner-keep: {kept['message']}")
+        push_closed("fail", "failed", change, f"{change['title']}: not deployed: {kept['message']}",
+                    owner_keep=kept_path.name,
+                    gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
 
     restart = restart_units(paths, units)
     report = gate_backups(paths, restart)

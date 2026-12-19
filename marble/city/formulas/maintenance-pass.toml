@@ -190,6 +190,8 @@ A hold needs its reason, its lift condition and an issue URL in the plan, and th
 carries the `# marble-hold:` line.
 A secret never appears in the plan, the title or the check: name its file or its Podman secret,
 never its value.
+An `# owner-keep:` line names settings the owner keeps in its unit section: plan no change
+that removes one of its tokens or the line itself; the check and the push step refuse it.
 Write `{"changes": []}` when nothing is worth changing (a request adds its `"answer"`).
 Before you close this bead, run the check yourself, in its self-check mode:
     MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 /srv/marble/city/assets/checks/classify.py --self-check
