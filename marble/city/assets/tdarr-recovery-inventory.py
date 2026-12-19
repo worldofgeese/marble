@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = '$HOME/docker/tdarr/recovery-inventory-2616fb5'
-REMOTE = f'timeout --kill-after=5 200 python3 -B "{ROOT}/run_recovery_inventory.py"'
+ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
+REMOTE = f'timeout --kill-after=5 900 python3 -B "{ROOT}/run_recovery_inventory.py"'
 PROBE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/probe_recovery_inventory.py"'
 INTAKE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/intake_observer.py"'
 STATE = Path(os.environ.get("MARBLE_TDARR_INVENTORY_STATE") or
@@ -52,7 +52,7 @@ def main():
         raise ValueError("unexpected arguments")
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              "mother", PROBE if probing else INTAKE if intake else REMOTE],
-                            capture_output=True, text=True, timeout=215)
+                            capture_output=True, text=True, timeout=915)
     if result.returncode:
         raise ValueError("NAS census failed")
     data = json.loads(result.stdout)
