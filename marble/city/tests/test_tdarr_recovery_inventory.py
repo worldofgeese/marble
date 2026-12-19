@@ -7,6 +7,14 @@ MODULE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets" /
 
 
 class RecoveryInventoryTests(unittest.TestCase):
+    def test_exclusion_counts_reconcile_the_frozen_subset(self):
+        validate = MODULE["validate_exclusions"]
+        self.assertEqual(validate({"unmonitored": 516}), {"unmonitored": 516})
+        for value in ({"unmonitored": 515}, {"unknown": 516}, {"unmonitored": True}):
+            with self.assertRaises(ValueError):
+                validate(value)
+        self.assertIn("--include-exclusions", MODULE["REMOTE"])
+
     def test_probe_uses_versioned_service_and_canonical_inventory(self):
         command = MODULE["PROBE"]
         self.assertIn("probe-isolation-10ec0f3/tdarr/acquisition/", command)

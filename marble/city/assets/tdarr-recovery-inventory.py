@@ -8,7 +8,9 @@ import sys
 import tempfile
 
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
-REMOTE = f'timeout --kill-after=5 900 python3 -B "{ROOT}/run_recovery_inventory.py"'
+CENSUS = '$HOME/docker/tdarr/census-exclusions-d30ab34/tdarr/acquisition/run_recovery_inventory.py'
+REMOTE = (f'timeout --kill-after=5 900 python3 -B "{CENSUS}" '
+          f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions')
 PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'
 PROBE = (f'timeout --kill-after=5 140 python3 -B "{PROBE_SCRIPT}" '
          '--inventory-root /volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73')
@@ -26,6 +28,16 @@ def validate(value):
     if not isinstance(value, dict) or not set(value) <= STATUSES or any(
             type(n) is not int or n < 0 for n in value.values()) or sum(value.values()) != 2692:
         raise ValueError("invalid historical counts")
+    return value
+
+
+def validate_exclusions(value):
+    allowed = {"source-unavailable-or-unsafe", "prior-review", "historical-provider-missing",
+               "historical-multiple-bindings", "current-binding-missing", "current-binding-differs",
+               "unmonitored", "identity-now-matches"}
+    if not isinstance(value, dict) or not set(value) <= allowed or any(
+            type(n) is not int or n < 0 for n in value.values()) or sum(value.values()) != 516:
+        raise ValueError("invalid exclusion counts")
     return value
 
 
@@ -83,9 +95,12 @@ def main():
         write_state(STATE.with_suffix(".probes.json"), data)
         print(json.dumps(data, sort_keys=True))
         return
-    counts = validate(data)
+    if not isinstance(data, dict) or set(data) != {"summary", "exclusions"}:
+        raise ValueError("invalid census response")
+    counts = validate(data["summary"])
+    exclusions = validate_exclusions(data["exclusions"])
     import time
-    data = {"observed_at": int(time.time()), "summary": counts}
+    data = {"observed_at": int(time.time()), "summary": counts, "exclusions": exclusions}
     write_state(STATE, data)
     print(json.dumps(data, sort_keys=True))
 

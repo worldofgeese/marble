@@ -1543,6 +1543,9 @@ def do_status(now):
         age = max(0, int(now.timestamp()) - int(snapshot["observed_at"]))
         print(f"recovery inventory: {sum(counts.values())} historical rows, "
               f"observed {age} seconds ago; {json.dumps(counts, sort_keys=True)}")
+        if "exclusions" in snapshot:
+            exclusions = inventory["validate_exclusions"](snapshot["exclusions"])
+            print(f"historical exclusion reasons: {json.dumps(exclusions, sort_keys=True)}")
     except (OSError, ValueError, KeyError, TypeError):
         print("recovery inventory: no valid scheduled observation")
     try:
