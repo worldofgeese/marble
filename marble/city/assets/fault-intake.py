@@ -47,6 +47,7 @@ INCIDENT_UNITS = 3
 COOLDOWN = timedelta(minutes=15)  # per unit (spec #1104 §8 build defaults)
 ATTEMPT_WINDOW = timedelta(hours=1)
 LOOKBACK = "1h"
+TIME_LIMIT = timedelta(minutes=30)  # a fault agent still open then is ended
 QUADLETS = Path("/srv/marble/openclaw-config/openclaw.quadlets")
 SSH = {"loving-kypris": "host"}  # hosts whose journal the intake can read
 JOURNAL_LINES, JOURNAL_CHARS, JOURNAL_TIMEOUT = 20, 2500, 20
@@ -202,6 +203,32 @@ def join(bead, event, target, fault, line, now):
     return f"{fault}: joined {bead['id']} ({why})"
 
 
+def expire(now):
+    """End each fault bead open longer than TIME_LIMIT, and its session.
+
+    The fault's own alert has gone to Tao by then. The bead closes as failed,
+    so it counts as an attempt; the claim sweep frees its claims.
+    """
+    ended = []
+    for bead in fault_beads(("open", "in_progress", "blocked")):
+        meta = bead.get("metadata") or {}
+        started = parse(meta.get(STARTED))
+        if not started or now - started < TIME_LIMIT:
+            continue
+        minutes = int(TIME_LIMIT.total_seconds() // 60)
+        run("gc", "bd", "update", bead["id"], "--set-metadata", "marble.fault_outcome=failed")
+        run("gc", "bd", "close", bead["id"], "--reason",
+            f"timed out: the fault agent had not reported after {minutes} minutes")
+        session = meta.get("gc.session_name")
+        if session:
+            try:
+                run("gc", "session", "close", session)
+            except (OSError, subprocess.SubprocessError):
+                pass  # its idle timeout ends it
+        ended.append(bead["id"])
+    return ended
+
+
 def handle(event, now):
     target, fault, line = describe(event)
     open_beads = fault_beads(("open", "in_progress", "blocked"))
@@ -255,6 +282,11 @@ def main():
             save_state({"cursor": head()})
             print("fault-intake: started at the event head")
             return 0
+        try:
+            for bead_id in expire(now_utc()):
+                print(f"fault-intake: {bead_id}: timed out, ended")
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"fault-intake: cannot end timed-out fault beads: {e}", file=sys.stderr)
         events, cursor = new_faults(state["cursor"])
         for event in events:
             now = now_utc()

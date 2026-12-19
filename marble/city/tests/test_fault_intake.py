@@ -27,6 +27,7 @@ def ago(minutes):
 class FakeGc:
     def __init__(self):
         self.events, self.beads, self.emitted, self.slung, self.next = [], {}, [], [], 0
+        self.closed_sessions = []
 
     def fault(self, unit, fault, host="loving-kypris"):
         seq = 100 + len(self.events)
@@ -71,6 +72,13 @@ class FakeGc:
             return ""
         if a[0] == "ssh":
             return "2026-12-19T09:59 jellyfin[1]: config missing\n"
+        if a[:3] == ["gc", "bd", "close"]:
+            self.beads[a[3]]["status"] = "closed"
+            self.beads[a[3]]["close_reason"] = a[a.index("--reason") + 1]
+            return ""
+        if a[:3] == ["gc", "session", "close"]:
+            self.closed_sessions.append(a[3])
+            return ""
         if a[:2] == ["gc", "sling"]:
             self.slung.append(a[3])
             return ""
@@ -189,6 +197,16 @@ class IntakeTest(unittest.TestCase):
             fi.main()
         [bead] = self.filed()
         self.assertIn("keeps Memory=4G (transcodes)", bead["description"])
+
+    def test_a_fault_agent_past_its_time_limit_is_ended(self):
+        old = self.gc.bead("loving-kypris/a", status="in_progress", started=31)
+        self.gc.beads[old]["metadata"]["gc.session_name"] = "fault-s1"
+        young = self.gc.bead("loving-kypris/b", status="in_progress", started=5)
+        fi.main()
+        self.assertEqual(self.gc.beads[old]["status"], "closed")
+        self.assertEqual(self.gc.beads[old]["metadata"]["marble.fault_outcome"], "failed")
+        self.assertEqual(self.gc.closed_sessions, ["fault-s1"])
+        self.assertEqual(self.gc.beads[young]["status"], "in_progress")
 
     def test_first_run_starts_at_head(self):
         self.state.unlink()
