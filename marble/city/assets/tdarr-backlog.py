@@ -1475,11 +1475,21 @@ def recovery_service_status(path, kind, now):
     if type(observed) is not int or observed <= 0 or observed > now + 60:
         raise ValueError("invalid observation time")
     if kind == "search":
-        allowed = {"active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
-                   "no-eligible-episode", "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
-        if data.get("outcome") not in allowed:
+        labels = {
+            "waiting-for-idle": "waiting for playback or downloads to finish",
+            "active-operation": "a recovery is already in progress",
+            "allowance-or-active-operation": "previous run deferred the search",
+            "preflight-budget-exhausted": "checked ten files and will try more next time",
+            "no-eligible-item": "no film or episode is ready to search",
+            "no-eligible-episode": "no episode is ready to search",
+            "unknown": "search result uncertain, check before retrying",
+            "blocked": "no safe match for this file",
+            "no-acceptable-release": "no suitable copy found",
+            "interactive-ready": "found a possible replacement, awaiting review",
+        }
+        if data.get("outcome") not in labels:
             raise ValueError("invalid search outcome")
-        value = data["outcome"]
+        value = labels[data["outcome"]]
     elif kind == "intake evidence":
         counts = data["coverage"]
         allowed = {"stability-pending", "review-required", "duplicate-review", "awaiting-authorized-review"}

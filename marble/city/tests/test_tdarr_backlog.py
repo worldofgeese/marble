@@ -2323,6 +2323,20 @@ class GateScript(unittest.TestCase):
 
 
 class SearchAccountingStatusTests(unittest.TestCase):
+    def test_search_summary_understands_every_scheduled_outcome(self):
+        import runpy
+        outcomes = runpy.run_path(str(ASSETS / "tdarr-recovery-search.py"))["OUTCOMES"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "search.json"
+            for outcome in sorted(outcomes):
+                path.write_text(json.dumps(dict(observed_at=100, outcome=outcome)))
+                line = script.recovery_service_status(path, "search", 110)
+                if outcome == "waiting-for-idle":
+                    self.assertIn("waiting for playback or downloads to finish", line)
+            path.write_text(json.dumps(dict(observed_at=100, outcome="untrusted")))
+            with self.assertRaises(ValueError):
+                script.recovery_service_status(path, "search", 110)
+
     def test_status_uses_cached_counts_and_rejects_inconsistent_totals(self):
         data = {"observed_at": 100, "searches_today": 6, "daily_limit": None, "searches_total": 7,
                 "distinct_operations": 6, "active_operations": 0, "latest_outcomes": {"blocked": 6},
