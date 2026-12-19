@@ -135,6 +135,52 @@ class PodmanStall(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+class Red(unittest.TestCase):
+    """A failing city ping wakes Marble once per streak (ticket #1105)."""
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = mock.patch.object(ping, "RED_FILE", Path(tmp.name) / "deadman-red")
+        self.red = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def note(self, failed, takes=True):
+        with mock.patch.object(ping.faults, "emit", return_value=takes) as emit:
+            ping.note_red(failed)
+        return emit
+
+    def test_the_first_failure_wakes_marble_and_the_next_does_not(self):
+        emit = self.note(True)
+        emit.assert_called_once()
+        body = emit.call_args.args[3]
+        self.assertEqual(body["kind"], "deadman-ping-failed")
+        self.assertTrue(body["fault"].startswith("marble-deadman-"))
+        self.assertTrue(self.red.exists())
+        self.note(True).assert_not_called()
+
+    def test_a_good_ping_ends_the_streak(self):
+        self.note(True)
+        self.note(False).assert_not_called()
+        self.assertFalse(self.red.exists())
+        self.note(True).assert_called_once()
+
+    def test_a_refused_fault_is_tried_again(self):
+        self.note(True, takes=False)
+        self.assertFalse(self.red.exists())
+        self.note(True).assert_called_once()
+
+    def test_only_the_city_ping_wakes_marble(self):
+        with mock.patch.object(ping, "ping", return_value=1), \
+                mock.patch.object(ping, "ping_paphos_lan"), \
+                mock.patch.object(ping, "note_red") as note:
+            ping.main(["--id", "loving-kypris"])
+            note.assert_not_called()
+            ping.main(["--id", "marble"])
+            note.assert_called_once_with(True)
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class Worker(unittest.TestCase):
     def test_the_worker_logic_tests_pass(self):

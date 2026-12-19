@@ -322,7 +322,9 @@ def _quadlet_units(quadlet_dir):
 def _systemd_units(unit_dir):
     """(unit name, text) for every systemd user unit, each drop-in appended to
     the unit it belongs to. An instance template (name@.service) has no unit to
-    act on without an instance, so it is left out."""
+    act on without an instance, so it is left out, and so is a type-wide
+    drop-in directory (service.d/, ticket #1105): it belongs to every service
+    and names none."""
     texts = {}
     root = Path(unit_dir)
     if not root.is_dir():
@@ -334,7 +336,7 @@ def _systemd_units(unit_dir):
             names = [path.name.removesuffix(".d")]
         else:
             continue
-        if any("@" in name for name in names):
+        if any("@" in name or "." not in name for name in names):
             continue
         for name in names:
             parts = [path] if path.is_file() else sorted(p for p in path.iterdir() if p.is_file())

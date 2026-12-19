@@ -14,7 +14,12 @@ like an idle one.
 The suspension-watch order runs this every 10 minutes, with no model. A hold
 that is meant to last is recorded as an open bead with marble.hold=<agent>,
 whose notes say why and until when; while that bead is open the watch stays
-quiet. A suspension with no such bead is mailed to `human` once: `gc mail
+quiet. A suspension with no such bead wakes Marble first (ticket #1105): after
+GRACE the watch emits one homelab.fault for the episode, and an agent starts.
+Resuming the agent or recording a hold is the fix or the explanation, and
+either one quiets the watch. When neither has happened 30 minutes later
+(faults.WINDOW_MINUTES), or the city did not take the fault, the suspension is
+mailed to `human` once: `gc mail
 --dedup` suppresses the send while that message is still live in the mailbox,
 and the telegram relay marks it read but never archives it, so an episode
 mails once and alerts again only if Tao archives the message, or if the flag
@@ -29,16 +34,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
+import faults  # noqa: E402
 from workflows import CITY, deadline, run  # noqa: E402
 
 # The city's own agents: the two a pass needs. A pack agent is its own pack's
 # to keep, and a pool agent is suspended by its pool.
 AGENTS = ("runner", "maintainer")
 GRACE = timedelta(minutes=15)  # long enough for a suspend, a repair and a resume
+WINDOW = timedelta(minutes=faults.WINDOW_MINUTES)  # Marble's time before Tao hears
+HOST = "loving-kypris"
 SUSPENDED = re.compile(r"^[ \t]*suspended[ \t]*=[ \t]*true", re.MULTILINE)
 
-# Every timeout here is well inside the order's 120 s: one list (15 s) plus,
-# per agent, its hold query (15 s) and its mail (25 s), is at most 95 s.
+# Every timeout here fits the order's 120 s in a normal run: one list (15 s)
+# plus, per agent, its hold query (15 s) and then its fault (15 s) or its mail
+# (25 s), is at most 95 s. A run that must both wake Marble and mail Tao for
+# both agents (the city refused the fault) could need 125 s; workflows.deadline
+# cuts it, and the next run sends what is left.
 ORDER_TIMEOUT = 120  # orders/suspension-watch.toml timeout
 LIST_TIMEOUT = 15
 MAIL_TIMEOUT = 25
@@ -76,14 +87,16 @@ def flagged(name):
         return False
 
 
-def load_state():
-    """{agent: first seen} from the previous run; {} when absent or unreadable."""
+def load_state(field="agents"):
+    """{agent: first seen} from the previous run; {} when absent or unreadable.
+    field="faulted" reads {agent: the episode's first sighting} for each
+    episode that already woke Marble."""
     try:
         data = json.loads(STATE.read_text())
     except (OSError, ValueError):
         return {}
     seen = {}
-    for name, at in ((data.get("agents") if isinstance(data, dict) else None) or {}).items():
+    for name, at in ((data.get(field) if isinstance(data, dict) else None) or {}).items():
         try:
             when = datetime.fromisoformat(at)
         except (TypeError, ValueError):
@@ -92,11 +105,12 @@ def load_state():
     return seen
 
 
-def save_state(seen):
-    """Record first sightings for the next run, atomically."""
+def save_state(seen, faulted=None):
+    """Record first sightings, and the episodes that woke Marble, atomically."""
     STATE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE.with_suffix(STATE.suffix + ".tmp")
-    tmp.write_text(json.dumps({"agents": {n: t.isoformat() for n, t in seen.items()}},
+    tmp.write_text(json.dumps({"agents": {n: t.isoformat() for n, t in seen.items()},
+                               "faulted": {n: t.isoformat() for n, t in (faulted or {}).items()}},
                               indent=2) + "\n")
     tmp.replace(STATE)
 
@@ -114,11 +128,28 @@ def holds(name):
     return list(found)
 
 
-def due(age):
-    """True when a suspension of this age is worth a mail. The mail is sent
-    again on every run, and `gc mail --dedup` suppresses it while the previous
-    one is still live in human's mailbox, so an episode mails once."""
+def wake_due(age):
+    """True when a suspension of this age wakes Marble."""
     return age >= GRACE
+
+
+def due(age):
+    """True when a suspension of this age is worth a mail: Marble had WINDOW
+    and the agent is still suspended with no hold. The mail is sent again on
+    every run, and `gc mail --dedup` suppresses it while the previous one is
+    still live in human's mailbox, so an episode mails once."""
+    return age >= GRACE + WINDOW
+
+
+def wake(name, age, started):
+    """Emit this episode's homelab.fault. True when the city took it."""
+    fault = key(name, started)
+    return faults.emit(run, f"{HOST}/marble:{name}", f"Marble's {name} is suspended with no recorded hold",
+                       faults.payload(fault, "agent-suspended", HOST, f"marble:{name}",
+                                      "suspension-watch mails Tao when it lasts 30 minutes more",
+                                      suspended_minutes=int(age.total_seconds() // 60),
+                                      fix=f"gc agent resume {name}, or record a hold bead "
+                                          f"with marble.hold={name}"))
 
 
 def key(name, started):
@@ -172,7 +203,7 @@ def why(e):
 
 def main(now=None):
     now = now or datetime.now(timezone.utc)
-    seen, acted, failed = load_state(), [], 0
+    seen, faulted, acted, failed = load_state(), load_state("faulted"), [], 0
     try:
         suspended = suspended_agents()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -184,8 +215,17 @@ def main(now=None):
             if holds(name):
                 continue  # a recorded hold explains it
             age = now - started
-            if not due(age):
+            if not wake_due(age):
                 continue
+            if faulted.get(name) != started:
+                if wake(name, age, started):
+                    faulted[name] = started
+                    acted.append(f"{name}: suspended {said(age)} with no recorded hold; woke Marble")
+                else:
+                    print(f"suspension-watch: {name}: the city did not take the fault; "
+                          f"mailing Tao now", file=sys.stderr)
+            if not due(age) and faulted.get(name) == started:
+                continue  # Marble's 30 minutes are still running
             if mail(name, age, started):
                 acted.append(f"{name}: suspended {said(age)} with no recorded hold; mailed Tao")
             else:
@@ -195,8 +235,9 @@ def main(now=None):
             print(f"suspension-watch: {name}: {why(e)}", file=sys.stderr)
             failed += 1
     seen = {n: t for n, t in seen.items() if n in suspended}  # drop what cleared
+    faulted = {n: t for n, t in faulted.items() if seen.get(n) == t}
     try:
-        save_state(seen)
+        save_state(seen, faulted)
     except OSError as e:
         print(f"suspension-watch: cannot record first seen: {e}", file=sys.stderr)
         failed += 1

@@ -93,6 +93,8 @@ class RealStackTest(unittest.TestCase):
             name = path.name.removesuffix(".d")
             if "@" in name:  # an instance template has no unit to act on
                 continue
+            if "." not in name:  # service.d/ is for every service (ticket #1105)
+                continue
             with self.subTest(unit=name):
                 self.assertIn(name, self.units)
 

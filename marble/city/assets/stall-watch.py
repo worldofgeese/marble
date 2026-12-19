@@ -60,6 +60,10 @@ INTERRUPTED_GRACE gets `gc session close`, the command Gas City documents for
 it, which stops any runtime, closes the bead and releases its work to a new
 session, so the step runs again. The step's bead, the event
 marble.session.interrupted_close and the order's output record it.
+
+When the watch ends a pass's model work, the probe has gone red: it emits one
+homelab.fault for that pass (faults.py, ticket #1105), so an agent looks at
+why. The pass's own report still tells Tao what happened.
 """
 import hashlib
 import importlib.util
@@ -72,6 +76,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
+import faults  # noqa: E402
 from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
 ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
@@ -286,6 +291,11 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
     run("gc", "bd", "update", step["id"], "--set-metadata", "gc.outcome=skipped", "--set-metadata", f"marble.notes={note}")
     run("gc", "bd", "close", step["id"], "--reason", f"Ended: {why}")
     skip_model_steps(root, why)
+    if not stalled:  # the probe went red (ticket #1105): wake an agent on it
+        faults.emit(run, f"loving-kypris/marble:pass-{root}", f"Marble's pass {root} ended its model work",
+                    faults.payload(f"marble-stall-{root}", "pass-stalled", "loving-kypris",
+                                   f"marble:pass-{root}", "the pass's own report",
+                                   step=step["id"], note=note))
     return note
 
 
