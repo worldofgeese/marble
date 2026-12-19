@@ -1,0 +1,7 @@
+# Read-only manager import observation. No conversion or acceptance authority.
+[order]
+description = "Observe completed manager imports for Tdarr intake"
+trigger = "cooldown"
+interval = "15m"
+exec = "assets/tdarr-recovery-inventory.py --intake"
+timeout = "180s"

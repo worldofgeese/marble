@@ -1449,6 +1449,18 @@ def do_status(now):
               f"observed {max(0, int(now.timestamp()) - int(probe['observed_at']))} seconds ago")
     except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
         print("recovery probes: no valid scheduled observation")
+    try:
+        intake = json.loads(inventory["STATE"].with_suffix(".intake.json").read_text())
+        counts = intake["statuses"]
+        allowed = {"pending-resolution", "identity-review", "superseded", "unsafe-path",
+                   "protection-required", "unmonitored"}
+        if not isinstance(counts, dict) or not set(counts) <= allowed or any(
+                type(v) is not int or v < 0 for v in counts.values()):
+            raise ValueError("invalid intake counts")
+        print(f"import intake: {json.dumps(counts, sort_keys=True)}; "
+              f"observed {max(0, int(now.timestamp()) - int(intake['observed_at']))} seconds ago")
+    except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
+        print("import intake: no valid scheduled observation")
     return 0
 
 

@@ -7,9 +7,10 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = '$HOME/docker/tdarr/recovery-inventory-0bc48af'
+ROOT = '$HOME/docker/tdarr/recovery-inventory-2616fb5'
 REMOTE = f'timeout --kill-after=5 200 python3 -B "{ROOT}/run_recovery_inventory.py"'
 PROBE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/probe_recovery_inventory.py"'
+INTAKE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/intake_observer.py"'
 STATE = Path(os.environ.get("MARBLE_TDARR_INVENTORY_STATE") or
              "/srv/marble/state/tdarr-recovery-inventory.json")
 STATUSES = {"identity-review", "prior-review", "probe-required", "unmonitored",
@@ -46,14 +47,26 @@ def main():
         print(STATE.read_text(), end="")
         return
     probing = sys.argv[1:] == ["--probe"]
-    if sys.argv[1:] and not probing:
+    intake = sys.argv[1:] == ["--intake"]
+    if sys.argv[1:] and not (probing or intake):
         raise ValueError("unexpected arguments")
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             "mother", PROBE if probing else REMOTE],
+                             "mother", PROBE if probing else INTAKE if intake else REMOTE],
                             capture_output=True, text=True, timeout=215)
     if result.returncode:
         raise ValueError("NAS census failed")
     data = json.loads(result.stdout)
+    if intake:
+        if not isinstance(data, dict) or set(data) != {"new", "total", "statuses"} \
+                or type(data["new"]) is not int or type(data["total"]) is not int \
+                or not isinstance(data["statuses"], dict) or any(
+                    type(v) is not int or v < 0 for v in data["statuses"].values()) \
+                or sum(data["statuses"].values()) != data["total"]:
+            raise ValueError("invalid intake counts")
+        import time
+        write_state(STATE.with_suffix(".intake.json"), dict(data, observed_at=int(time.time())))
+        print(json.dumps(data, sort_keys=True))
+        return
     if probing:
         if not isinstance(data, dict) or set(data) != {"run", "coverage", "observed_at"}:
             raise ValueError("invalid probe counts")
