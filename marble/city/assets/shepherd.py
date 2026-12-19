@@ -52,6 +52,7 @@ SSH_TIMEOUT = 30
 STARTED, REASON, MODEL, WAITS = ("marble.round_started", "marble.round_reason",
                                  "marble.model", "marble.round_waits")
 FAILOVER = "marble.failover_session"
+HEX = re.compile(r"[0-9a-f]{12,}")  # one name for libpod-conmon-<id>.scope and the like
 GO_LIMIT = re.compile(r"(?:5-hour|weekly|monthly|usage) limit|allowance (?:reached|exhausted|exceeded)"
                       r"|free usage (?:limit reached|exceeded)|\binsufficient_quota\b"
                       r"|\bretry(?:ing)? in (?:an? )?\d+\s*(?:h|hrs?|hours?)\b", re.I)
@@ -241,7 +242,7 @@ def error_counts(since):
             entry = json.loads(raw)
         except ValueError:
             continue
-        key = entry.get("_SYSTEMD_USER_UNIT") or entry.get("SYSLOG_IDENTIFIER") or "?"
+        key = HEX.sub("*", entry.get("_SYSTEMD_USER_UNIT") or entry.get("SYSLOG_IDENTIFIER") or "?")
         counts[key] = counts.get(key, 0) + 1
     return counts
 

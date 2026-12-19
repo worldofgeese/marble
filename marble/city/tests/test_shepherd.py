@@ -157,7 +157,8 @@ class RoundTest(Base):
     def test_a_due_round_files_the_digest_and_slings_it(self):
         sh.SECRET.write_text("sk-go")
         fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
-        fake.journal["-1h"] = ["new.service", "loud.service", "loud.service", "loud.service"]
+        fake.journal["-1h"] = ["new.service", "loud.service", "loud.service", "loud.service",
+                               "libpod-conmon-" + "a" * 64 + ".scope", "libpod-conmon-" + "b" * 64 + ".scope"]
         fake.journal["-7d"] = ["loud.service"] * 7
         out = sh.start_round(NOW)
         self.assertIn("hourly", out)
@@ -168,7 +169,7 @@ class RoundTest(Base):
         text = bead["description"]
         self.assertLessEqual(len(text), sh.DIGEST_CHARS)
         for want in ("jellyfin failed", "failed now on host --user: jellyfin.service",
-                     "new: new.service", "rising: loud.service", "REVERT abc123",
+                     "new: new.service", "new: libpod-conmon-*.scope logged 2 errors", "rising: loud.service", "REVERT abc123",
                      "sessions running: fault", "city config matches", "not built yet (#1111)",
                      "jellyfin.container: keeps Image", "ma-0 (", "ma-0 saw nothing"):
             self.assertIn(want, text)
@@ -220,6 +221,24 @@ class WatchTest(Base):
                               peek="reading the digest"))
         self.assertEqual(sh.watch(NOW), [])
         self.assertEqual(fake.closed_sessions, [])
+
+
+class LockTest(Base):
+    def test_a_second_run_waits_for_the_first(self):
+        import fcntl
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("shepherd_round", CITY / "assets" / "shepherd-round.py")
+        rnd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rnd)
+        lock_path = sh.STATE_DIR / "shepherd-round.lock"
+        fake = self.gc(FakeGc())
+        with mock.patch.object(rnd, "LOCK", lock_path), open(lock_path, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(rnd.main(), 0)
+        self.assertEqual(fake.slung, [])
+        with mock.patch.object(rnd, "LOCK", lock_path), mock.patch.object(sh, "now_utc", lambda: NOW):
+            self.assertEqual(rnd.main(), 0)
+        self.assertEqual(len(fake.slung), 1)
 
 
 if __name__ == "__main__":
