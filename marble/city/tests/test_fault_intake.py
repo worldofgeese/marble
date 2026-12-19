@@ -67,6 +67,8 @@ class FakeGc:
                     bead["metadata"][k] = v
                 elif x == "--append-notes":
                     bead["notes"] += a[i + 1]
+                elif x == "--status":
+                    bead["status"] = a[i + 1]
                 elif x == "-d":
                     bead["description"] = a[i + 1]
             return ""
@@ -207,6 +209,47 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(self.gc.beads[old]["metadata"]["marble.fault_outcome"], "failed")
         self.assertEqual(self.gc.closed_sessions, ["fault-s1"])
         self.assertEqual(self.gc.beads[young]["status"], "in_progress")
+
+    def failover_setup(self, replacement):
+        bid = self.gc.bead("loving-kypris/a", status="in_progress", started=3)
+        self.gc.beads[bid]["metadata"]["gc.session_id"] = "s-1"
+        model_file = Path(self.tmp.name) / "model"
+        model_file.write_text("opencode/mimo-free\n")
+        pick = mock.Mock()
+        pick.ref_of.side_effect = lambda m: m
+        pick.quota_key.side_effect = lambda p, m: m
+        pick.load_quotas.return_value = {}
+        pick.record_quota.return_value = {"until": "x"}
+        pick.next_free_model.return_value = (replacement, "zen", [])
+        sw = mock.Mock(MODEL_FILE=model_file)
+        sw.peek_quota.return_value = "free usage limit reached, retrying in 5 hours"
+        sw.pick_module.return_value = pick
+        sw.model_in_use.return_value = "opencode/mimo-free"
+        patcher = mock.patch.object(fi, "stall_watch", lambda: sw)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return bid, model_file, pick
+
+    def test_a_fault_agent_on_a_spent_provider_moves_at_once(self):
+        bid, model_file, pick = self.failover_setup("opencode/deepseek-free")
+        fi.main()
+        self.assertEqual(model_file.read_text().strip(), "opencode/deepseek-free")
+        self.assertEqual(self.gc.slung, [bid])
+        self.assertEqual(self.gc.beads[bid]["status"], "open")
+        self.assertEqual(self.gc.beads[bid]["metadata"][fi.FAILOVER], "s-1")
+        self.assertEqual(self.gc.closed_sessions, ["s-1"])
+        self.assertIn("opencode/mimo-free", pick.next_free_model.call_args[0][0])
+        self.gc.slung.clear()
+        self.gc.beads[bid]["status"] = "in_progress"
+        fi.main()  # the same session is not moved twice
+        self.assertEqual(self.gc.slung, [])
+
+    def test_no_free_model_leaves_the_bead_to_the_time_limit(self):
+        bid, model_file, _pick = self.failover_setup(None)
+        fi.main()
+        self.assertEqual(model_file.read_text().strip(), "opencode/mimo-free")
+        self.assertEqual(self.gc.slung, [])
+        self.assertIn("no free model", self.gc.beads[bid]["notes"])
 
     def test_first_run_starts_at_head(self):
         self.state.unlink()

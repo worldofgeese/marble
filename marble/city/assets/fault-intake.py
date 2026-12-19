@@ -23,6 +23,7 @@ the unit's recent journal, its owner-keep markers, the gates and what to do. It 
 marble.attempt. The agent closes it; the claim sweep then frees its claims.
 """
 import fcntl
+import importlib.util
 import json
 import os
 import subprocess
@@ -48,6 +49,7 @@ COOLDOWN = timedelta(minutes=15)  # per unit (spec #1104 §8 build defaults)
 ATTEMPT_WINDOW = timedelta(hours=1)
 LOOKBACK = "1h"
 TIME_LIMIT = timedelta(minutes=30)  # a fault agent still open then is ended
+FAILOVER = "marble.failover_session"  # the session a failover already moved off
 QUADLETS = Path("/srv/marble/openclaw-config/openclaw.quadlets")
 SSH = {"loving-kypris": "host"}  # hosts whose journal the intake can read
 JOURNAL_LINES, JOURNAL_CHARS, JOURNAL_TIMEOUT = 20, 2500, 20
@@ -229,6 +231,64 @@ def expire(now):
     return ended
 
 
+def stall_watch():
+    """assets/stall-watch.py as a module: its quota peek and pick-model loader."""
+    module = sys.modules.get("marble_stall_watch")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("marble_stall_watch", CITY / "assets" / "stall-watch.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["marble_stall_watch"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def failover(now):
+    """Move a fault agent stuck on a provider limit to the next free model.
+
+    Spec #1104 §8: a fault agent switches at once, not after the stall order's
+    quiet clock, so the 30-minute promise holds. The sweep looks every 2
+    minutes. It records the block the way the stall watch does, writes the next
+    free model (pick-model's next_free_model, which skips blocked providers) to
+    the model file, closes the stuck session and slings the bead again, so a
+    new session takes it on that model. No free model left: the bead stays, and
+    the time limit ends it.
+    """
+    moved = []
+    for bead in fault_beads(("in_progress",)):
+        meta = bead.get("metadata") or {}
+        session = meta.get("gc.session_id") or meta.get("gc.session_name")
+        if not session or meta.get(FAILOVER) == session:
+            continue
+        sw = stall_watch()
+        line = sw.peek_quota(session)
+        if not line:
+            continue
+        pick = sw.pick_module()
+        blocked = sw.model_in_use()
+        provider = pick.ref_of(blocked).split("/", 1)[0] if "/" in blocked else ""
+        quotas = pick.load_quotas()
+        if provider:
+            quotas[pick.quota_key(provider, blocked)] = pick.record_quota(
+                provider, blocked, f"QuotaRetry: {line}", session)
+        replacement, _provider, _tried = pick.next_free_model(quotas)
+        if not replacement:
+            run("gc", "bd", "update", bead["id"], "--set-metadata", f"{FAILOVER}={session}",
+                "--append-notes", f"{stamp(now)} {blocked} hit its limit ({line}); no free model is left.")
+            moved.append(f"{bead['id']}: no free model after {blocked}")
+            continue
+        sw.MODEL_FILE.write_text(replacement + "\n")
+        run("gc", "bd", "update", bead["id"], "--status", "open", "--assignee", "",
+            "--set-metadata", f"{FAILOVER}={session}", "--set-metadata", f"marble.model={replacement}",
+            "--append-notes", f"{stamp(now)} {blocked} hit its limit ({line}); moved to {replacement}.")
+        try:
+            run("gc", "session", "close", session)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        run("gc", "sling", AGENT, bead["id"])
+        moved.append(f"{bead['id']}: {blocked} -> {replacement}")
+    return moved
+
+
 def handle(event, now):
     target, fault, line = describe(event)
     open_beads = fault_beads(("open", "in_progress", "blocked"))
@@ -285,8 +345,10 @@ def main():
         try:
             for bead_id in expire(now_utc()):
                 print(f"fault-intake: {bead_id}: timed out, ended")
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            print(f"fault-intake: cannot end timed-out fault beads: {e}", file=sys.stderr)
+            for line in failover(now_utc()):
+                print(f"fault-intake: failover {line}")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            print(f"fault-intake: cannot end or move fault agents: {e}", file=sys.stderr)
         events, cursor = new_faults(state["cursor"])
         for event in events:
             now = now_utc()
