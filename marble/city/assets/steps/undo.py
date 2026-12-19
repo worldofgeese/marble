@@ -49,6 +49,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 from _common import PASS, PASS_DIR, clip, done  # noqa: E402
 import model_outcomes  # noqa: E402
 import tombstones  # noqa: E402
+import unit_claims  # noqa: E402
 import deploy  # noqa: E402
 import settle  # noqa: E402
 
@@ -245,6 +246,17 @@ def main():
         return done("fail", f"{change['title']}: {record_error}")
     feedback = f"{cid}-undo-check-feedback.md"
     try:
+        if verdict == "passed" and result == "applied":
+            # Claim beads (ticket #1106): a fault agent claimed a unit this
+            # change restarted. The fault may be this change's doing, so the
+            # pass takes its change back before the agent works on the unit.
+            try:
+                held = unit_claims.held_by_others((meta.get("marble.units") or "").split(), holder=PASS)
+            except unit_claims.ClaimError as e:
+                return done("fail", f"{change['title']}: cannot read the claim beads: {e}")
+            if held:
+                print(f"undo: another agent claimed {', '.join(held)}; reverting this change first")
+                return undo(cid, change, meta, feedback, claimed=", ".join(held))
         if verdict != "failed" or result != "applied":
             if verdict == "passed" and result == "applied":
                 try:
@@ -285,7 +297,7 @@ def _fail(cid, change, meta, feedback, reason):
           "gc.failure_class": "hard"})
 
 
-def undo(cid, change, meta, feedback):
+def undo(cid, change, meta, feedback, claimed=""):
     """Revert the change, push it, put the old version back, and ask for the check."""
     global _HISTORY
     units = (meta.get("marble.units") or "").split()
@@ -341,6 +353,8 @@ def undo(cid, change, meta, feedback):
                          "check": change.get("check", ""), "feedback": feedback,
                          "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     try:
+        if claimed:  # a handover, not a verdict on the change: no tombstone, no model penalty
+            raise OSError("handover")
         tombstones.record_tombstone(
             PASS, cid, change.get("title", cid),
             tombstones._normalize_str_list(change.get("files")) or list(paths),
@@ -350,11 +364,14 @@ def undo(cid, change, meta, feedback):
         model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
     except OSError:
         pass
-    write_request(cid, change, meta, "applied", feedback)
-    done("pass", f"{change['title']}: undone in {revert[:9] or 'main'}, {len(units)} units put "
+    # A handed-over unit is the fault agent's now: the check does not judge it.
+    write_request(cid, change, meta, "skipped" if claimed else "applied", feedback)
+    why = f" because another agent claimed {claimed}" if claimed else ""
+    extra = {"marble.undo_reason": f"claimed: {claimed}"} if claimed else {}
+    done("pass", f"{change['title']}: undone in {revert[:9] or 'main'}{why}, {len(units)} units put "
                  f"back; the old version is being checked.",
          {"marble.undo": "undone", "marble.commit": head, "marble.revert": revert,
-          "marble.units": " ".join(units)})
+          "marble.units": " ".join(units), **extra})
 
 
 if __name__ == "__main__":

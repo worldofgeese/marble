@@ -70,6 +70,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
+import unit_claims  # noqa: E402
 import native_worktree as wt  # noqa: E402
 from marble_core.domain import owner_keep  # noqa: E402
 
@@ -899,6 +900,16 @@ def push_main():
                     gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
 
     restart = restart_units(paths, units)
+    # Claim beads (ticket #1106): a fault agent that holds one of these units
+    # gets it; this change is dropped before anything is pushed.
+    try:
+        held = unit_claims.held_by_others(set(units) | set(restart), holder=PASS)
+    except unit_claims.ClaimError as e:
+        push_closed("fail", "failed", change, f"{change['title']}: cannot read the claim beads: {e}")
+    if held:
+        push_closed("skipped", "skipped", change,
+                    f"{change['title']}: not deployed: another agent's claim on {', '.join(held)}",
+                    claims=", ".join(held))
     report = gate_backups(paths, restart)
     if report:
         gate_path = PASS_DIR / "backup-gate.json"

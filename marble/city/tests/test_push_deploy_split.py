@@ -66,6 +66,7 @@ class SplitTest(unittest.TestCase):
             mock.patch.object(deploy, "git", side_effect=self.git),
             mock.patch.object(deploy, "live_claims", return_value=(set(), set())),
             mock.patch.object(deploy, "gate_backups", return_value=None),
+            mock.patch.object(deploy.unit_claims, "held_by_others", side_effect=self.held_by_others),
             mock.patch.object(deploy, "restart_units", return_value=["radicale.service"]),
             mock.patch.object(deploy, "unit_kinds", return_value={"radicale.service": "service"}),
             mock.patch.object(deploy, "deploy", side_effect=self.install),
@@ -75,6 +76,32 @@ class SplitTest(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
+
+    held = ()
+    claims_down = False
+
+    def held_by_others(self, units, holder=""):
+        self.claim_ask = (sorted(units), holder)
+        if self.claims_down:
+            raise deploy.unit_claims.ClaimError("dolt is down")
+        return list(self.held)
+
+    def test_a_unit_another_agent_claimed_drops_the_change_before_the_push(self):
+        self.held = ["loving-kypris/radicale (held by fault-agent for ma-f1)"]
+        with self.assertRaises(Done) as caught:
+            deploy.push_main()
+        self.assertEqual(caught.exception.outcome, "skipped")
+        self.assertIn("another agent's claim on loving-kypris/radicale", caught.exception.summary)
+        self.assertEqual(self.pushes(), [])
+        self.assertEqual(self.claim_ask, (["radicale.service"], "p1"))
+
+    def test_unreadable_claim_beads_fail_the_push(self):
+        self.claims_down = True
+        with self.assertRaises(Done) as caught:
+            deploy.push_main()
+        self.assertEqual(caught.exception.outcome, "fail")
+        self.assertIn("cannot read the claim beads", caught.exception.summary)
+        self.assertEqual(self.pushes(), [])
 
     def cleanup(self, bead):
         self.cleanups.append(bead)

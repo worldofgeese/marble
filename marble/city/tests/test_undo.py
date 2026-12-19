@@ -198,7 +198,9 @@ class MainTest(unittest.TestCase):
                    mock.patch.object(undo.settle, "write_request",
                                      side_effect=self.capture_request),
                    mock.patch.object(undo, "done", done),
-                   mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": cid})]
+                   mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": cid}),
+                   mock.patch.object(undo.unit_claims, "held_by_others",
+                                     return_value=list(getattr(self, "held", [])))]
         if operation is not None:
             patches.append(mock.patch.object(undo, "undo", side_effect=operation))
         with self.subTest(cid=cid):
@@ -221,6 +223,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual(request["kind"], "undo")
         self.assertEqual(request["deploy"], "skipped")
         self.assertEqual(request["feedback"], "c1-undo-check-feedback.md")
+
+    def test_a_unit_a_fault_agent_claimed_is_handed_over_by_an_undo(self):
+        seen = []
+        def fake_undo(cid, change, meta, feedback, claimed=""):
+            seen.append((cid, claimed))
+            return Done("pass", "undone", {"marble.undo": "undone"})
+        self.held = ["loving-kypris/a (held by fault-agent for ma-f1)"]
+        self.run_main(operation=fake_undo)
+        self.assertEqual(seen, [("c1", "loving-kypris/a (held by fault-agent for ma-f1)")])
 
     def test_a_missing_settle_bead_leaves_nothing_to_undo(self):
         captured, _ = self.run_main(verdict=("missing", None))

@@ -77,6 +77,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
+import unit_claims  # noqa: E402
 from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
 ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
@@ -516,6 +517,10 @@ def finish_interrupted_closes(now):
 def main():
     now = datetime.now(timezone.utc)
     acted = finish_interrupted_closes(now)
+    try:  # claim beads whose agent died or finished (ticket #1106)
+        acted += [f"claim {line}" for line in unit_claims.sweep(now)]
+    except unit_claims.ClaimError as e:
+        print(f"stall-watch: could not sweep the claim beads: {e}", file=sys.stderr)
     steps = []
     # A step in progress, and a ready one: a model that stops answering at the
     # session's first call never claims its step.
