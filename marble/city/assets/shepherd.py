@@ -38,6 +38,7 @@ LOG_BASELINE = CITY.parent / "state" / "shepherd-log-baseline.json"
 STATE_DIR = CITY.parent / "state"
 CLONE = Path("/srv/marble/openclaw-config")
 QUADLETS = CLONE / "openclaw.quadlets"
+GLOBAL_OPENCODE = Path.home() / ".config" / "opencode"  # kept free of Tincan for city sessions (#1109)
 GO = "opencode-go/deepseek-v4.1-flash"  # DeepSeek V4.1 Flash 1214
 FREE = "opencode/deepseek-v4.1-flash-free"
 GO_BLOCK = timedelta(hours=5)  # Go's shortest window is 5 hours
@@ -310,6 +311,14 @@ def marble_itself(since, _now):
         lines.append(f"- city config: {out.strip().splitlines()[-1] if out.strip() else 'no output'}")
     except subprocess.CalledProcessError as e:
         lines.append(f"- city config: DRIFT or error: {(e.stdout or e.stderr or '').strip()[-200:]}")
+    for path, why in ((GLOBAL_OPENCODE / "AGENTS.md", "exists: every city session reads it"),
+                      (GLOBAL_OPENCODE / "opencode.json", "has an mcp key: every city session loads it")):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        if path.suffix == ".md" or "mcp" in (json.loads(text or "{}") or {}):
+            lines.append(f"- harness drift (#1109): {path} {why}")
     failed_dir = STATE_DIR / "failed-passes"
     recent = [p.name for p in failed_dir.iterdir() if (mtime(p) or since) > since] if failed_dir.is_dir() else []
     lines.append(f"- failed passes since the last round: {' '.join(recent[:8]) or 'none'}")

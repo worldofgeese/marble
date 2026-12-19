@@ -97,7 +97,7 @@ WRAP_UP_META_KEY = "marble.wrap_up_nudged_at"
 WRAP_UP_NUDGE = (
     "Time check: you have used {elapsed} of {budget} minutes on {bead}. "
     "Stop investigating new issues, write /srv/marble/passes/{root}/classify.json "
-    "with the 1-2 best verified changes you already have (or {{\"changes\": []}}), "
+    "with the verified changes you already have (or {{\"changes\": []}}), "
     "and close {bead} with gc.outcome=pass before the {budget}-minute cap."
 )
 NUDGES = 2
@@ -166,7 +166,7 @@ def last_write(since):
     return datetime.fromtimestamp(newest / 1000, timezone.utc) if newest else None
 
 
-MODEL_AGENTS = ("maintainer", "reviewer", "scout")
+MODEL_AGENTS = ("maintainer", "scout")
 
 
 def sessions(agent="maintainer"):

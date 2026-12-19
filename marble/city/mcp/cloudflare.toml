@@ -1,3 +1,0 @@
-name = "cloudflare"
-url = "https://mcp.cloudflare.com/mcp"
-transport = "http"

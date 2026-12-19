@@ -67,9 +67,7 @@ its check on loving-kypris: `{check}`
    `git -C <worktree path> commit -m '<type>(<scope>): <what changed>' -m '<the plan>' -m 'Marble-Change: {pass}/{change_id}'`.
    Each `-m` is its own paragraph, so the plan reaches the commit body and the
    `Marble-Change` line stays a line of its own. Git is set up as Marble. Write
-   the commit message with both the `simple-english` and `humanizer` skills, in
-   Plain mode: an imperative subject line, and plain sentences in any body, none over 20
-   words. Keep the plan's words: the body carries the same plan the Report prints
+   an imperative subject line. Keep the plan's words: the body carries the same plan the Report prints
    under this change. Keep the
    `Marble-Change` line exactly as it is: the next step
    deploys only commits that carry it. Don't push, deploy or restart anything: the next

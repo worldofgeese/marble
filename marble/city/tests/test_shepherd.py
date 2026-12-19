@@ -100,7 +100,7 @@ class Base(unittest.TestCase):
             "# FileName=jellyfin\n[Container]\n# owner-keep: Image reason=\"Tao pins it\"\nImage=x\n")
         patches = {"STATE_DIR": state, "STATE": state / "shepherd.json",
                    "LOG_BASELINE": state / "shepherd-log-baseline.json",
-                   "MODEL_FILE": self.tmp / "model", "AUTH": self.tmp / "data" / "opencode" / "auth.json",
+                   "MODEL_FILE": self.tmp / "model", "GLOBAL_OPENCODE": self.tmp / "oc", "AUTH": self.tmp / "data" / "opencode" / "auth.json",
                    "SECRET": self.tmp / "secret", "CLONE": self.tmp / "clone",
                    "QUADLETS": self.tmp / "openclaw.quadlets"}
         for name, value in patches.items():
@@ -186,6 +186,18 @@ class RoundTest(Base):
         fake = self.gc(FakeGc([round_bead("ma-0", 70, status="open")]))
         self.assertEqual(sh.start_round(NOW), "no round due")
         self.assertEqual(fake.slung, [])
+
+
+class HarnessDriftTest(Base):
+    def test_a_global_agents_md_or_mcp_shows_in_the_digest(self):
+        self.gc(FakeGc())
+        self.assertNotIn("harness drift", sh.marble_itself(NOW, NOW)[0])
+        (self.tmp / "oc").mkdir()
+        (self.tmp / "oc" / "AGENTS.md").write_text("tincan kit")
+        (self.tmp / "oc" / "opencode.json").write_text('{"mcp": {"agent-tincan": {}}}')
+        text = sh.marble_itself(NOW, NOW)[0]
+        self.assertIn("AGENTS.md exists", text)
+        self.assertIn("opencode.json has an mcp key", text)
 
 
 class WatchTest(Base):

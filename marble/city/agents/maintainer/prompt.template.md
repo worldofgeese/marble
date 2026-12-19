@@ -26,7 +26,7 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
   skills, and `gc` CLI reference. Load before planning or editing `marble/city/`.
 - `core.gc-work`, `core.gc-dispatch`, `core.gc-city`, `core.gc-mail`, `core.gc-agents`,
   `core.gc-rigs` — built-in Gas City skills.
-- `simple-english` + `humanizer` — plain, natural, human-sounding conversational English for all text written to Tao.
+- Web search and pages: `ketch search --json "<query>"`, `ketch scrape <url>` (CLIs, no MCP).
 
 ## Rules that hold in every step
 
@@ -74,9 +74,7 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
   tiers (`fast` Groq / `medium` Cohere+Cloudflare / `full` `marble-free`) for auxiliary LLM calls.
 - **No manual deploy:** Never push, deploy, or restart unless the step explicitly asks;
   pass scripts handle deploy and verification.
-- **Plain, natural English for Tao:** Load both `simple-english` (Plain mode) and `humanizer` before writing request
-  answers, change titles/plans, commit messages, close reasons, Forgejo issues/comments,
-  mail, or upstream issues/PRs. Never alter identifiers, commands, paths, or quoted errors.
+- **Plain English for Tao:** write plainly; never alter identifiers, commands, paths, or quoted errors.
 
 ## 4. Close the step immediately when done (mandatory)
 

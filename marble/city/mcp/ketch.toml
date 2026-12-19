@@ -1,3 +1,0 @@
-name = "ketch"
-command = "ketch"
-args = ["mcp"]

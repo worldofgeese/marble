@@ -72,10 +72,10 @@ form, docs/adr/0003 "free inference only"):
   tag for the same image in the same plan is a float), or the change is class
   hold with a `# marble-hold:` comment carrying the reason, the lift condition
   and an issue URL;
-- a database image (PostgreSQL, Redis, TimescaleDB) moves only through the
-  marble-migration workflow, which is not built yet;
-- migration and deletion need that workflow too, so they are refused until it
-  lands;
+- a database image (PostgreSQL, Redis, TimescaleDB) moves only as class
+  migration, which names its `database` unit and runs through the
+  marble-migration workflow (#1109, the #1092 amendment);
+- a deletion is Tao's decision (ADR-0014), so it is refused;
 - `marble/Containerfile` is the factory's image: no plan touches it, whatever
   its class; the post-update pass's factory steps build, rehearse and ship it;
 - AutoUpdate= is removed only by class hold, with its `# marble-hold:` comment
@@ -143,6 +143,11 @@ import tombstones as tomblib  # noqa: E402
 
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 MAX_CHANGES = 3
+# The migration lane runs classify -> plan.py -> migrations step -> marble-migration
+# (#1109). Its stage scripts are still stubs that report success without backing up,
+# rehearsing or applying, so a migration is refused until they are real. Set True
+# only with the stages that do the work.
+MIGRATION_STAGES_BUILT = False
 CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",
            "migration", "deletion", "factory", "log-noise"}
 RETIRED = {"version-bump":
@@ -1027,9 +1032,21 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
                             "line above the Image= it holds, and names the reason, the lift "
                             "condition and the issue URL.")
         problems += hold_problems(change, units, repo)
-    if cls in ("migration", "deletion"):
-        problems.append(f"{label}: a {cls} needs the marble-migration workflow (Phase 4), which "
-                        "is not built yet. Plan no migration and no deletion.")
+    if cls == "deletion":
+        problems.append(f"{label}: a deletion is Tao's decision (ADR-0014): file a marble-self "
+                        "bead that asks him, and plan no deletion.")
+    if cls == "migration":
+        database = str(change.get("database") or "").strip()
+        if not MIGRATION_STAGES_BUILT:
+            problems.append(f"{label}: the marble-migration lane is wired, but its stages "
+                            "(assets/steps/migrate-*.py) do not back up, rehearse or apply yet, "
+                            "so no migration runs. File a marble-self bead naming the migration.")
+        elif not database:
+            problems.append(f"{label}: a migration names its `database`: the database unit in "
+                            "units.json that it moves.")
+        elif not is_database(units.get(database) or {}):
+            problems.append(f"{label}: `{database}` is not a database unit in units.json; a "
+                            "migration moves a database (PostgreSQL, Redis, TimescaleDB).")
 
     paths = [clean_path(p) for p in files]
     if FACTORY_IMAGE in paths:
@@ -1086,12 +1103,12 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
         unit = unit_of(name, units)
         facts = units.get(unit) or {}
         current = image_base(facts.get("image")).lower()
-        if unit and is_database(facts):
+        if unit and is_database(facts) and cls != "migration":
             if name == current and image_tag(facts.get("image")).lower() == tag:
                 continue
             problems.append(f"{label}: `{unit}` is a database, and `{name}:{tag}` moves its image. "
-                            "A database image needs the marble-migration workflow (Phase 4), which "
-                            "is not built yet, so plan no such change.")
+                            "A database image moves only as class `migration`, which names "
+                            "its `database` and runs through the marble-migration workflow.")
             continue
         if floating(tag) or cls == "hold":
             continue

@@ -256,13 +256,24 @@ class ImageRulesTest(unittest.TestCase):
                                    plan="remove AutoUpdate= from the calendar unit"))
         self.assertIn("removes `AutoUpdate=` outside a hold", feedback)
 
-    def test_a_migration_is_refused_with_the_phase(self):
-        _, feedback = refused(dict(GOOD, **{"class": "migration"}))
-        self.assertIn("the marble-migration workflow (Phase 4)", feedback)
+    def test_a_migration_is_refused_while_its_stages_are_stubs(self):
+        _, feedback = refused(dict(GOOD, **{"class": "migration"}, database="db.service"))
+        self.assertIn("do not back up, rehearse or apply yet", feedback)
 
-    def test_a_deletion_is_refused_with_the_phase(self):
+    def test_a_built_migration_lane_takes_a_database_migration(self):
+        move = dict(GOOD, **{"class": "migration"}, plan="move the database to postgres:17",
+                    units=["db.service"], database="db.service")
+        with patch.object(classify, "MIGRATION_STAGES_BUILT", True):
+            code, verdict, _, _ = run_check({"changes": [move]})
+            self.assertEqual(code, 0, verdict)
+            _, feedback = refused(dict(move, database=""))
+            self.assertIn("a migration names its `database`", feedback)
+            _, feedback = refused(dict(move, database="calendar.service"))
+            self.assertIn("is not a database unit", feedback)
+
+    def test_a_deletion_is_taos_decision(self):
         _, feedback = refused(dict(GOOD, **{"class": "deletion"}))
-        self.assertIn("the marble-migration workflow (Phase 4)", feedback)
+        self.assertIn("a deletion is Tao's decision", feedback)
 
     def test_the_factory_image_is_refused_in_any_class(self):
         _, feedback = refused(dict(GOOD, files=["marble/Containerfile"]))
@@ -810,7 +821,7 @@ class FormulaTest(unittest.TestCase):
         command = ("MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 "
                    "/srv/marble/city/assets/checks/classify.py")
         self.assertIn(command, prompt)
-        self.assertIn("Repeat until it exits 0", prompt)
+        self.assertIn("run the check again", prompt)
         self.assertLess(prompt.index(command), prompt.index("Then close this bead with"))
 
     def test_the_prompt_caps_the_self_check_and_names_its_exits(self):
@@ -819,8 +830,8 @@ class FormulaTest(unittest.TestCase):
         spec.loader.exec_module(codes)
         prompt = " ".join(self.steps["classify"]["description"].split())
         self.assertIn("/srv/marble/city/assets/checks/classify.py --self-check", prompt)
-        self.assertIn("at most 3 runs in all", prompt)
-        self.assertIn('If the third run still exits 1, write `{"changes": []}`', prompt)
+        self.assertNotIn("at most 3 runs in all", prompt)
+        self.assertIn("Drop a change you cannot fix", prompt)
         self.assertIn("If it prints a Python traceback, stop", prompt)
         self.assertNotIn("three attempts before the pass fails", prompt)
         self.assertIn(f"If it exits {codes.EX_REFUSED}, read `classify-feedback.md`", prompt)
@@ -839,9 +850,8 @@ class FormulaTest(unittest.TestCase):
         prompt = " ".join(self.steps["classify"]["description"].split())
         self.assertNotIn("prefer holds", prompt)
         self.assertIn("Hold only when the release notes show a break", prompt)
-        self.assertIn("Never hold a pending registry digest or floating tag", prompt)
-        self.assertIn("Never hold a locally built image (`AutoUpdate=local`)", prompt)
-        self.assertIn("Pre-update passes still check backups", prompt)
+        self.assertIn("need no change and no hold", prompt)
+        self.assertIn("Never hold a locally built image", prompt)
 
     def test_the_prompt_sends_the_model_to_the_feedback_file(self):
         prompt = " ".join(self.steps["classify"]["description"].split())

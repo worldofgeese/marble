@@ -166,20 +166,19 @@ class ClassifyPromptTest(unittest.TestCase):
         cls.prompt = " ".join(step["description"].split())
 
     def test_the_prompt_reads_the_map(self):
-        self.assertIn("`units.json`: every unit this stack runs", self.prompt)
+        self.assertIn("`units.json`: every unit", self.prompt)
         for field in ("section", "image", "AutoUpdate", "`files`", "`environment_files`",
                       "`health_cmd`", "`type`", "`timer`"):
             with self.subTest(field=field):
                 self.assertIn(field, self.prompt)
 
     def test_a_name_outside_the_map_does_not_exist(self):
-        self.assertIn("a name that is not in `units.json` does not exist", self.prompt)
-        self.assertIn("never put it in `files`, `units`, `plan` or `check`", self.prompt)
-        self.assertIn("Every unit you name must be in `units.json`", self.prompt)
+        self.assertIn("Name only units and files from it", self.prompt)
+        self.assertIn("the check refuses others", self.prompt)
 
     def test_the_prompt_keeps_the_rules_the_map_does_not_replace(self):
         # bead 5.2: only units that read a changed file restart.
-        self.assertIn("restarts no unit that reads nothing the change touched", self.prompt)
+        self.assertIn("nothing cascades through `Requires=`", self.prompt)
         # bead 6.1: the class enum.
         self.assertIn("`class` is one of log-noise, docs, config, security, secret, suppression, "
                       "restart, hold, migration, deletion or factory", self.prompt)

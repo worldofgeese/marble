@@ -23,7 +23,7 @@ class Phase15NativemaxxTest(unittest.TestCase):
             self.assertTrue(data.get("steps"), f"{name} must define steps")
             for step in data["steps"]:
                 rt = (step.get("metadata") or {}).get("gc.run_target")
-                self.assertIn(rt, {"scout", "maintainer", "runner", "reviewer"}, f"{name}:{step['id']} missing gc.run_target")
+                self.assertIn(rt, {"scout", "maintainer", "runner"}, f"{name}:{step['id']} missing gc.run_target")
 
     def test_new_native_formula_orders_reference_existing_formulas(self):
         for order_name in (

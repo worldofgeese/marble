@@ -611,7 +611,8 @@ class Wiring(unittest.TestCase):
         command = ("MARBLE_PASS_DIR=/srv/marble/passes/<pass> python3 "
                    "/srv/marble/city/assets/checks/classify-tiers.py --self-check")
         self.assertIn(command, prompt)
-        self.assertIn("Repeat until it exits 0, at most 3 runs in all", prompt)
+        self.assertNotIn("at most 3 runs in all", prompt)
+        self.assertIn("Put a\ncandidate you cannot fix in tier 5".replace("\n", " "), prompt)
         self.assertIn("If it prints a Python traceback, stop", prompt)
         spec = importlib.util.spec_from_file_location("exitcodes", CITY / "assets" / "exitcodes.py")
         codes = importlib.util.module_from_spec(spec)

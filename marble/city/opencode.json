@@ -1,28 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
-  "mcp": {
-    "cloudflare": {
-      "enabled": true,
-      "type": "remote",
-      "url": "https://mcp.cloudflare.com/mcp"
-    },
-    "ketch": {
-      "command": [
-        "ketch",
-        "mcp"
-      ],
-      "enabled": true,
-      "type": "local"
-    },
-    "sharp-search": {
-      "command": [
-        "sharp-search-mcp"
-      ],
-      "enabled": true,
-      "type": "local"
-    }
-  },
   "model": "{file:/srv/marble/model}",
   "provider": {
     "omniroute": {

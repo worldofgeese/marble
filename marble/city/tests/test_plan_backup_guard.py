@@ -28,16 +28,16 @@ class BackupGuardTest(unittest.TestCase):
         code, verdict, feedback, _ = tc.run_check(plan, context=FAKE_RECEIPT)
         self.assertEqual(code, tc.classify.EX_REFUSED)
         self.assertIs(verdict["ok"], False)
-        self.assertIn("a migration needs the marble-migration workflow", feedback)
-        self.assertIn("a deletion needs the marble-migration workflow", feedback)
+        self.assertIn("do not back up, rehearse or apply yet", feedback)
+        self.assertIn("a deletion is Tao's decision", feedback)
 
     def test_plan_plans_neither(self):
         _, _, kept, dropped, outputs = check_then_plan(
             [dict(tc.GOOD, **{"class": "migration", "title": "Migrate a table"}),
              dict(tc.GOOD, **{"class": "deletion", "title": "Delete a volume"})])
         self.assertEqual(kept, [])
-        self.assertTrue(any("a migration needs" in d for d in dropped))
-        self.assertTrue(any("a deletion needs" in d for d in dropped))
+        self.assertTrue(any("do not back up, rehearse or apply yet" in d for d in dropped))
+        self.assertTrue(any("a deletion is Tao's decision" in d for d in dropped))
         self.assertEqual(outputs[0][0], "pass")  # the pass reports the refusals
 
 

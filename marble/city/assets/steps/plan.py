@@ -61,6 +61,7 @@ def _load_check():
 
 check = _load_check()
 MAX_CHANGES = check.MAX_CHANGES
+MIGRATIONS = "migrations.json"  # read by assets/steps/migrations.py
 
 
 def verify_after_fanout():
@@ -116,6 +117,7 @@ def fan_out_item(change, number):
         "units": ",".join(str(u).strip() for u in change.get("units") or []),
         "check": " ".join(change["check"].split()),
         "issue": str(issue) if isinstance(issue, int) else "",
+        "database": str(change.get("database") or "").strip(),
     }
 
 
@@ -162,6 +164,11 @@ def main():
     except (KeyError, AttributeError, TypeError) as e:
         bug(f"the check passed a change plan.py cannot read: {e!r}")
     (PASS_DIR / "plan.json").write_text(json.dumps({"changes": kept, "dropped": []}, indent=1) + "\n")
+    # A migration goes through marble-migration (#1109): the migrations step fans it out,
+    # and marble-change gets the rest. plan.json and marble.changes still count them all.
+    migrations = [c for c in kept if target_formula(c) == "marble-migration"]
+    kept_changes = [c for c in kept if target_formula(c) == "marble-change"]
+    (PASS_DIR / MIGRATIONS).write_text(json.dumps({"migrations": migrations}, indent=1) + "\n")
     no_source = None
     try:
         write_source()
@@ -175,7 +182,7 @@ def main():
                + (": " + "; ".join(f"{c['change_id']} {c['class']}: {c['title']}" for c in kept) if kept else ".")]
     summary += [no_source] if no_source else []
     done("pass", "\n".join(summary), {"marble.changes": len(kept), "marble.dropped": 0,
-                                       "gc.output_json": json.dumps({"changes": kept})})
+                                       "gc.output_json": json.dumps({"changes": kept_changes})})
 
 
 if __name__ == "__main__":

@@ -27,8 +27,8 @@ class FloatingUpdatesTests(unittest.TestCase):
         prompt = (ROOT / "marble/city/agents/scout/prompt.template.md").read_text()
         for word in ("let-update", "prepare", "updates[]` entry {"):
             self.assertNotIn(word, prompt)
-        self.assertIn("are information", prompt)
-        self.assertIn("# marble-hold:", prompt)
+        # The scout runs no pass step (#1109): its prompt has no update section.
+        self.assertNotIn("updates[]", prompt)
 
     def test_validate_updates_is_gone(self):
         self.assertFalse(hasattr(fu, "validate_updates"))

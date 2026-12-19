@@ -21,8 +21,8 @@ class MultiRigConfigTest(unittest.TestCase):
 
 
 class SpecialistRolesTest(unittest.TestCase):
-    def test_reviewer_and_scout_roles_exist_and_stay_lean(self):
-        for role in ("reviewer", "scout"):
+    def test_scout_role_exists_and_stays_lean(self):
+        for role in ("scout",):
             agent_toml = tomllib.loads((CITY / "agents" / role / "agent.toml").read_text())
             self.assertEqual(agent_toml.get("scope"), "city")
             self.assertEqual(agent_toml.get("max_active_sessions"), 1)
