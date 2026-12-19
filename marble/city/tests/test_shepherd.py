@@ -1,0 +1,226 @@
+"""Marble's shepherd (ticket #1108): rounds due hourly or early, a bounded
+sensor digest, the Go sign-in kept to the shepherd, and the watch that moves a
+round off a spent Go allowance or ends an overlong one."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+CITY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CITY / "assets"))
+sys.dont_write_bytecode = True
+import shepherd as sh  # noqa: E402
+
+NOW = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+
+
+def ago(minutes):
+    return sh.stamp(NOW - timedelta(minutes=minutes))
+
+
+def round_bead(bid, minutes, status="closed", **meta):
+    return {"id": bid, "status": status, "close_reason": f"{bid} saw nothing",
+            "metadata": {sh.STARTED: ago(minutes), sh.REASON: "hourly", **meta}}
+
+
+class FakeGc:
+    def __init__(self, beads=(), peek="", failing=()):
+        self.beads = {b["id"]: b for b in beads}
+        self.calls, self.slung, self.closed_sessions, self.peek, self.failing = [], [], [], peek, failing
+        self.journal = {"-1h": [], "-7d": []}
+
+    def __call__(self, *args, timeout=None):
+        a = list(args)
+        self.calls.append(a)
+        if any(a[:len(f)] == list(f) for f in self.failing):
+            raise subprocess.CalledProcessError(1, a, "", "down")
+        if a[:3] == ["gc", "bd", "list"]:
+            label = a[a.index("-l") + 1]
+            return json.dumps([b for b in self.beads.values()
+                               if label in b.get("labels", [sh.LABEL]) and ("--all" in a or b["status"] != "closed")])
+        if a[:3] == ["gc", "bd", "create"]:
+            bid = f"ma-{len(self.beads) + 1}"
+            self.beads[bid] = {"id": bid, "status": "open", "title": a[3], "labels": [sh.LABEL],
+                               "metadata": json.loads(a[a.index("--metadata") + 1]),
+                               "description": a[a.index("-d") + 1]}
+            return json.dumps(self.beads[bid])
+        if a[:3] == ["gc", "bd", "update"]:
+            bead = self.beads[a[3]]
+            for i, arg in enumerate(a):
+                if arg == "--set-metadata":
+                    k, _, v = a[i + 1].partition("=")
+                    bead["metadata"][k] = v
+                if arg == "--status":
+                    bead["status"] = a[i + 1]
+            return ""
+        if a[:3] == ["gc", "bd", "close"]:
+            self.beads[a[3]]["status"] = "closed"
+            self.beads[a[3]]["close_reason"] = a[a.index("--reason") + 1]
+            return ""
+        if a[:2] == ["gc", "sling"]:
+            self.slung.append((a[2], a[3]))
+            return ""
+        if a[:3] == ["gc", "session", "peek"]:
+            return self.peek
+        if a[:3] == ["gc", "session", "close"]:
+            self.closed_sessions.append(a[3])
+            return ""
+        if a[:3] == ["gc", "session", "list"]:
+            return json.dumps({"sessions": [{"template": "fault", "state": "active"}]})
+        if a[:2] == ["gc", "events"]:
+            return json.dumps({"seq": 5, "message": "jellyfin failed",
+                               "payload": {"fault": "f-1", "unit": "jellyfin", "kind": "unit-failed"}}) + "\n"
+        if a[:2] == ["ssh", "host"] and a[2] == "journalctl":
+            since = a[a.index("--since") + 1]
+            return "".join(json.dumps({"_SYSTEMD_USER_UNIT": u}) + "\n" for u in self.journal[since])
+        if a[:2] == ["ssh", "host"] and a[2] == "cat":
+            return "3600.0 100.0\n"
+        if a[0] == "ssh":
+            return "jellyfin.service loaded failed failed Jellyfin\n" if a[1] == "host" and a[3] == "--user" else ""
+        if a[0] == "git":
+            return "abc123 Revert \"bump x\"\ndef456 bump y\n" if "log" in a else ""
+        if a[0].endswith("city-apply.sh"):
+            return "city config matches\n"
+        return ""
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        state = self.tmp / "state"
+        state.mkdir()
+        (self.tmp / "openclaw.quadlets").write_text(
+            "# FileName=jellyfin\n[Container]\n# owner-keep: Image reason=\"Tao pins it\"\nImage=x\n")
+        patches = {"STATE_DIR": state, "STATE": state / "shepherd.json",
+                   "LOG_BASELINE": state / "shepherd-log-baseline.json",
+                   "MODEL_FILE": self.tmp / "model", "AUTH": self.tmp / "data" / "opencode" / "auth.json",
+                   "SECRET": self.tmp / "secret", "CLONE": self.tmp / "clone",
+                   "QUADLETS": self.tmp / "openclaw.quadlets"}
+        for name, value in patches.items():
+            p = mock.patch.object(sh, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(sh.unit_claims, "live", lambda now: [])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def gc(self, fake):
+        p = mock.patch.object(sh, "run", fake)
+        p.start()
+        self.addCleanup(p.stop)
+        return fake
+
+
+class DueTest(Base):
+    def test_first_hourly_and_never_beside_an_open_round(self):
+        self.assertEqual(sh.due(NOW, []), "first round")
+        self.assertEqual(sh.due(NOW, [round_bead("a", 56)]), "hourly")
+        self.assertIsNone(sh.due(NOW, [round_bead("a", 30)]))
+        self.assertIsNone(sh.due(NOW, [round_bead("a", 90, status="in_progress")]))
+
+    def test_early_after_a_reboot_or_new_topgrade_results(self):
+        beads = [round_bead("a", 30)]
+        self.assertIn("rebooted", sh.due(NOW, beads, boot=NOW - timedelta(minutes=20)))
+        self.assertIsNone(sh.due(NOW, beads, boot=NOW - timedelta(minutes=40)))
+        self.assertIsNone(sh.due(NOW, [round_bead("a", 5)], boot=NOW - timedelta(minutes=2)))
+        top = sh.STATE_DIR / "dominion-topgrade.json"
+        top.write_text("{}")
+        when = (NOW - timedelta(minutes=10)).timestamp()
+        os.utime(top, (when, when))
+        self.assertIn("topgrade", sh.due(NOW, beads))
+
+
+class GoTest(Base):
+    def test_auth_is_written_from_the_secret_and_kept_private(self):
+        self.assertFalse(sh.ensure_auth())
+        sh.SECRET.write_text("sk-go\n")
+        self.assertTrue(sh.ensure_auth())
+        self.assertEqual(json.loads(sh.AUTH.read_text()), {"opencode-go": {"type": "api", "key": "sk-go"}})
+        self.assertEqual(sh.AUTH.stat().st_mode & 0o777, 0o600)
+
+    def test_model_is_go_unless_unsigned_or_blocked(self):
+        self.assertEqual(sh.choose_model(NOW, True)[0], sh.GO)
+        self.assertEqual(sh.choose_model(NOW, False)[0], sh.FREE)
+        sh.block_go(NOW - timedelta(hours=1))
+        self.assertEqual(sh.choose_model(NOW, True)[0], sh.FREE)
+        self.assertEqual(sh.choose_model(NOW + timedelta(hours=5), True)[0], sh.GO)
+
+
+class RoundTest(Base):
+    def test_a_due_round_files_the_digest_and_slings_it(self):
+        sh.SECRET.write_text("sk-go")
+        fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
+        fake.journal["-1h"] = ["new.service", "loud.service", "loud.service", "loud.service"]
+        fake.journal["-7d"] = ["loud.service"] * 7
+        out = sh.start_round(NOW)
+        self.assertIn("hourly", out)
+        bead = fake.beads["ma-2"]
+        self.assertEqual(fake.slung, [(sh.AGENT, "ma-2")])
+        self.assertEqual(bead["metadata"][sh.MODEL], sh.GO)
+        self.assertEqual(sh.MODEL_FILE.read_text().strip(), sh.GO)
+        text = bead["description"]
+        self.assertLessEqual(len(text), sh.DIGEST_CHARS)
+        for want in ("jellyfin failed", "failed now on host --user: jellyfin.service",
+                     "new: new.service", "rising: loud.service", "REVERT abc123",
+                     "sessions running: fault", "city config matches", "not built yet (#1111)",
+                     "jellyfin.container: keeps Image", "ma-0 (", "ma-0 saw nothing"):
+            self.assertIn(want, text)
+
+    def test_a_section_that_fails_says_so_and_the_round_still_starts(self):
+        fake = self.gc(FakeGc(failing=[("ssh",), ("git",)]))
+        sh.start_round(NOW)
+        text = fake.beads["ma-1"]["description"]
+        self.assertIn("could not list failed units", text)
+        self.assertIn("## Changes deployed and reverted\nunavailable: CalledProcessError", text)
+        self.assertEqual(fake.beads["ma-1"]["metadata"][sh.MODEL], sh.FREE)  # no secret
+
+    def test_no_round_while_one_is_open(self):
+        fake = self.gc(FakeGc([round_bead("ma-0", 70, status="open")]))
+        self.assertEqual(sh.start_round(NOW), "no round due")
+        self.assertEqual(fake.slung, [])
+
+
+class WatchTest(Base):
+    def test_an_overlong_round_is_ended(self):
+        fake = self.gc(FakeGc([round_bead("ma-0", 41, status="in_progress", **{"gc.session_name": "s1"})]))
+        self.assertEqual(sh.watch(NOW), ["ma-0: timed out"])
+        self.assertEqual(fake.beads["ma-0"]["status"], "closed")
+        self.assertEqual(fake.closed_sessions, ["s1"])
+
+    def test_a_go_limit_moves_the_round_to_free_for_five_hours(self):
+        fake = self.gc(FakeGc([round_bead("ma-0", 5, status="in_progress",
+                                          **{"gc.session_name": "s1", sh.MODEL: sh.GO})],
+                              peek="Error: 5-hour limit reached, retry in 3 hours"))
+        self.assertEqual(sh.watch(NOW), [f"ma-0: Go limit, moved to {sh.FREE}"])
+        meta = fake.beads["ma-0"]["metadata"]
+        self.assertEqual((meta[sh.MODEL], meta[sh.FAILOVER]), (sh.FREE, "s1"))
+        self.assertEqual(fake.beads["ma-0"]["status"], "open")
+        self.assertEqual((fake.closed_sessions, fake.slung), (["s1"], [(sh.AGENT, "ma-0")]))
+        self.assertEqual(sh.MODEL_FILE.read_text().strip(), sh.FREE)
+        self.assertEqual(sh.choose_model(NOW + timedelta(hours=4), True)[0], sh.FREE)
+        fake.beads["ma-0"]["status"] = "in_progress"
+        self.assertEqual(sh.watch(NOW), [])  # the same session is not moved twice
+
+    def test_a_limit_on_the_free_model_leaves_it_to_the_time_limit(self):
+        fake = self.gc(FakeGc([round_bead("ma-0", 5, status="in_progress",
+                                          **{"gc.session_name": "s1", sh.MODEL: sh.FREE})],
+                              peek="free usage limit reached"))
+        self.assertIn("nothing left", sh.watch(NOW)[0])
+        self.assertEqual(fake.slung, [])
+
+    def test_a_quiet_pane_is_left_alone(self):
+        fake = self.gc(FakeGc([round_bead("ma-0", 5, status="in_progress", **{"gc.session_name": "s1"})],
+                              peek="reading the digest"))
+        self.assertEqual(sh.watch(NOW), [])
+        self.assertEqual(fake.closed_sessions, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

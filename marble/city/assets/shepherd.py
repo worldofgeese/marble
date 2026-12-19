@@ -1,0 +1,436 @@
+"""Marble's hourly shepherd (ticket #1108, spec #1104 §4 and §8).
+
+Each round is a bead labelled marble-round, slung to the shepherd agent. Its
+description is the sensor digest this module writes: facts from scripts, no
+decisions, about 3-5k tokens. The shepherd reads it, acts within Marble's
+authority, writes what it saw, decided and waits on in the bead, and closes it.
+The next round reads the last ROUNDS_READ round beads.
+
+The shepherd runs on DeepSeek V4.1 Flash 1214 through OpenCode Go (ADR-0003,
+amendment 2026-12-19). It has its own OpenCode data folder, where the Go key
+is stored, and its own opencode.json, so every other agent keeps free Zen with
+no key. When Go's limits run out the watch moves it to the free
+deepseek-v4.1-flash-free on Zen for GO_BLOCK.
+
+shepherd-round.py starts a round; shepherd-watch.py moves a round off a spent
+Go allowance and ends one that runs past its time limit.
+"""
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import unit_claims
+from marble_core.domain import owner_keep
+from workflows import CITY, run
+
+AGENT = "shepherd"
+LABEL = "marble-round"
+HOME = Path("/srv/marble/shepherd")
+DATA = HOME / "data"  # the agent's XDG_DATA_HOME: OpenCode's auth.json lives here
+AUTH = DATA / "opencode" / "auth.json"
+MODEL_FILE = HOME / "model"  # agents/shepherd/opencode.json reads it
+SECRET = Path("/run/secrets/opencode_go_api_key")
+STATE = CITY.parent / "state" / "shepherd.json"
+LOG_BASELINE = CITY.parent / "state" / "shepherd-log-baseline.json"
+STATE_DIR = CITY.parent / "state"
+CLONE = Path("/srv/marble/openclaw-config")
+QUADLETS = CLONE / "openclaw.quadlets"
+GO = "opencode-go/deepseek-v4.1-flash"  # DeepSeek V4.1 Flash 1214
+FREE = "opencode/deepseek-v4.1-flash-free"
+GO_BLOCK = timedelta(hours=5)  # Go's shortest window is 5 hours
+INTERVAL = timedelta(minutes=55)  # hourly, with room for the order's cadence
+EARLY_GAP = timedelta(minutes=10)  # an early round never follows a round this closely
+TIME_LIMIT = timedelta(minutes=40)
+ROUNDS_READ = 6  # spec #1104 §8 build defaults
+RISE = 3  # a log pattern rises sharply at 3 times its weekly rate (§8)
+DIGEST_CHARS = 16000  # about 4k tokens
+SECTION_CHARS = 2400
+SSH_TIMEOUT = 30
+STARTED, REASON, MODEL, WAITS = ("marble.round_started", "marble.round_reason",
+                                 "marble.model", "marble.round_waits")
+FAILOVER = "marble.failover_session"
+GO_LIMIT = re.compile(r"(?:5-hour|weekly|monthly|usage) limit|allowance (?:reached|exhausted|exceeded)"
+                      r"|free usage (?:limit reached|exceeded)|\binsufficient_quota\b"
+                      r"|\bretry(?:ing)? in (?:an? )?\d+\s*(?:h|hrs?|hours?)\b", re.I)
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def stamp(when):
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse(text):
+    try:
+        when = datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+# --- the Go harness -------------------------------------------------------
+
+def ensure_auth():
+    """Write the shepherd's OpenCode sign-in from the Go secret. False: no secret."""
+    try:
+        key = SECRET.read_text().strip()
+    except OSError:
+        return False
+    if not key:
+        return False
+    want = json.dumps({"opencode-go": {"type": "api", "key": key}})
+    AUTH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if AUTH.read_text() == want:
+            return True
+    except OSError:
+        pass
+    fd = os.open(AUTH.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(want)
+    os.replace(AUTH.with_suffix(".tmp"), AUTH)
+    return True
+
+
+def choose_model(now, signed_in):
+    """(model, why): Go unless it is not signed in or its limit was hit lately."""
+    if not signed_in:
+        return FREE, "no Go key is mounted"
+    until = parse(load(STATE).get("go_blocked_until"))
+    if until and until > now:
+        return FREE, f"Go's limit was hit; Go again after {stamp(until)}"
+    return GO, "Go"
+
+
+def use_model(model):
+    MODEL_FILE.parent.mkdir(parents=True, exist_ok=True)
+    MODEL_FILE.write_text(model + "\n")
+
+
+def block_go(now):
+    state = load(STATE)
+    state["go_blocked_until"] = stamp(now + GO_BLOCK)
+    save(STATE, state)
+
+
+# --- round beads ----------------------------------------------------------
+
+def rounds(include_closed=True):
+    args = ["gc", "bd", "list", "-l", LABEL, "--json", "--limit", "0"]
+    beads = json.loads(run(*args, *(["--all"] if include_closed else [])) or "[]")
+    beads = [b for b in beads if include_closed or b.get("status") != "closed"]
+    return sorted(beads, key=lambda b: (b.get("metadata") or {}).get(STARTED) or b.get("created_at") or "")
+
+
+def started_at(bead):
+    return parse((bead.get("metadata") or {}).get(STARTED)) or parse(bead.get("created_at"))
+
+
+def host_boot(now):
+    """When loving-kypris last booted (the nightly update reboots it), or None."""
+    try:
+        up = float(run("ssh", "host", "cat", "/proc/uptime", timeout=SSH_TIMEOUT).split()[0])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+    return now - timedelta(seconds=up)
+
+
+def mtime(path):
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    except OSError:
+        return None
+
+
+def due(now, beads, boot=None):
+    """Why a round is due now, or None. beads: every round, oldest first."""
+    if any(b.get("status") != "closed" for b in beads):
+        return None
+    if not beads:
+        return "first round"
+    last = started_at(beads[-1]) or now - INTERVAL
+    if now - last >= INTERVAL:
+        return "hourly"
+    if now - last < EARLY_GAP:
+        return None
+    if boot and boot > last:
+        return "early: loving-kypris rebooted after its nightly update"
+    topgrade = mtime(STATE_DIR / "dominion-topgrade.json")
+    if topgrade and topgrade > last:
+        return "early: new topgrade results"
+    return None
+
+
+# --- the sensor digest ----------------------------------------------------
+
+def clip(text, limit=SECTION_CHARS):
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit - 20].rstrip() + "\n... (cut)"
+
+
+def safe(fn, *args):
+    try:
+        return fn(*args)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+            unit_claims.ClaimError) as e:
+        return f"unavailable: {type(e).__name__}: {str(e)[:120]}", []
+
+
+def since_arg(since, now):
+    return f"{max(1, int((now - since).total_seconds() // 60) + 1)}m"
+
+
+def failures(since, now):
+    lines, units = [], []
+    out = run("gc", "events", "--type", "homelab.fault", "--since", since_arg(since, now))
+    for raw in out.splitlines()[-15:]:
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        payload = event.get("payload") or {}
+        units.append(payload.get("unit") or "")
+        lines.append(f"- fault {payload.get('fault', '?')} ({payload.get('kind', '?')}): {event.get('message', '')}")
+    beads = json.loads(run("gc", "bd", "list", "-l", "marble-fault", "--all", "--json", "--limit", "0") or "[]")
+    for bead in beads:
+        closed = parse(bead.get("closed_at"))
+        meta = bead.get("metadata") or {}
+        if bead.get("status") != "closed" or (closed and closed > since):
+            state = meta.get("marble.fault_outcome") or bead.get("status")
+            lines.append(f"- fault agent {bead['id']} on {meta.get('marble.fault_targets', '?')}: {state}"
+                         + (f": {str(bead.get('close_reason'))[:160]}" if bead.get("close_reason") else ""))
+    for alias, scope in (("host", "--user"), ("host", "--system"), ("mother", "--system"), ("paphos", "--system")):
+        try:
+            failed = run("ssh", alias, "systemctl", scope, "--failed", "--no-legend", "--plain",
+                         timeout=SSH_TIMEOUT).split("\n")
+        except (OSError, subprocess.SubprocessError):
+            lines.append(f"- {alias} {scope}: could not list failed units")
+            continue
+        names = [f.split()[0] for f in failed if f.strip()]
+        units += names
+        if names:
+            lines.append(f"- failed now on {alias} {scope}: {' '.join(names[:12])}")
+    return ("\n".join(lines) or "none"), units
+
+
+def error_counts(since):
+    out = run("ssh", "host", "journalctl", "--user", "-p", "err", "--since", since, "-o", "json",
+              "--output-fields=_SYSTEMD_USER_UNIT,SYSLOG_IDENTIFIER", "--no-pager", timeout=60)
+    counts = {}
+    for raw in out.splitlines():
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        key = entry.get("_SYSTEMD_USER_UNIT") or entry.get("SYSLOG_IDENTIFIER") or "?"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def log_patterns(now):
+    """Units whose error rate this hour is new or RISE times its weekly rate."""
+    base = load(LOG_BASELINE)
+    if not base or (parse(base.get("at")) or now - timedelta(days=2)) < now - timedelta(days=1):
+        base = {"at": stamp(now), "per_hour": {k: v / 168 for k, v in error_counts("-7d").items()}}
+        save(LOG_BASELINE, base)
+    lines, units = [], []
+    for unit, count in sorted(error_counts("-1h").items(), key=lambda kv: -kv[1]):
+        rate = base["per_hour"].get(unit, 0)
+        if rate == 0 and count >= 1:
+            lines.append(f"- new: {unit} logged {count} errors this hour (none in the last week)")
+        elif count >= 3 and count >= RISE * rate:
+            lines.append(f"- rising: {unit} logged {count} errors this hour, weekly rate {rate:.1f}/hour")
+        else:
+            continue
+        units.append(unit)
+    return ("\n".join(lines[:15]) or "nothing new or rising on loving-kypris"), units
+
+
+def machines(_since, _now):
+    peers = load(STATE_DIR / "dominion-peers.json").get("peers") or []
+    top = load(STATE_DIR / "dominion-topgrade.json")
+    at = mtime(STATE_DIR / "dominion-topgrade.json")
+    lines = [f"- online: {' '.join(p['host'] for p in peers if p.get('online')) or 'none known'}",
+             f"- offline: {' '.join(p['host'] for p in peers if not p.get('online')) or 'none'}"]
+    results = ", ".join(f"{r.get('host')} {r.get('status')}{'' if r.get('ok') else ' (FAILED)'}"
+                        for r in top.get("results") or [])
+    lines.append(f"- last topgrade ({stamp(at) if at else 'unknown time'}): {results or 'no results'}")
+    return "\n".join(lines), []
+
+
+def changes(since, _now):
+    try:
+        run("git", "-C", str(CLONE), "fetch", "-q", "origin", "main", timeout=SSH_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        pass  # the log below reads what the clone has
+    out = run("git", "-C", str(CLONE), "log", "origin/main", f"--since={stamp(since)}",
+              "--format=%h %s", timeout=SSH_TIMEOUT).strip().splitlines()
+    lines = [("- REVERT " if l.split(" ", 1)[-1].lower().startswith("revert") else "- ") + l for l in out[:15]]
+    return ("\n".join(lines) or "no commits on main"), []
+
+
+def work(_since, now):
+    lines = [f"- claim {c['target']} held by {c['actor']} for {c['holder']} until {stamp(c['until'])}"
+             for c in unit_claims.live(now)] or ["- no open claims"]
+    listing = json.loads(run("gc", "session", "list", "--json") or "{}")
+    active = [s for s in listing.get("sessions") or [] if not s.get("closed")
+              and str(s.get("state") or "active") not in ("asleep", "closed")]
+    names = [str(s.get("template") or s.get("agent") or s.get("id")) for s in active]
+    lines.append(f"- sessions running: {', '.join(sorted(set(names))) or 'none'} ({len(names)})")
+    open_self = json.loads(run("gc", "bd", "list", "-l", "marble-self", "--json", "--limit", "0") or "[]")
+    lines.append(f"- open marble-self requests for the maintenance pass: {len(open_self)}")
+    return "\n".join(lines), []
+
+
+def marble_itself(since, _now):
+    """What self-watch used to check (merged into the shepherd, spec #1104 §4)."""
+    lines = []
+    try:
+        out = run(str(CLONE / "marble" / "city-apply.sh"), "--check", str(CLONE), timeout=60)
+        lines.append(f"- city config: {out.strip().splitlines()[-1] if out.strip() else 'no output'}")
+    except subprocess.CalledProcessError as e:
+        lines.append(f"- city config: DRIFT or error: {(e.stdout or e.stderr or '').strip()[-200:]}")
+    failed_dir = STATE_DIR / "failed-passes"
+    recent = [p.name for p in failed_dir.iterdir() if (mtime(p) or since) > since] if failed_dir.is_dir() else []
+    lines.append(f"- failed passes since the last round: {' '.join(recent[:8]) or 'none'}")
+    return "\n".join(lines), []
+
+
+def keeps(units):
+    names = {u.rsplit("/", 1)[-1].removesuffix(".service") for u in units if u}
+    try:
+        text = QUADLETS.read_text()
+    except OSError:
+        return ""
+    found = [f"- {section}: keeps {' '.join(m.tokens)} ({m.reason})"
+             for section, part in owner_keep.sections(text).items()
+             if section.split(".")[0] in names for m in owner_keep.markers(part)]
+    return "\n".join(found[:12])
+
+
+def history(beads):
+    lines = []
+    for bead in beads[-ROUNDS_READ:]:
+        meta = bead.get("metadata") or {}
+        lines.append(f"- {bead['id']} ({meta.get(STARTED, '?')}, {meta.get(REASON, '?')}): "
+                     f"{str(bead.get('close_reason') or bead.get('status'))[:300]}"
+                     + (f" | waits on: {meta[WAITS][:200]}" if meta.get(WAITS) else ""))
+    return "\n".join(lines) or "no earlier rounds"
+
+
+SECTIONS = (("Failures since the last round", failures),
+            ("New or rising log patterns", lambda s, n: log_patterns(n)),
+            ("Machines and topgrade", machines),
+            ("Changes deployed and reverted", changes),
+            ("Claims and running agents", work),
+            ("Marble itself", marble_itself))
+
+
+def digest(now, since, beads, reason, model):
+    parts = [f"Shepherd round at {stamp(now)} ({reason}). Facts since {stamp(since)}, written by "
+             f"scripts; they decide nothing. Model: {model}."]
+    involved = []
+    for title, fn in SECTIONS:
+        text, units = safe(fn, since, now)
+        involved += units
+        parts.append(f"## {title}\n{clip(text)}")
+    parts.append("## Scorecard this week\nnot built yet (#1111)")
+    kept = keeps(involved)
+    if kept:
+        parts.append(f"## Owner-keep markers on these units (never remove)\n{kept}")
+    parts.append(f"## Earlier rounds (newest last)\n{clip(history(beads))}")
+    return clip("\n\n".join(parts), DIGEST_CHARS)
+
+
+def start_round(now):
+    """File and sling a round if one is due; returns what it did."""
+    beads = rounds()
+    reason = due(now, beads, host_boot(now))
+    if not reason:
+        return "no round due"
+    signed_in = ensure_auth()
+    model, why = choose_model(now, signed_in)
+    use_model(model)
+    since = started_at(beads[-1]) if beads else now - timedelta(hours=1)
+    text = digest(now, since, beads, reason, f"{model} ({why})")
+    meta = {STARTED: stamp(now), REASON: reason, MODEL: model}
+    created = json.loads(run("gc", "bd", "create", f"shepherd round {stamp(now)}", "-t", "task",
+                             "-l", LABEL, "--metadata", json.dumps(meta), "-d", text, "--json"))
+    bead_id = (created[0] if isinstance(created, list) else created)["id"]
+    run("gc", "sling", AGENT, bead_id)
+    return f"round {bead_id} ({reason}) on {model}, digest {len(text)} chars"
+
+
+# --- the watch --------------------------------------------------------------
+
+def peek(session):
+    try:
+        text = run("gc", "session", "peek", session, "--lines", "200")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in str(text or "").splitlines():
+        if GO_LIMIT.search(line):
+            return " ".join(line.split())[:200]
+    return None
+
+
+def close_session(session):
+    try:
+        run("gc", "session", "close", session)
+    except (OSError, subprocess.SubprocessError):
+        pass  # its idle timeout ends it
+
+
+def watch(now):
+    """Move a round off a spent Go allowance; end one past its time limit."""
+    acted = []
+    for bead in rounds(include_closed=False):
+        meta = bead.get("metadata") or {}
+        session = meta.get("gc.session_id") or meta.get("gc.session_name")
+        if now - (started_at(bead) or now) >= TIME_LIMIT:
+            run("gc", "bd", "close", bead["id"], "--reason",
+                f"timed out: the shepherd had not closed the round after {int(TIME_LIMIT.total_seconds() // 60)} minutes")
+            if session:
+                close_session(session)
+            acted.append(f"{bead['id']}: timed out")
+            continue
+        if bead.get("status") != "in_progress" or not session or meta.get(FAILOVER) == session:
+            continue
+        line = peek(session)
+        if not line:
+            continue
+        model = meta.get(MODEL) or GO
+        if model != GO:
+            run("gc", "bd", "update", bead["id"], "--set-metadata", f"{FAILOVER}={session}",
+                "--append-notes", f"{stamp(now)} {model} hit a limit too ({line}); the time limit ends this round.")
+            acted.append(f"{bead['id']}: {model} limit, nothing left to move to")
+            continue
+        block_go(now)
+        use_model(FREE)
+        run("gc", "bd", "update", bead["id"], "--status", "open", "--assignee", "",
+            "--set-metadata", f"{FAILOVER}={session}", "--set-metadata", f"{MODEL}={FREE}",
+            "--append-notes", f"{stamp(now)} Go hit its limit ({line}); moved to {FREE} until "
+                              f"{stamp(now + GO_BLOCK)}.")
+        close_session(session)
+        run("gc", "sling", AGENT, bead["id"])
+        acted.append(f"{bead['id']}: Go limit, moved to {FREE}")
+    return acted

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "model": "{file:/srv/marble/shepherd/model}",
+  "share": "disabled"
+}

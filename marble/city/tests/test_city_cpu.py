@@ -66,7 +66,7 @@ class WakeNudgeOrders(unittest.TestCase):
 
     def test_no_marble_agent_waits_in_its_session_for_routed_work(self):
         agents = sorted(p for p in AGENTS.iterdir() if (p / "agent.toml").is_file())
-        self.assertEqual([p.name for p in agents], ["fault", "maintainer", "reviewer", "runner", "scout"])
+        self.assertEqual([p.name for p in agents], ["fault", "maintainer", "reviewer", "runner", "scout", "shepherd"])
         for agent in agents:
             with (agent / "agent.toml").open("rb") as handle:
                 conf = tomllib.load(handle)

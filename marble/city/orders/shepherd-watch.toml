@@ -1,0 +1,9 @@
+# Marble's shepherd watch (ticket #1108): every 2 minutes, move a round off a
+# spent OpenCode Go allowance to the free model, and end a round that runs past
+# its 40-minute limit.
+[order]
+description = "Move the shepherd off a spent Go allowance; end an overlong round"
+trigger = "cooldown"
+interval = "2m"
+exec = "assets/shepherd-watch.py"
+timeout = "120s"

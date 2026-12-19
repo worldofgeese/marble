@@ -1,0 +1,14 @@
+# Marble's shepherd (ticket #1108, spec #1104 §4): one session per hourly round
+# bead that assets/shepherd-round.py files and slings here. The bead's
+# description is the sensor digest; the shepherd acts, records and closes it.
+# It runs on OpenCode Go (ADR-0003, amendment 2026-12-19): its own OpenCode
+# data folder holds the Go sign-in and its own opencode.json reads the model
+# file, so every other agent keeps free Zen with no key.
+scope = "city"
+nudge = "Check your hook for a shepherd round."
+idle_timeout = "5m"
+min_active_sessions = 0
+max_active_sessions = 1
+install_agent_hooks = ["opencode"]
+work_dir = "/srv/marble/shepherd/work"
+env = { BEADS_DIR = "/srv/marble/city/.beads", XDG_DATA_HOME = "/srv/marble/shepherd/data", OPENCODE_CONFIG = "/srv/marble/city/agents/shepherd/opencode.json" }

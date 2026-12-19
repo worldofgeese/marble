@@ -1,0 +1,10 @@
+# Marble's shepherd (ticket #1108, spec #1104 §4): every 5 minutes, see if a
+# round is due (hourly, or early after the nightly reboot or new topgrade
+# results) and, if so, file the round bead with its sensor digest and sling it
+# to the shepherd. The digest's ssh and journal reads stay well inside 240 s.
+[order]
+description = "Start the shepherd's hourly round when one is due"
+trigger = "cooldown"
+interval = "5m"
+exec = "assets/shepherd-round.py"
+timeout = "240s"
