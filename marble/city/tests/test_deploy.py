@@ -457,6 +457,16 @@ class ReadingMapTest(unittest.TestCase):
             deploy.units_reading(["systemd/user/openclaw-gateway.service.d/10-build-not-required.conf"]),
             ["openclaw-gateway.service"])
 
+    def test_the_type_wide_alert_drop_in_restarts_nothing(self):
+        # ticket #1105: service.d/ is read by every service; a daemon-reload is
+        # all it needs, and it must not become a unit called "service".
+        paths = ["systemd/user/service.d/10-fleet-alert.conf",
+                 "systemd/user/fleet-alert@.service.d/10-fleet-alert.conf",
+                 "marble/unit-alert.py"]
+        self.assertEqual(deploy.units_reading(paths), [])
+        self.assertEqual(deploy.restart_units(paths, []), [])
+        self.assertNotIn("service", deploy.unit_map())
+
     def test_a_build_input_maps_to_nothing(self):
         # A quadlet .build unit is not started by a deploy (marble/Containerfile
         # forbids starting marble-build.service without a tag bump), so a build

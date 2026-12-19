@@ -34,8 +34,16 @@ class Due(unittest.TestCase):
     def test_quiet_before_grace(self):
         self.assertFalse(watch.due(watch.GRACE - timedelta(seconds=1)))
 
-    def test_mails_at_grace(self):
-        self.assertTrue(watch.due(watch.GRACE))
+    def test_wakes_marble_at_grace(self):
+        self.assertTrue(watch.wake_due(watch.GRACE))
+        self.assertFalse(watch.wake_due(watch.GRACE - timedelta(seconds=1)))
+
+    def test_mails_only_when_marble_had_its_thirty_minutes(self):
+        # ticket #1105: Marble hears first and has 30 minutes.
+        self.assertEqual(watch.WINDOW, timedelta(minutes=30))
+        self.assertFalse(watch.due(watch.GRACE))
+        self.assertFalse(watch.due(watch.GRACE + watch.WINDOW - timedelta(seconds=1)))
+        self.assertTrue(watch.due(watch.GRACE + watch.WINDOW))
 
     def test_mails_however_long_it_lasts(self):
         # gc mail --dedup suppresses the repeat, so the watch asks every run.
@@ -142,6 +150,11 @@ class Main(unittest.TestCase):
         started = patch.object(watch, "STATE", self.state)
         started.start()
         self.addCleanup(started.stop)
+        self.woken, self.city_takes = [], True
+        woke = patch.object(watch, "wake",
+                            side_effect=lambda n, a, s: self.woken.append((n, s)) or self.city_takes)
+        woke.start()
+        self.addCleanup(woke.stop)
 
     def seed(self, **agents):
         watch.save_state({name: NOW - age for name, age in agents.items()})
@@ -159,6 +172,31 @@ class Main(unittest.TestCase):
         self.seed(runner=timedelta(hours=2))
         code, sent = self.run_watch(timedelta(hours=2))
         self.assertEqual((code, [n for n, _ in sent]), (0, ["runner"]))
+
+    def test_wakes_marble_first_and_mails_after_the_window(self):
+        self.seed(runner=timedelta(minutes=20))
+        code, sent = self.run_watch(timedelta(minutes=20))
+        self.assertEqual((code, sent), (0, []))
+        self.assertEqual(self.woken, [("runner", NOW - timedelta(minutes=20))])
+        self.assertEqual(watch.load_state("faulted"), {"runner": NOW - timedelta(minutes=20)})
+        code, sent = self.run_watch(timedelta(minutes=50), now=NOW + timedelta(minutes=30))
+        self.assertEqual((code, [n for n, _ in sent]), (0, ["runner"]))
+        self.assertEqual(len(self.woken), 1)  # no second fault
+
+    def test_a_fault_the_city_refuses_mails_tao_at_once(self):
+        self.city_takes = False
+        self.seed(runner=timedelta(minutes=20))
+        with patch("sys.stderr"):
+            code, sent = self.run_watch(timedelta(minutes=20))
+        self.assertEqual((code, [n for n, _ in sent]), (0, ["runner"]))
+        self.assertEqual(watch.load_state("faulted"), {})  # the next run tries again
+
+    def test_a_new_episode_wakes_marble_again(self):
+        self.seed(runner=timedelta(minutes=20))
+        self.run_watch(timedelta(minutes=20))
+        with patch.object(watch, "suspended_agents", return_value=[]):
+            watch.main(now=NOW)  # resumed: the episode ends
+        self.assertEqual(watch.load_state("faulted"), {})
 
     def test_quiet_while_a_hold_is_recorded(self):
         self.seed(runner=timedelta(hours=2))
@@ -196,9 +234,13 @@ class Main(unittest.TestCase):
             os.utime(config, (NOW.timestamp() + 3600, NOW.timestamp() + 3600))  # gc rewrites it
             config.write_text('name = "runner"\nsuspended = true\n')
             self.assertEqual(watch.main(now=NOW + timedelta(minutes=5)), 0)
-            self.assertEqual(watch.main(now=NOW + timedelta(minutes=16)), 0)
+            self.assertEqual(watch.main(now=NOW + timedelta(minutes=16)), 0)  # wakes Marble
             self.assertEqual(watch.main(now=NOW + timedelta(minutes=26)), 0)
+            self.assertEqual(sent, [])  # Marble's 30 minutes
+            self.assertEqual(watch.main(now=NOW + timedelta(minutes=46)), 0)
+            self.assertEqual(watch.main(now=NOW + timedelta(minutes=56)), 0)
         self.assertEqual(sent, [NOW, NOW])  # one episode, one key, grace not reset
+        self.assertEqual(self.woken, [("runner", NOW)])  # one fault for the episode
 
     def test_a_cleared_suspension_is_dropped(self):
         self.seed(runner=timedelta(hours=2))
@@ -265,6 +307,26 @@ class Main(unittest.TestCase):
             code, _ = self.run_watch(timedelta(hours=2), mailed=True)
         self.assertEqual(code, 0)
         self.assertIn("hold; mailed Tao", out.getvalue())
+
+
+class Wake(unittest.TestCase):
+    def test_emits_one_homelab_fault_with_the_episode_key(self):
+        calls = []
+        with patch.object(watch, "run", side_effect=lambda *a, **k: calls.append((a, k)) or ""):
+            self.assertTrue(watch.wake("runner", timedelta(minutes=16), STARTED))
+        [(args, kwargs)] = calls
+        self.assertEqual(args[:4], ("gc", "event", "emit", "homelab.fault"))
+        self.assertEqual(args[args.index("--subject") + 1], "loving-kypris/marble:runner")
+        body = json.loads(args[args.index("--payload") + 1])
+        self.assertEqual(body["fault"], watch.key("runner", STARTED))
+        self.assertEqual(body["kind"], "agent-suspended")
+        self.assertEqual(body["deadline_minutes"], 30)
+        self.assertIn("gc agent resume runner", body["fix"])
+        self.assertLessEqual(kwargs["timeout"], 15)
+
+    def test_a_refused_emit_returns_false(self):
+        with patch.object(watch, "run", side_effect=subprocess.CalledProcessError(1, "gc")):
+            self.assertFalse(watch.wake("runner", timedelta(minutes=16), STARTED))
 
 
 class Mail(unittest.TestCase):

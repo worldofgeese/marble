@@ -16,6 +16,13 @@ already hold: the container reads /run/secrets/factory_telegram_bot_token, the
 host reads the Podman secret of the same name. Only the HMAC leaves the host,
 never the token. A script and not a bare curl because the key must be derived
 and must stay out of argv.
+
+The city's sender is also a probe (ticket #1105). When its ping fails after a
+good one, it emits one homelab.fault, so an agent looks at why while the
+checker counts down its 30 minutes; that alert is Tao's. RED_FILE marks the
+failing streak, so a streak wakes Marble once; the next good ping clears it.
+The host's sender needs no such mark: its unit fails, and the drop-in for all
+services (systemd/user/service.d/10-fleet-alert.conf) wakes Marble.
 """
 import argparse
 import hashlib
@@ -26,9 +33,11 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import budget, deadline  # noqa: E402
+import faults  # noqa: E402
+from workflows import budget, deadline, run  # noqa: E402
 
 URL = "https://kypris-deadman.crimson-thunder-f4a5.workers.dev"
 SECRET = "factory_telegram_bot_token"
@@ -37,6 +46,8 @@ MESSAGE = b"deadman-heartbeat"
 ORDER_TIMEOUT = 60  # orders/deadman-heartbeat.toml timeout (and the host unit's TimeoutStartSec)
 PODMAN_TIMEOUT = 20  # one podman secret inspect, host only
 SEND_TIMEOUT = 30  # one request to the checker
+# Outside the city tree, on the openclaw_marble_work volume (suspension-watch.py STATE).
+RED_FILE = Path(os.environ.get("MARBLE_DEADMAN_RED") or "/srv/marble/state/deadman-red")
 
 
 def bot_token():
@@ -91,6 +102,32 @@ def ping_paphos_lan():
         pass
 
 
+def note_red(failed):
+    """Wake Marble once per failing streak of the city's ping; clear it on a good one."""
+    if not failed:
+        try:
+            RED_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    if RED_FILE.exists():
+        return
+    try:
+        RED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RED_FILE.write_text("")
+    except OSError:
+        return
+    fault = f"marble-deadman-{int(RED_FILE.stat().st_mtime)}"
+    if not faults.emit(run, "loving-kypris/marble:deadman-heartbeat", "Marble's dead-man ping failed",
+                       faults.payload(fault, "deadman-ping-failed", "loving-kypris",
+                                      "marble:deadman-heartbeat",
+                                      "kypris-deadman after 30 minutes without a ping")):
+        try:
+            RED_FILE.unlink(missing_ok=True)  # the next failing ping tries again
+        except OSError:
+            pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--id", default="marble", help="sender id (default: marble)")
@@ -99,8 +136,16 @@ def main(argv=None):
     parser.add_argument("--status", action="store_true", help="print the checker's state instead")
     parser.add_argument("--forget", action="store_true", help="delete this sender (retire a test id)")
     args = parser.parse_args(argv)
-    if not args.status and not args.forget and args.id == "marble":
+    pinging = not args.status and not args.forget
+    if pinging and args.id == "marble":
         ping_paphos_lan()
+    code = ping(args)
+    if pinging and args.id == "marble":
+        note_red(code != 0)
+    return code
+
+
+def ping(args):
     try:
         key = ping_key(bot_token())
         if args.status:
