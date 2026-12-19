@@ -75,18 +75,6 @@ class TestFormulaStepWiring(unittest.TestCase):
         self.assertEqual(out["status"], "SUCCESS")
         self.assertEqual(out["alerts"], [])
 
-    def test_dominion_report_builds_summary(self):
-        dr = _load(STEPS_DIR / "dominion-report.py", "dominion_report_test")
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td)
-            (p / "dominion-peers.json").write_text(json.dumps({"peers": [{"host": "mahakala", "reachable": True}]}))
-            (p / "dominion-whisper.json").write_text(json.dumps({"disk_warnings": [], "renewal_alerts": []}))
-            (p / "dominion-topgrade.json").write_text(json.dumps({"results": [{"host": "mahakala", "status": "upgraded"}]}))
-            (p / "dominion-profile.json").write_text(json.dumps({"sampled": ["mahakala"], "anomalies": []}))
-            text, notable = dr.build_summary(state_dir=p)
-            self.assertTrue(notable)
-            self.assertIn("mahakala", text)
-
     def test_dolt_log_trim_truncates_oversized_and_cleans_stale(self):
         dlt = _load(ASSETS_DIR / "dolt-log-trim.py", "dolt_log_trim_test")
         with tempfile.TemporaryDirectory() as td:

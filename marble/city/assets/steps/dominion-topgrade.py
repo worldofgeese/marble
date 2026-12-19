@@ -7,8 +7,11 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _redact  # noqa: E402
 
-FAIL_RE = re.compile(r"(?:^|\n)(?:──\s+.*?\s+──|Summary:|.+?: FAILED|Error:|error:).*", re.IGNORECASE)
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+TAIL_LINES = 40  # the shepherd reads these and writes the diagnosis (#1110)
 
 
 def build_topgrade_command(peer):
@@ -26,25 +29,16 @@ def build_topgrade_command(peer):
 
 
 def parse_topgrade_output(returncode, stdout, stderr=""):
+    """Facts only: the exit code and the redacted last lines of the output. No regex
+    decides what failed; the shepherd reads the tail in its digest (#1110)."""
     combined = (stdout or "") + "\n" + (stderr or "")
-    if "TOPGRADE_NOT_INSTALLED" in combined:
-        return {"ok": False, "status": "not_installed", "failures": ["topgrade binary not installed"]}
-    failed_steps = []
-    for line in combined.splitlines():
-        s = line.strip()
-        if s.endswith(": FAILED") or "FAILED:" in s:
-            failed_steps.append(s)
     low = combined.lower()
-    if returncode in (127, 9009) or "command not found" in low or "is not recognized" in low:
-        return {"ok": True, "status": "skipped", "failures": [], "reason": "topgrade not installed"}
-    if returncode == 0 and not failed_steps:
-        return {"ok": True, "status": "upgraded", "failures": []}
-    return {
-        "ok": False,
-        "status": "failed",
-        "returncode": returncode,
-        "failures": failed_steps or [l.strip() for l in combined.splitlines()[-5:] if l.strip()],
-    }
+    if ("TOPGRADE_NOT_INSTALLED" in combined or returncode in (127, 9009)
+            or "command not found" in low or "is not recognized" in low):
+        return {"ok": True, "status": "skipped", "reason": "topgrade not installed", "tail": []}
+    tail = [_redact.redact(ANSI.sub("", line))[0][:200] for line in combined.splitlines() if line.strip()][-TAIL_LINES:]
+    return {"ok": returncode == 0, "status": "upgraded" if returncode == 0 else "failed",
+            "returncode": returncode, "tail": tail}
 
 
 def run_shepherd(peers, runner=None):

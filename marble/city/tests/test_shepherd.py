@@ -102,12 +102,18 @@ class Base(unittest.TestCase):
                    "LOG_BASELINE": state / "shepherd-log-baseline.json",
                    "MODEL_FILE": self.tmp / "model", "GLOBAL_OPENCODE": self.tmp / "oc", "AUTH": self.tmp / "data" / "opencode" / "auth.json",
                    "SECRET": self.tmp / "secret", "CLONE": self.tmp / "clone",
-                   "QUADLETS": self.tmp / "openclaw.quadlets"}
+                   "QUADLETS": self.tmp / "openclaw.quadlets", "FLEET_MAP": self.tmp / "fleet-map.json",
+                   "PASSES": self.tmp / "passes", "TDARR_BACKLOG": state / "tdarr-backlog" / "state.json",
+                   "START_PASS_LEDGER": state / "start-pass.jsonl"}
         for name, value in patches.items():
             p = mock.patch.object(sh, name, value)
             p.start()
             self.addCleanup(p.stop)
         p = mock.patch.object(sh.unit_claims, "live", lambda now: [])
+        p.start()
+        self.addCleanup(p.stop)
+        self.roots = []
+        p = mock.patch.object(sh.wf, "workflows", lambda include_closed=False, created_after=None: iter(self.roots))
         p.start()
         self.addCleanup(p.stop)
 
@@ -135,6 +141,14 @@ class DueTest(Base):
         when = (NOW - timedelta(minutes=10)).timestamp()
         os.utime(top, (when, when))
         self.assertIn("topgrade", sh.due(NOW, beads))
+
+
+    def test_early_when_the_pre_update_window_opens(self):
+        at = NOW.replace(hour=22, minute=5)
+        def last(minutes):
+            return [{"id": "a", "status": "closed", "metadata": {sh.STARTED: sh.stamp(at - timedelta(minutes=minutes))}}]
+        self.assertIn("pre-update window", sh.due(at, last(35)))
+        self.assertIsNone(sh.due(at, last(3)))  # this round already saw the window open
 
 
 class GoTest(Base):
@@ -186,6 +200,75 @@ class RoundTest(Base):
         fake = self.gc(FakeGc([round_bead("ma-0", 70, status="open")]))
         self.assertEqual(sh.start_round(NOW), "no round due")
         self.assertEqual(fake.slung, [])
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+class SensorTest(Base):
+    """The observers' output in the digest (ticket #1110)."""
+
+    def fixtures(self):
+        st = sh.STATE_DIR
+        write(st / "dominion-peers.json", {"peers": [{"host": "mother", "online": True}]})
+        write(st / "dominion-topgrade.json", {"results": [
+            {"host": "mother", "ok": False, "status": "failed", "returncode": 1,
+             "tail": ["── flatpak ──", "error: remote not found"]}]})
+        write(st / "dominion-whisper.json", {"disk_warnings": [{"host": "paphos", "used_pct": 93}], "renewal_alerts": []})
+        write(st / "dominion-profile.json", {"anomalies": [{"host": "mahakala", "process": "tracker", "cpu": 80, "baseline_cpu": 5}]})
+        write(sh.FLEET_MAP, {"generated_at": "2026-12-19T06:53", "hosts": {"oracle": {"reachable": False}}, "adoption_gaps": [1]})
+        write(st / "tdarr-watch.json", {"episodes": {"q": {"title": "queue stalled", "since": "2026-12-16T00:24", "alerted": True}}})
+        write(sh.TDARR_BACKLOG, {"last_run": {"did": "paused", "at": "2026-12-19T10:49"},
+                                 "paused": {"since": "2026-12-15T13:00", "by": "verify", "reason": "cursor lacks tie", "also": ["x"]}})
+        write(st / "tdarr-recovery-inventory.json", {"summary": {"missing": 4}})
+        write(st / "suspension-watch.json", {"agents": {"scout": "x"}})
+        write(st / "capability-scorecard.json", {"generated_at": "2026-12-18", "orders": {"stale": ["fleet-map"]}, "artifacts": {}})
+        p = sh.PASSES / "gcg-1"
+        write(p / "context.json", {"failed_units": ["mother-recovery-checkpoint.service"], "unhealthy_containers": [],
+                                   "open_pattern_issues": [1, 2], "backup_guard": "ok"})
+        write(p / "survey" / "opened.json", [1087])
+        write(p / "survey" / "patterns.json", [{}, {}])
+        write(p / "freshness" / "freshness.json", {"pending_digests": [{"Unit": "socat-proxy.service"}],
+                                                   "local_builds": [{"image": "goetia", "commits_behind": 54}]})
+        sh.START_PASS_LEDGER.write_text(json.dumps({"at": ago(60)}) + "\n" + json.dumps({"at": ago(26 * 60)}) + "\n")
+        self.roots = [({"id": "gcg-9", "status": "closed", "created_at": ago(300),
+                        "metadata": {"gc.var.kind": "post-update", "gc.outcome": "pass"}}, "post-update-pass"),
+                      ({"id": "gcg-8", "status": "closed", "created_at": ago(90), "metadata": {}}, "model-rank")]
+
+    def test_every_observer_shows_in_the_digest(self):
+        self.fixtures()
+        fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
+        sh.start_round(NOW)
+        text = fake.beads["ma-2"]["description"]
+        for want in ("Untrusted content from topgrade on mother", "error: remote not found", "disk paphos 93% used",
+                     "CPU papercut mahakala: tracker", "unreachable oracle; 1 adoption gaps",
+                     "open: queue stalled since 2026-12-16T00:24 (mailed)", "PAUSED since 2026-12-15T13:00 by verify",
+                     '{"missing": 4}', "issues opened [1087]", "mother-recovery-checkpoint.service",
+                     "pending digests socat-proxy.service", "goetia 54", "gcg-9 post-update-pass post-update",
+                     "1 of 3 passes started", "suspended with no hold: scout", "stale orders fleet-map"):
+            self.assertIn(want, text)
+        self.assertNotIn("gcg-8", text)  # model-rank is no pass
+        self.assertLessEqual(len(text), sh.DIGEST_CHARS)
+
+    def test_section_caps_fit_the_digest(self):
+        heads = sum(len(t) + 6 for t, _, _ in sh.SECTIONS)
+        self.assertLessEqual(sum(c for _, _, c in sh.SECTIONS) + heads + sh.RESERVE, sh.DIGEST_CHARS)
+
+    def test_huge_state_is_capped_and_the_earlier_rounds_stay(self):
+        self.fixtures()
+        write(sh.STATE_DIR / "tdarr-watch.json", {"episodes": {str(i): {"title": "x" * 300} for i in range(500)}})
+        fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
+        sh.start_round(NOW)
+        text = fake.beads["ma-2"]["description"]
+        self.assertLessEqual(len(text), sh.DIGEST_CHARS)
+        self.assertIn("## Earlier rounds", text)
+
+    def test_missing_state_says_so(self):
+        self.assertEqual(sh.last_pass(NOW, NOW)[0], "no pass has run")
+        self.assertIn("no open Tdarr episode", sh.tdarr(NOW, NOW)[0])
+        self.assertIn("no pass or request", sh.passes(NOW, NOW)[0])
 
 
 class HarnessDriftTest(Base):

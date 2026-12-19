@@ -1,6 +1,9 @@
 # Queen's Fire Drill (ADR-0009, home-manager-832c.16.4):
 # Weekly automated restore-and-verify proof for Dolt backups and logical DB dumps.
 [order]
+# Paused (ticket #1110, spec #1104 §6) until failure wake-ups have run for a while.
+# Lift by deleting the enabled line.
+enabled = false
 description = "Prove Dolt and DB backups actually restore cleanly into an isolated temp directory"
 trigger = "cooldown"
 interval = "168h"

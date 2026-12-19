@@ -19,7 +19,7 @@ metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-whisper" }
 [[steps]]
 id = "topgrade-shepherd"
 title = "Snapshot and shepherd topgrade --yes across eligible peers"
-description = "Take pre-upgrade snapshots where supported, run topgrade --yes over Tailscale SSH (Linux/Android), diagnose stderr failures autonomously, and remediate or record holds."
+description = "Take pre-upgrade snapshots where supported, run topgrade --yes over Tailscale SSH (Linux/Android), and record each host's exit code and the last 40 lines of its output. The shepherd's next round reads them and writes the diagnosis (#1110)."
 needs = ["predictive-whisper"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-topgrade" }
 
@@ -29,10 +29,3 @@ title = "Run 30s live performance & CPU papercut sweep and stage upstream issues
 description = "Sample CPU/memory/I/O wakeups per peer against rolling baselines, remediate local config papercuts, file verified upstream issues with repro receipts, and stage candidate PRs for Tao's chat review."
 needs = ["topgrade-shepherd"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-profile" }
-
-[[steps]]
-id = "conversational-report"
-title = "Send conversational Telegram summary (and voice note on milestones)"
-description = "Summarize what was upgraded, any predictive warnings, and any upstream issues filed in warm conversational English (Humanizer + Simple English); attach Groq TTS voice note for major events."
-needs = ["perf-papercuts"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "dominion-report" }

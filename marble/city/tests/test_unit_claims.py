@@ -179,7 +179,7 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(uc.main(["list"]), 2)
 
     def test_the_cli_exits_1_on_a_refusal(self):
-        uc.take(["a"], "ma-fault1", "fault-agent", NOW)
+        uc.take(["a"], "ma-fault1", "fault-agent")  # the CLI uses the clock, so the claim must too
         self.assertEqual(uc.main(["take", "--holder", "ma-2", "--actor", "x", "a"]), 1)
         self.assertEqual(uc.main(["take", "--holder", "ma-2", "--actor", "x", "b"]), 0)
 

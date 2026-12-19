@@ -40,7 +40,7 @@ _KEY_ARTIFACTS = [
     ("dominion-whisper.json", 36),
     ("dominion-profile.json", 36),
     ("free-tier-candidates.json", 192),
-    ("fire-drill.json", 192),
+    # fire-drill.json left with the paused drill (#1110)
     ("omniroute/verify.json", 168),
     ("db-backups/restore-proof.json", 48),
 ]

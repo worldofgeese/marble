@@ -61,7 +61,16 @@ class DominionPatrolTest(unittest.TestCase):
         )
         self.assertFalse(res["all_ok"])
         self.assertEqual(res["results"][0]["status"], "failed")
-        self.assertIn("winget: FAILED", res["results"][0]["failures"])
+        self.assertIn("winget: FAILED", res["results"][0]["tail"])
+        self.assertEqual(res["results"][0]["returncode"], 1)
+
+    def test_topgrade_keeps_a_redacted_tail_and_no_diagnosis(self):
+        out = "\n".join(f"line {i}" for i in range(100)) + "\nexport TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"
+        res = topgrade.parse_topgrade_output(1, out)
+        self.assertEqual(len(res["tail"]), topgrade.TAIL_LINES)
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "\n".join(res["tail"]))
+        self.assertNotIn("failures", res)
+        self.assertEqual(topgrade.parse_topgrade_output(0, "TOPGRADE_NOT_INSTALLED\n")["status"], "skipped")
 
     def test_profile_detects_cpu_papercut_against_baseline(self):
         procs = profile.parse_linux_ps("PID %CPU %MEM COMMAND\n123 78.4 2.1 tracker-miner\n124 1.0 0.5 sshd\n")

@@ -1,4 +1,7 @@
 [order]
+# Paused (ticket #1110, spec #1104 §6) until failure wake-ups have run for a while.
+# Lift by deleting the enabled line.
+enabled = false
 description = "Weekly safe ephemeral micro-chaos resilience drill (native Gas City formula)"
 trigger = "cron"
 schedule = "0 4 * * 3"
