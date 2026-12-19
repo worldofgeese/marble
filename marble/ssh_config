@@ -67,13 +67,3 @@ Host oracle
     StrictHostKeyChecking yes
     ServerAliveInterval 30
 
-# desktop-6071t21 (Windows workstation): OpenSSH Server on port 22
-Host desktop-6071t21 desktop
-    HostName desktop-6071t21.hound-celsius.ts.net
-    Port 22
-    User taoha
-    IdentityFile /srv/marble/state/ssh/id_ed25519
-    IdentitiesOnly yes
-    UserKnownHostsFile /etc/ssh/marble_known_hosts
-    StrictHostKeyChecking yes
-    ServerAliveInterval 30

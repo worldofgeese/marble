@@ -1,7 +1,12 @@
 {
   "version": 1,
   "exclude_hosts": [
-    "m-02877"
+    "m-02877",
+    {
+      "host": "desktop-6071t21",
+      "os": "windows",
+      "reason": "retired: Windows workstation sold 2026-12-19; not a fleet machine"
+    }
   ],
   "peers": [
     {
@@ -33,14 +38,6 @@
       "os": "linux",
       "role": "forgejo",
       "topgrade": false,
-      "profile": true,
-      "smart": true
-    },
-    {
-      "host": "desktop-6071t21",
-      "os": "windows",
-      "role": "windows-workstation",
-      "topgrade": true,
       "profile": true,
       "smart": true
     },

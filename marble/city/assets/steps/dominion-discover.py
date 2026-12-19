@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Discover online personal Tailnet peers (Linux, Windows, NAS, Android; excludes m-02877)."""
+"""Discover online personal Tailnet peers (Linux, NAS, Android; excludes m-02877 and retired hosts)."""
 import json
 import subprocess
 import sys

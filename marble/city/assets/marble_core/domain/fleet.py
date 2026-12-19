@@ -34,7 +34,11 @@ def filter_discoverable_peers(
     ts_map: dict[str, dict] | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Return (eligible_peers_with_online_flag, sorted_excluded_hosts)."""
-    excluded = {h.lower() for h in (fleet.get("exclude_hosts") or [])}
+    excluded = {
+        (h if isinstance(h, str) else h.get("host", "")).lower()
+        for h in (fleet.get("exclude_hosts") or [])
+    }
+    excluded.discard("")
     ts = ts_map or {}
     eligible: list[dict] = []
     for peer in fleet.get("peers") or []:

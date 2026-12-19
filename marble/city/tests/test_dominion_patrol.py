@@ -20,7 +20,15 @@ upstream = _load("dominion-upstream")
 
 class DominionPatrolTest(unittest.TestCase):
     def test_discover_excludes_work_mac_and_includes_windows(self):
-        fleet = discover.load_fleet()
+        # Sample fleet: the live manifest has no Windows peer since
+        # desktop-6071t21 was sold (2026-12-19); the Windows path stays.
+        fleet = {
+            "exclude_hosts": ["m-02877"],
+            "peers": [
+                {"host": "desktop-6071t21", "os": "windows", "topgrade": True},
+                {"host": "m-02877", "os": "macos"},
+            ],
+        }
         ts = {
             "Self": {"HostName": "loving-kypris", "OS": "linux"},
             "Peer": {
@@ -32,6 +40,16 @@ class DominionPatrolTest(unittest.TestCase):
         hosts = {p["host"] for p in res["peers"]}
         self.assertIn("desktop-6071t21", hosts)
         self.assertNotIn("m-02877", hosts)
+
+    def test_live_manifest_retires_sold_windows_pc(self):
+        fleet = discover.load_fleet()
+        self.assertNotIn("desktop-6071t21", {p["host"] for p in fleet["peers"]})
+        ts = {"Self": {"HostName": "loving-kypris", "OS": "linux"},
+              "Peer": {"a": {"HostName": "desktop-6071t21", "OS": "windows", "Online": True}}}
+        res = discover.discover_peers(fleet=fleet, ts_status=ts, ssh_probe=lambda p: True)
+        self.assertNotIn("desktop-6071t21", {p["host"] for p in res["peers"]})
+        self.assertIn("desktop-6071t21", res["excluded"])
+        self.assertIn("m-02877", res["excluded"])
 
     def test_topgrade_windows_uses_powershell_and_detects_failures(self):
         win_peer = {"host": "desktop-6071t21", "os": "windows", "topgrade": True, "online": True}

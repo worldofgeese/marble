@@ -43,11 +43,15 @@ class PredictiveAtlasTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["host"], "marble.hound-celsius.ts.net")
 
-    def test_arch_atlas_renders_mermaid_and_windows_peer(self):
+    def test_arch_atlas_renders_mermaid_and_excluded_peers(self):
         md = atlas.render_atlas(generated_at="2026-12-04 22:00 UTC")
         self.assertIn("```mermaid", md)
-        self.assertIn("desktop-6071t21", md)
         self.assertIn("m-02877", md)
+        # desktop-6071t21 was sold 2026-12-19: listed as excluded, not as a peer
+        topology, _, excluded = md.partition("## Explicitly Excluded Peers")
+        self.assertNotIn("desktop-6071t21", topology)
+        self.assertIn("desktop-6071t21", excluded)
+        self.assertIn("sold 2026-12-19", excluded)
 
 
 if __name__ == "__main__":
