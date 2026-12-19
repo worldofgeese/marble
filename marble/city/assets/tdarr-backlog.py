@@ -1468,6 +1468,30 @@ def do_reconcile_cursor(now, dry_run):
         return 1
 
 
+def recovery_service_status(path, kind, now):
+    """Format a local aggregate observation without triggering service work."""
+    data = json.loads(path.read_text())
+    observed = data["observed_at"]
+    if type(observed) is not int or observed <= 0 or observed > now + 60:
+        raise ValueError("invalid observation time")
+    if kind == "search":
+        allowed = {"allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
+                   "no-eligible-episode", "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
+        if data.get("outcome") not in allowed:
+            raise ValueError("invalid search outcome")
+        value = data["outcome"]
+    elif kind == "intake evidence":
+        counts = data["coverage"]
+        allowed = {"stability-pending", "review-required", "duplicate-review", "awaiting-authorized-review"}
+        if not isinstance(counts, dict) or not set(counts) <= allowed or any(
+                type(v) is not int or v < 0 for v in counts.values()):
+            raise ValueError("invalid evidence counts")
+        value = json.dumps(counts, sort_keys=True)
+    else:
+        raise ValueError("unknown service")
+    return f"{kind}: {value}; observed {max(0, now - observed)} seconds ago"
+
+
 def do_status(now):
     entries = load_backlog()
     if entries is None:
@@ -1517,6 +1541,12 @@ def do_status(now):
               f"observed {max(0, int(now.timestamp()) - int(intake['observed_at']))} seconds ago")
     except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
         print("import intake: no valid scheduled observation")
+    for kind, filename in (("search", "tdarr-recovery-search.json"),
+                           ("intake evidence", "tdarr-intake-evidence.json")):
+        try:
+            print(recovery_service_status(inventory["STATE"].parent / filename, kind, int(now.timestamp())))
+        except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
+            print(f"{kind}: no valid scheduled observation")
     return 0
 
 
