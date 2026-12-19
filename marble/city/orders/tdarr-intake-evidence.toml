@@ -1,0 +1,6 @@
+[order]
+description = "Prepare unsigned Tdarr intake evidence"
+trigger = "cooldown"
+interval = "30m"
+exec = "assets/tdarr-intake-evidence.py"
+timeout = "1200s"
