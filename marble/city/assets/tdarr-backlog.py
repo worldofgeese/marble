@@ -1427,6 +1427,18 @@ def do_status(now):
         print(f"cannot read {path}: {e} (the next run keeps it as state.json.bad)")
         return 1
     print(rules.status_text(state, entries, now))
+    # The scheduled census is read from its local observation, never refreshed
+    # by a status request.
+    try:
+        import runpy
+        inventory = runpy.run_path(str(Path(__file__).with_name("tdarr-recovery-inventory.py")))
+        snapshot = json.loads(inventory["STATE"].read_text())
+        counts = inventory["validate"](snapshot["summary"])
+        age = max(0, int(now.timestamp()) - int(snapshot["observed_at"]))
+        print(f"recovery inventory: {sum(counts.values())} historical rows, "
+              f"observed {age} seconds ago; {json.dumps(counts, sort_keys=True)}")
+    except (OSError, ValueError, KeyError, TypeError):
+        print("recovery inventory: no valid scheduled observation")
     return 0
 
 

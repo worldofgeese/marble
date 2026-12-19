@@ -1,0 +1,7 @@
+# Read-only historical reconciliation. No search, import or conversion.
+[order]
+description = "Reconcile historical Tdarr recovery inventory"
+trigger = "cooldown"
+interval = "24h"
+exec = "assets/tdarr-recovery-inventory.py"
+timeout = "240s"
