@@ -887,6 +887,20 @@ class RuntimeChecks(unittest.TestCase):
         summary = watch.skip_summary(state, NOW)
         self.assertEqual(summary["runs"], 2)
         self.assertEqual(summary["reasons"], {"source:mother:time-budget": 1})
+        self.assertEqual(summary["coverage"]["observed_span_seconds"], int(MIN.total_seconds()))
+        self.assertEqual(summary["coverage"]["end_gap_seconds"], 0)
+        self.assertEqual(summary["coverage"]["gaps_over_20m"], 1)
+
+    def test_skip_summary_shows_missing_window_edges_and_internal_gaps(self):
+        state = {}
+        for minutes in (60, 45, 10):
+            watch.record_run(state, NOW - timedelta(minutes=minutes), [])
+        coverage = watch.skip_summary(state, NOW)["coverage"]
+        self.assertEqual(coverage["start_gap_seconds"], 23 * 3600)
+        self.assertEqual(coverage["end_gap_seconds"], 600)
+        self.assertEqual(coverage["max_gap_seconds"], 23 * 3600)
+        self.assertEqual(coverage["gaps_over_20m"], 2)
+        self.assertEqual(watch.skip_summary({}, NOW)["coverage"]["max_gap_seconds"], 86400)
 
     def test_runtime_requires_fresh_independent_evidence(self):
         runtime = {"uid_access": True, "hashes_match": True, "dependency_ok": True, "policy_approved": True,

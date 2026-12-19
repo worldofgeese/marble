@@ -805,8 +805,18 @@ def skip_summary(state, now):
     for row in rows:
         for reason in set(x for x in row["reasons"] if isinstance(x, str)):
             counts[reason] = counts.get(reason, 0) + 1
-    return {"runs": len(rows), "first": min((r["at"] for r in rows), default=None),
-            "last": max((r["at"] for r in rows), default=None), "reasons": counts}
+    times = sorted({aware(r["at"]) for r in rows})
+    start = now - timedelta(hours=24)
+    points = [start, *times, now]
+    gaps = [int((b - a).total_seconds()) for a, b in zip(points, points[1:])]
+    # The watcher runs every 15 minutes. Report intervals over 20 minutes
+    # including both window edges so a missing run remains visible.
+    coverage = {"window_start": start.isoformat(), "window_end": now.isoformat(),
+                "observed_span_seconds": int((times[-1] - times[0]).total_seconds()) if times else 0,
+                "start_gap_seconds": gaps[0], "end_gap_seconds": gaps[-1],
+                "max_gap_seconds": max(gaps), "gaps_over_20m": sum(g > 1200 for g in gaps)}
+    return {"runs": len(rows), "first": times[0].isoformat() if times else None,
+            "last": times[-1].isoformat() if times else None, "reasons": counts, "coverage": coverage}
 
 
 def key(fid, since):
