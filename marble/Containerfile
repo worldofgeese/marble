@@ -11,7 +11,7 @@ FROM docker.io/library/debian:trixie-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      adb ca-certificates chromium curl git jq lsof openssh-client procps python3 tmux util-linux \
+      adb ca-certificates chromium curl git jq lsof openssh-client procps python3 tmux util-linux xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 # Upstream release archives, each checked against its SHA-256 (the GitHub
@@ -43,6 +43,8 @@ ARG GH_VERSION=2.108.0
 ARG GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 ARG KETCH_VERSION=0.22.1
 ARG KETCH_SHA256=8647e5818a98fbf7160958ccb14454359a5034994046046fc7266e07fc7620ff
+ARG DECAPOD_VERSION=0.196.1
+ARG DECAPOD_SHA256=7225a780ba8d24a4575ddd6993de96d99116537623d3ab8d80fe5635832ca9ad
 ARG AGENT_BROWSER_VERSION=0.45.1
 ARG AGENT_BROWSER_SHA256=02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603
 
@@ -56,15 +58,17 @@ RUN set -eu; cd /tmp; \
     fetch fj-ex.tgz "https://github.com/JKamsker/forgejo-cli-ex/releases/download/v${FJ_EX_VERSION}/fj-ex-linux-x86_64.tar.gz" "$FJ_EX_SHA256"; \
     fetch gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256"; \
     fetch ketch.tgz "https://github.com/1broseidon/ketch/releases/download/v${KETCH_VERSION}/ketch_${KETCH_VERSION}_linux_x86_64.tar.gz" "$KETCH_SHA256"; \
+    fetch decapod.txz "https://github.com/DecapodLabs/decapod/releases/download/v${DECAPOD_VERSION}/decapod-x86_64-unknown-linux-gnu.tar.xz" "$DECAPOD_SHA256"; \
     fetch agent-browser "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64" "$AGENT_BROWSER_SHA256"; \
     tar -xzf gc.tgz gc; tar -xzf bd.tgz bd; tar -xzf dolt.tgz dolt-linux-amd64/bin/dolt; \
     tar -xzf opencode.tgz opencode; tar -xzf fj.tgz fj; tar -xzf fj-ex.tgz fj-ex; \
     tar -xzf gh.tgz "gh_${GH_VERSION}_linux_amd64/bin/gh"; \
     tar -xzf ketch.tgz ketch; \
-    install -m 0755 gc bd dolt-linux-amd64/bin/dolt opencode fj fj-ex ketch agent-browser /usr/local/bin/; \
+    tar -xJf decapod.txz --strip-components=1 decapod-x86_64-unknown-linux-gnu/decapod; \
+    install -m 0755 gc bd dolt-linux-amd64/bin/dolt opencode fj fj-ex ketch decapod agent-browser /usr/local/bin/; \
     install -D -m 0755 "gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/libexec/gh; \
     rm -rf /tmp/*; \
-    gc version; bd --version; dolt version; opencode --version; fj version; fj-ex --version; /usr/local/libexec/gh --version; ketch --version; agent-browser --version
+    gc version; bd --version; decapod system version; dolt version; opencode --version; fj version; fj-ex --version; /usr/local/libexec/gh --version; ketch --version; agent-browser --version
 
 # A real account: the supervisor, Dolt and OpenCode resolve HOME through passwd.
 # The two named volumes copy up these directories' ownership when created.
