@@ -1,7 +1,7 @@
 # One protected interactive episode search at most. The shared ledger limits
 # all applications to five searches per Copenhagen day and one active operation.
 [order]
-description = "Run a bounded Tdarr recovery episode search"
+description = "Run a bounded Tdarr recovery search"
 trigger = "cooldown"
 interval = "1h"
 exec = "assets/tdarr-recovery-search.py"

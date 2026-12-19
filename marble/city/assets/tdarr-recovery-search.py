@@ -9,7 +9,7 @@ import tempfile
 import time
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/movie-search-247f3ae/"
+RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/fresh-probe-search-d288c29/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
 OUTCOMES = {"allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
