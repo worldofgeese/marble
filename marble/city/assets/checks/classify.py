@@ -144,10 +144,13 @@ import tombstones as tomblib  # noqa: E402
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 MAX_CHANGES = 3
 # The migration lane runs classify -> plan.py -> migrations step -> marble-migration
-# (#1109). Its stage scripts are still stubs that report success without backing up,
-# rehearsing or applying, so a migration is refused until they are real. Set True
-# only with the stages that do the work.
-MIGRATION_STAGES_BUILT = False
+# (#1109). Its stages back up, rehearse, copy and roll back for real (#1114); set it
+# False again to refuse every migration while a stage is broken.
+MIGRATION_STAGES_BUILT = True
+# The databases marble-migration moves: PostgreSQL servers, which it copies into a
+# new volume with pg_dump and pg_restore (marble/db-backup.py cutover). It has no
+# copy for Redis yet, so a Redis image does not move.
+MIGRATING_DATABASES = ("postgres", "timescale")
 CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",
            "migration", "deletion", "factory", "log-noise"}
 RETIRED = {"version-bump":
@@ -1038,15 +1041,20 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     if cls == "migration":
         database = str(change.get("database") or "").strip()
         if not MIGRATION_STAGES_BUILT:
-            problems.append(f"{label}: the marble-migration lane is wired, but its stages "
-                            "(assets/steps/migrate-*.py) do not back up, rehearse or apply yet, "
-                            "so no migration runs. File a marble-self bead naming the migration.")
+            problems.append(f"{label}: the marble-migration lane is switched off "
+                            "(MIGRATION_STAGES_BUILT), so no migration runs. File a marble-self "
+                            "bead naming the migration.")
         elif not database:
             problems.append(f"{label}: a migration names its `database`: the database unit in "
                             "units.json that it moves.")
         elif not is_database(units.get(database) or {}):
             problems.append(f"{label}: `{database}` is not a database unit in units.json; a "
                             "migration moves a database (PostgreSQL, Redis, TimescaleDB).")
+        elif not any(kind in str((units.get(database) or {}).get("image") or "").lower()
+                     for kind in MIGRATING_DATABASES):
+            problems.append(f"{label}: `{database}` is not a PostgreSQL database, and the "
+                            "migration lane copies PostgreSQL only. File a marble-self bead "
+                            "naming the migration.")
 
     paths = [clean_path(p) for p in files]
     if FACTORY_IMAGE in paths:

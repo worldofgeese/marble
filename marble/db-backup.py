@@ -11,6 +11,18 @@ written last, so a failed run never leaves a verified-looking directory.
     db-backup.py restore-test  restore the current dumps into throwaway
                                containers and compare row and table counts;
                                writes the receipt restore-proof.json
+    db-backup.py verify --name N
+                               read N's artifacts in current/ back against
+                               the manifest (a migration's backup stage)
+    db-backup.py rehearse --name N --image I --mount M --secret S
+                               restore N's current dump with image I into a
+                               scratch volume, no network, and compare counts
+    db-backup.py cutover --name N --image I --mount M --secret S --volume V
+                               dump N again and restore it with image I into
+                               the new volume V, which the migration keeps
+
+The last three serve marble-migration (ticket #1114); each prints its receipt
+as one JSON line.
 
 PostgreSQL databases use `pg_dump -Fc` plus globals, a recovery catalog and a
 bundle.  Redis databases use an RDB snapshot plus INFO.  SQLite databases
@@ -38,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -603,38 +616,8 @@ def restore_postgres(name, spec, entry, current, proof):
             actual, tables = pg_proof(scratch, {**spec, "name": name, "user": "postgres"},
                                       "hindsight")
         else:
-            podman("run", "-d", "--name", scratch, "--network", "none",
-                   "--security-opt", "label=disable",
-                   "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-                   "-e", f"POSTGRES_USER={spec['user']}",
-                   "-e", "POSTGRES_DB=postgres",
-                   "-v", f"{volume}:{spec['restore_mount']}",
-                   "-v", f"{current}/{name}.dump:/dump/database.dump:ro",
-                   "-v", f"{current}/{name}.globals.restore.sql:/dump/globals.sql:ro",
-                   image)
-            wait_ready(scratch, [f"{spec['bin']}pg_isready", "-U", spec["user"]])
-            exec_(scratch, *psql_args(spec, db="postgres"),
-                  "-f", "/dump/globals.sql", root=True)
-            if spec["timescale"]:
-                exec_(scratch, "createdb", "-U", spec["user"], "-O", spec["owner"],
-                      "tracearr_restore", root=True)
-                exec_(scratch, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                      "-U", spec["user"], "-d", "tracearr_restore",
-                      "-c", "CREATE EXTENSION IF NOT EXISTS timescaledb", root=True)
-                exec_(scratch, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                      "-U", spec["user"], "-d", "tracearr_restore",
-                      "-c", "SELECT timescaledb_pre_restore()", root=True)
-                exec_(scratch, "pg_restore", "-U", spec["user"], "--exit-on-error",
-                      "-d", "tracearr_restore", "/dump/database.dump", root=True)
-                exec_(scratch, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                      "-U", spec["user"], "-d", "tracearr_restore",
-                      "-c", "SELECT timescaledb_post_restore()", root=True)
-                db = "tracearr_restore"
-            else:
-                exec_(scratch, "pg_restore", "-U", spec["user"], "--create",
-                      "--exit-on-error", "-d", "postgres", "/dump/database.dump",
-                      root=True)
-                db = spec["db"]
+            start_postgres(name, spec, scratch, volume, spec["restore_mount"], current, image)
+            db = load_postgres(scratch, spec, "tracearr_restore")
             actual, tables = pg_proof(scratch, {**spec, "name": name}, db, root=True)
         record_postgres(name, entry, actual, tables, image,
                         catalog_tables(json.loads(
@@ -642,6 +625,53 @@ def restore_postgres(name, spec, entry, current, proof):
     finally:
         cleanup_container(scratch)
         cleanup_volume(volume)
+
+
+def start_postgres(name, spec, scratch, volume, mount, dumps, image, secret=None):
+    """Start a restore server for `name` on `volume`, with no network.
+
+    Without `secret` it trusts every connection, which is right for a
+    throwaway volume.  With `secret` (the live unit's POSTGRES_PASSWORD podman
+    secret) the server initialises the volume the way the live unit does, so
+    a volume the migration keeps carries no trust rule (ticket #1114)."""
+    auth = (["--secret", f"{secret},type=env,target=POSTGRES_PASSWORD"] if secret
+            else ["-e", "POSTGRES_HOST_AUTH_METHOD=trust"])
+    podman("run", "-d", "--name", scratch, "--network", "none",
+           "--security-opt", "label=disable", *auth,
+           "-e", f"POSTGRES_USER={spec['user']}",
+           "-e", "POSTGRES_DB=postgres",
+           "-v", f"{volume}:{mount}",
+           "-v", f"{dumps}/{name}.dump:/dump/database.dump:ro",
+           "-v", f"{dumps}/{name}.globals.restore.sql:/dump/globals.sql:ro",
+           image)
+    wait_ready(scratch, [f"{spec['bin']}pg_isready", "-U", spec["user"]])
+
+
+def load_postgres(scratch, spec, timescale_db):
+    """Restore the globals and the dump into the server; return the database.
+
+    pg_restore --create makes the database under its own name.  TimescaleDB
+    restores into `timescale_db` between timescaledb_pre_restore() and
+    timescaledb_post_restore() instead."""
+    exec_(scratch, *psql_args(spec, db="postgres"),
+          "-f", "/dump/globals.sql", root=True)
+    if not spec["timescale"]:
+        exec_(scratch, "pg_restore", "-U", spec["user"], "--create",
+              "--exit-on-error", "-d", "postgres", "/dump/database.dump",
+              root=True)
+        return spec["db"]
+    exec_(scratch, "createdb", "-U", spec["user"], "-O", spec["owner"],
+          timescale_db, root=True)
+    for sql in ("CREATE EXTENSION IF NOT EXISTS timescaledb",
+                "SELECT timescaledb_pre_restore()"):
+        exec_(scratch, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+              "-U", spec["user"], "-d", timescale_db, "-c", sql, root=True)
+    exec_(scratch, "pg_restore", "-U", spec["user"], "--exit-on-error",
+          "-d", timescale_db, "/dump/database.dump", root=True)
+    exec_(scratch, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+          "-U", spec["user"], "-d", timescale_db,
+          "-c", "SELECT timescaledb_post_restore()", root=True)
+    return timescale_db
 
 
 def record_postgres(name, entry, actual, tables, image, expected_tables, proof):
@@ -744,19 +774,234 @@ def restore_test(root):
         lock.close()
 
 
+MIGRATIONS = "migrations"
+REHEARSE = "marble-rehearse-{name}"
+CUTOVER = "marble-cutover-{name}"
+STOP_TIMEOUT = 120
+LOCK_WAIT = 60
+QUIET_SQL = ("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' "
+             "AND pid <> pg_backend_pid()")
+TERMINATE_SQL = ("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity "
+                 "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")
+WRITES_SQL = ("SELECT coalesce(sum(tup_inserted + tup_updated + tup_deleted), 0) "
+              "FROM pg_stat_database")
+
+
+def take_lock(lock, wait=LOCK_WAIT):
+    """Take the backup lock within `wait` seconds.  A migration step has a
+    budget; it fails rather than queue behind a long restore-test."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise Failure(f"another backup or restore-test holds the lock after {wait}s") from None
+            time.sleep(1)
+
+
+def live_sql(spec, sql):
+    return exec_(spec["container"], *psql_args(spec, db="postgres", sql=sql),
+                 root=True, text=True).strip()
+
+
+def quiesce(spec):
+    """End every client session of the live server but ours, and return its
+    write count.  The apps are stopped; a client they do not name (a pod
+    member, a timer) is cut off here, and a write it makes during the copy is
+    caught by still_quiet()."""
+    live_sql(spec, TERMINATE_SQL)
+    for _ in range(10):
+        time.sleep(1)
+        if int(live_sql(spec, QUIET_SQL)) == 0:
+            return int(live_sql(spec, WRITES_SQL))
+    raise Failure(f"{spec['name']}: a client still connects after its apps stopped; "
+                  "a migration needs the database to itself")
+
+
+def still_quiet(spec, writes):
+    """Fail when a client connected or wrote while the copy ran: the copy
+    would miss what it wrote."""
+    clients, now_writes = int(live_sql(spec, QUIET_SQL)), int(live_sql(spec, WRITES_SQL))
+    if clients or now_writes != writes:
+        raise Failure(f"{spec['name']}: the database changed during the copy "
+                      f"({clients} clients, {now_writes - writes} rows written); "
+                      "the copy is not current")
+
+
+def migration_spec(name):
+    """The PostgreSQL spec a migration may move: not joshu, whose server is
+    built into its own image and is restored by hand (ticket #1114)."""
+    spec = PGSQL.get(name)
+    if not spec or spec["manual"]:
+        raise Failure(f"{name} is not a PostgreSQL database the migration lane moves")
+    return {**spec, "name": name}
+
+
+def server_version(container, spec):
+    return int(exec_(container, *psql_args(spec, db="postgres",
+                                           sql="SHOW server_version_num"),
+                     root=True, text=True).strip())
+
+
+def verify_backup(root, name):
+    """Read this database's artifacts in current/ back against the manifest.
+
+    The migration's backup stage runs `backup` first; this is its readback:
+    every artifact the manifest lists for the database is hashed again."""
+    migration_spec(name)
+    current = root / CURRENT
+    with open(root / LOCK, "a+") as lock:
+        take_lock(lock)
+        if (current / FAILED).exists():
+            raise Failure(f"the last backup failed: {(current / FAILED).read_text()[:400]}")
+        manifest = json.loads((current / MANIFEST).read_text())
+        if manifest.get("format") != FORMAT:
+            raise Failure(f"unexpected manifest format {manifest.get('format')}")
+        entry = (manifest.get("databases") or {}).get(name)
+        if not entry or entry.get("kind") != "postgres":
+            raise Failure(f"the manifest has no PostgreSQL dump of {name}")
+        wrong = sorted(f for f, digest in entry["artifacts"].items()
+                       if manifest["artifacts"].get(f) != digest
+                       or sha256(current / f) != digest)
+        if wrong:
+            raise Failure(f"{name}: artifacts do not read back: {', '.join(wrong)}")
+    return {"ok": True, "database": name, "created": manifest["created"],
+            "path": str(current), "server_version_num": entry["server_version_num"],
+            "proof": entry["proof"], "artifacts": entry["artifacts"]}
+
+
+def restore_check(name, spec, scratch, dumps, entry, db, mount):
+    """Compare the restored rows and tables with the dump, and check that the
+    server keeps its data under `mount`: a data directory elsewhere (a PGDATA
+    the image sets) would leave the new volume empty."""
+    actual, tables = pg_proof(scratch, spec, db, root=True)
+    expected_tables = catalog_tables(json.loads((dumps / f"{name}.catalog.json").read_text()))
+    data_directory = exec_(scratch, *psql_args(spec, db="postgres", sql="SHOW data_directory"),
+                           root=True, text=True).strip()
+    on_mount = (data_directory + "/").startswith(mount.rstrip("/") + "/")
+    ok = actual == entry["proof"] and tables == expected_tables and on_mount
+    return {"ok": ok, "expected": entry["proof"], "actual": actual, "tables": tables,
+            "expected_tables": expected_tables, "data_directory": data_directory,
+            "on_mount": on_mount, "server_version_num": server_version(scratch, spec)}
+
+
+def rehearse(root, name, image, mount, secret):
+    """Restore current/'s dump of `name` with the new image into a scratch
+    volume, with no network and the live unit's mount and secret, and compare
+    its rows and tables with the dump.  The scratch volume is removed."""
+    spec = migration_spec(name)
+    current = root / CURRENT
+    scratch = volume = REHEARSE.format(name=name)
+    podman("pull", "-q", image, text=True, timeout=900)
+    cleanup_container(scratch)
+    cleanup_volume(volume)
+    with open(root / LOCK, "a+") as lock:
+        take_lock(lock)
+        entry = json.loads((current / MANIFEST).read_text())["databases"][name]
+        podman("volume", "create", volume, text=True)
+        try:
+            start_postgres(name, spec, scratch, volume, mount, current, image, secret)
+            db = load_postgres(scratch, spec, spec["db"])
+            result = restore_check(name, spec, scratch, current, entry, db, mount)
+        finally:
+            cleanup_container(scratch)
+            cleanup_volume(volume)
+    log(f"rehearse {name} on {image}: {'passed' if result['ok'] else 'FAILED'}")
+    return {**result, "database": name, "image": image, "network": "none",
+            "from": entry["server_version_num"]}
+
+
+def cutover(root, name, image, mount, secret, volume):
+    """Copy `name` into the new volume the migration's commit names.
+
+    The caller has stopped the database's apps.  This takes a fresh dump of
+    the running database into migrations/, restores it with the new image into
+    `volume`, compares rows and tables, and stops the server cleanly.  It
+    first ends every other client session, and fails when anything connects
+    or writes before the copy is done (quiesce, still_quiet).  The
+    live volume is never written: it stays as the rollback.  On any failure
+    the new volume is removed again."""
+    spec = migration_spec(name)
+    if subprocess.run(["podman", "volume", "exists", volume]).returncode == 0:
+        raise Failure(f"volume {volume} exists already; a migration starts on a new volume")
+    scratch = CUTOVER.format(name=name)
+    cleanup_container(scratch)
+    with open(root / LOCK, "a+") as lock:
+        take_lock(lock)
+        writes = quiesce(spec)
+        stage = root / MIGRATIONS / f"{name}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+        stage.mkdir(mode=0o700, parents=True)
+        write_atomic(stage / "catalog.sql", CATALOG_SQL.encode())
+        entry = dump_postgres(name, spec, stage)
+        podman("volume", "create", volume, text=True)
+        try:
+            start_postgres(name, spec, scratch, volume, mount, stage, image, secret)
+            db = load_postgres(scratch, spec, spec["db"])
+            result = restore_check(name, spec, scratch, stage, entry, db, mount)
+            if not result["ok"]:
+                raise Failure(f"{name}: the copy does not match its dump: "
+                              f"{result['actual']} of {result['expected']}, "
+                              f"{result['tables']}/{result['expected_tables']} tables, "
+                              f"data in {result['data_directory']} (mount {mount})")
+            still_quiet(spec, writes)
+            podman("stop", "-t", str(STOP_TIMEOUT), scratch, text=True,
+                   timeout=STOP_TIMEOUT + 30)
+        except BaseException:
+            cleanup_container(scratch)
+            cleanup_volume(volume)
+            raise
+        cleanup_container(scratch)
+    log(f"cutover {name}: {volume} holds {result['actual']} on {image}")
+    return {**result, "database": name, "image": image, "volume": volume,
+            "dump": str(stage), "from": entry["server_version_num"]}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("backup", "restore-test"))
+    parser.add_argument("action", choices=("backup", "restore-test", "verify",
+                                           "rehearse", "cutover"))
     parser.add_argument("--root", type=Path,
                         help=f"volume root (default: podman volume {VOLUME})")
+    parser.add_argument("--name", help="verify/rehearse/cutover: the database")
+    parser.add_argument("--image", help="rehearse/cutover: the new image")
+    parser.add_argument("--mount", help="rehearse/cutover: the live unit's data mount")
+    parser.add_argument("--secret", help="rehearse/cutover: the live POSTGRES_PASSWORD secret")
+    parser.add_argument("--volume", help="cutover: the new data volume")
     args = parser.parse_args(argv)
+    needs = {"verify": ("name",), "rehearse": ("name", "image", "mount", "secret"),
+             "cutover": ("name", "image", "mount", "secret", "volume")}
+    missing = [f"--{key}" for key in needs.get(args.action, ()) if not getattr(args, key)]
+    if missing:
+        parser.error(f"{args.action} needs {' '.join(missing)}")
+    if args.action in ("rehearse", "cutover"):
+        # The migration step's timeout ends this with SIGTERM: raise, so the
+        # cleanup in cutover() and rehearse() removes the scratch server and
+        # the new volume.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if args.name:
+        # The city names a database by its container (readeck-db); the specs
+        # are keyed by the database's own name (readeck).
+        args.name = next((name for name, spec in PGSQL.items()
+                          if spec["container"] == args.name), args.name)
     try:
         root = volume_root(args.root)
         if args.action == "backup":
             backup(root)
             return 0
-        return restore_test(root)
-    except Failure as exc:
+        if args.action == "restore-test":
+            return restore_test(root)
+        if args.action == "verify":
+            result = verify_backup(root, args.name)
+        elif args.action == "rehearse":
+            result = rehearse(root, args.name, args.image, args.mount, args.secret)
+        else:
+            result = cutover(root, args.name, args.image, args.mount, args.secret,
+                             args.volume)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["ok"] else 1
+    except (Failure, OSError, ValueError, KeyError) as exc:
         print(f"db-backup: {exc}", file=sys.stderr)
         return 1
     except subprocess.TimeoutExpired as exc:

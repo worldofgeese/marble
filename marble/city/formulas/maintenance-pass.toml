@@ -121,8 +121,11 @@ floating one. The check refuses the rest:
   `podman auto-update` applies them. Never hold a locally built image. Hold only when the
   release notes show a break.
 - A database image (PostgreSQL, Redis, TimescaleDB) moves only as class `migration`, which
-  names its `database` unit and runs through the `marble-migration` workflow; until its stages
-  are built the check refuses it, so file a `marble-self` bead instead. A deletion is Tao's
+  names its `database` unit and runs through the `marble-migration` workflow: a new PostgreSQL
+  major, with the database unit and every unit that `Requires=` it in `units`, and
+  `openclaw.quadlets` as its file. The workflow backs the database up, rehearses the new image
+  on a copy, copies the data into a new volume and rolls back to the old one if the check
+  fails. A Redis image does not move: file a `marble-self` bead instead. A deletion is Tao's
   decision: file a `marble-self` bead and plan none.
 - No change to the factory's image (`marble/Containerfile`): the factory steps own it.
 - A unit that migrates its data on start (`assets/migrating-units.json`) needs a backup newer
@@ -214,11 +217,20 @@ check = "{item.check}"
 
 # A migration goes through marble-migration, not marble-change (#1109): a bond
 # is fixed per on_complete, so plan.py sets migrations aside for this step.
+# Migrations run alone (ADR-0014): migrations-wait makes the migrations step
+# wait for plan's marble-change fan-out, so no change deploys beside one (#1114).
+[[steps]]
+id = "migrations-wait"
+title = "Migrations: wait for this pass's changes"
+description = "assets/steps/migrations-wait.py: when plan set migrations aside, the migrations step waits for the marble-change fan-out to finish."
+needs = ["plan"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrations-wait" }
+
 [[steps]]
 id = "migrations"
 title = "Migrations: hand each to marble-migration, one at a time"
 description = "assets/steps/migrations.py: fans out the migration-class changes plan.py set aside in migrations.json."
-needs = ["plan"]
+needs = ["plan", "migrations-wait"]
 metadata = { "gc.run_target" = "runner", "marble.step" = "migrations" }
 
 [steps.on_complete]

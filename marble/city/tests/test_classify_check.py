@@ -256,9 +256,21 @@ class ImageRulesTest(unittest.TestCase):
                                    plan="remove AutoUpdate= from the calendar unit"))
         self.assertIn("removes `AutoUpdate=` outside a hold", feedback)
 
-    def test_a_migration_is_refused_while_its_stages_are_stubs(self):
-        _, feedback = refused(dict(GOOD, **{"class": "migration"}, database="db.service"))
-        self.assertIn("do not back up, rehearse or apply yet", feedback)
+    def test_a_migration_is_refused_while_the_lane_is_switched_off(self):
+        with patch.object(classify, "MIGRATION_STAGES_BUILT", False):
+            _, feedback = refused(dict(GOOD, **{"class": "migration"}, database="db.service"))
+        self.assertIn("the marble-migration lane is switched off", feedback)
+
+    def test_the_lane_is_on(self):
+        self.assertIs(classify.MIGRATION_STAGES_BUILT, True)
+
+    def test_a_migration_moves_postgresql_only(self):
+        units = dict(UNITS, **{"cache.service": {"image": "docker.io/library/redis:7", "files": []}})
+        move = dict(GOOD, **{"class": "migration"}, plan="move the cache to redis:8",
+                    units=["cache.service"], database="cache.service")
+        code, verdict, feedback, _ = run_check({"changes": [move]}, units=units)
+        self.assertEqual(code, classify.EX_REFUSED, verdict)
+        self.assertIn("is not a PostgreSQL database", feedback)
 
     def test_a_built_migration_lane_takes_a_database_migration(self):
         move = dict(GOOD, **{"class": "migration"}, plan="move the database to postgres:17",

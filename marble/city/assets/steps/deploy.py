@@ -841,10 +841,14 @@ def verify_worktree():
 PUSH_TIMEOUT = 120
 
 
-def push_main():
+def push_main(before_push=None):
     """The push step (marble.step=push, assets/steps/push.py): guard the
     change and push it to main. Installing it is the deploy step's job, in its
-    own step budget (bead home-manager-832c.5.8.1)."""
+    own step budget (bead home-manager-832c.5.8.1).
+
+    before_push(paths, units, restart) runs once every gate has passed, just
+    before the push; a string it returns refuses the push with that reason.
+    marble-migration copies the database into its new volume there (#1114)."""
     cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
     change = load_change(cid)
     files = [f for f in change["files"].split(",") if f]
@@ -920,6 +924,11 @@ def push_main():
                         backup_gate=gate_path.name,
                         gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
 
+    if before_push:
+        why = before_push(paths, units, restart)
+        if why:
+            push_closed("fail", "failed", change, f"{change['title']}: not deployed: {why}",
+                        gc={"gc.failure_class": "hard", "gc.failure_reason": "before_push_refused"})
     base = git("rev-parse", "origin/main")
     head = git("rev-parse", "HEAD")
     write_push_record(cid, result="pushing", base=base, head=head, paths=paths, units=units,

@@ -1,149 +1,233 @@
-#!/usr/bin/env python3
-"""Phase 4 native database migration & deletion-guard primitives.
+"""What marble-migration's stages share (formulas/marble-migration.toml, #1114).
 
-Implements:
-- .8.4.2: rehearse() — restore backup into scratch volume, run migration with --network none,
-  verify SQL/app query, clean up scratch volume, write rehearse receipt.
-- .8.4.3: apply_and_verify() & rollback() — enforce rehearsal receipt + 23:15 UTC cutoff
-  (exit 78 via time_budget.py), apply live, auto-rollback on verify failure.
-- .8.4.4: plan_target_formula() — route migration class to marble-migration.
-- .8.6.1: check_deletion_guard() — require verified backup + readback receipt before deletion.
+A migration moves a PostgreSQL database to a new major. The maintainer's apply
+commits it in `openclaw.quadlets`: the database unit's `Image=` names the new
+major and its data `Volume=` names a new volume, with nothing else changed.
+The stages then work on the host through `marble/db-backup.py`:
+
+    migrate-backup    a fresh logical backup of every database, and a
+                      readback of this database's artifacts (`verify`)
+    migrate-rehearse  that dump restored with the new image into a scratch
+                      volume under `--network none` (`rehearse`)
+    migrate-push      deploy.push_main()'s gates (owner-keep, guard files,
+                      live claims, claim beads, the backup gate); then, just
+                      before the push, the apps that need the database stop
+                      and a fresh dump is copied into the new volume (`cutover`)
+    deploy, settle    unchanged: the new image starts on the new volume
+    undo              unchanged: the revert puts the old image back on the old
+                      volume, which the migration never writes
+    migrate-finish    starts the apps again when the commit never reached main
+
+Each stage reads the one before it from PASS_DIR/<change>-migration.json: a
+`needs` waits for a step to close, not to pass, so a stage whose predecessor
+did not pass closes `skipped` and does nothing.
 """
-from __future__ import annotations
-
 import json
+import os
+import re
+import shlex
 import subprocess
 import sys
-import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
-ASSETS = Path(__file__).resolve().parents[1]
-if str(ASSETS) not in sys.path:
-    sys.path.insert(0, str(ASSETS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from _common import PASS, PASS_DIR, host  # noqa: E402
+import backup_gate  # noqa: E402
 import time_budget  # noqa: E402
 
+QUADLETS = "openclaw.quadlets"
+DB_BACKUP = "python3 ~/.local/share/openclaw-host/current/marble/db-backup.py"
+FLOATING_TAGS = frozenset({"", "latest", "stable", "alpine"})
+DEPENDS = ("Requires", "BindsTo", "Wants", "After")
+VOLUME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# The copy server runs the image's own entrypoint as the image's own user, so
+# a unit that sets these would not find the copy where the copy server put it.
+UNSUPPORTED = ("User", "Exec", "Entrypoint", "UserNS")
 
-def _default_runner(cmd: list[str], timeout: int = 300) -> tuple[int, str, str]:
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    return p.returncode, p.stdout, p.stderr
+
+def change_id():
+    return os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
 
 
-def rehearse(database: str, backup_path: str, image: str, migration_cmd: list[str],
-             verify_cmd: list[str], receipt_path: Path | None = None,
-             *, runner=_default_runner) -> dict:
-    """Rehearse a DB migration in an isolated --network none scratch volume (.8.4.2)."""
-    scratch_vol = f"marble-rehearse-{database}-{uuid.uuid4().hex[:8]}"
-    steps_log: list[dict] = []
-    ok = False
-    error = ""
+def record_path(cid):
+    return PASS_DIR / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', cid)}-migration.json"
+
+
+def read_record(cid):
+    """This pass's record for the migration, or {}."""
     try:
-        rc, out, err = runner(["podman", "volume", "create", scratch_vol])
-        steps_log.append({"step": "volume_create", "rc": rc})
-        if rc != 0:
-            error = f"scratch volume create failed: {err.strip()}"
-        else:
-            # Run migration container isolated with --network none
-            run_cmd = [
-                "podman", "run", "--rm", "--network", "none",
-                "-v", f"{scratch_vol}:/var/lib/postgresql/data:Z",
-                "-v", f"{backup_path}:/backup:ro,Z",
-                image,
-            ] + list(migration_cmd)
-            rc, out, err = runner(run_cmd)
-            steps_log.append({"step": "migrate", "rc": rc, "network": "none"})
-            if rc != 0:
-                error = f"rehearsal migration failed (rc={rc}): {err.strip() or out.strip()}"
-            else:
-                v_cmd = [
-                    "podman", "run", "--rm", "--network", "none",
-                    "-v", f"{scratch_vol}:/var/lib/postgresql/data:Z",
-                    image,
-                ] + list(verify_cmd)
-                rc, out, err = runner(v_cmd)
-                steps_log.append({"step": "verify", "rc": rc})
-                if rc != 0:
-                    error = f"rehearsal verify failed (rc={rc}): {err.strip() or out.strip()}"
-                else:
-                    ok = True
-    finally:
-        rc_rm, _, _ = runner(["podman", "volume", "rm", "-f", scratch_vol])
-        steps_log.append({"step": "volume_cleanup", "rc": rc_rm})
-
-    receipt = {
-        "database": database,
-        "backup_path": str(backup_path),
-        "scratch_volume": scratch_vol,
-        "network_isolated": True,
-        "ok": ok,
-        "error": error,
-        "ran_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "steps": steps_log,
-    }
-    if receipt_path is not None:
-        receipt_path = Path(receipt_path)
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    return receipt
+        record = json.loads(record_path(cid).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(record, dict) or record.get("pass") != PASS or record.get("change") != cid:
+        return {}
+    return record
 
 
-def rollback(database: str, backup_path: str, restore_cmd: list[str],
-             verify_cmd: list[str], *, runner=_default_runner) -> dict:
-    """Restore verified backup after a failed migration verify step (.8.4.3)."""
-    rc, out, err = runner(list(restore_cmd))
-    if rc != 0:
-        return {"ok": False, "database": database, "backup_path": str(backup_path),
-                "stage": "restore", "error": err.strip() or out.strip()}
-    rc_v, out_v, err_v = runner(list(verify_cmd))
-    if rc_v != 0:
-        return {"ok": False, "database": database, "backup_path": str(backup_path),
-                "stage": "verify_after_rollback", "error": err_v.strip() or out_v.strip()}
-    return {"ok": True, "database": database, "backup_path": str(backup_path), "stage": "restored"}
+# What a stage clears when it writes: the results of the stages after it, so a
+# retried stage never leaves a later stage reading an earlier attempt's result.
+# `stopped` is never cleared: migrate-finish needs it while any unit is down.
+LATER = {"backup": ("rehearse", "cutover"), "rehearse": ("cutover",)}
 
 
-def apply_and_verify(database: str, rehearse_receipt: dict, apply_cmd: list[str],
-                     verify_cmd: list[str], rollback_restore_cmd: list[str],
-                     backup_path: str, *, now: datetime | None = None,
-                     runner=_default_runner) -> dict:
-    """Apply live migration only when rehearsal passed and before 23:15 UTC (.8.4.3)."""
-    if not (rehearse_receipt or {}).get("ok"):
-        return {"ok": False, "exit_code": 1, "stage": "precondition",
-                "error": "rehearsal receipt is missing or failed; refusing live apply"}
-    cutoff = time_budget.check_migration_cutoff(now=now)
-    if not cutoff["ok"]:
-        return {"ok": False, "exit_code": time_budget.EX_CUTOFF, "stage": "cutoff",
-                "error": cutoff["reason"]}
-    rc, out, err = runner(list(apply_cmd))
-    if rc != 0:
-        rb = rollback(database, backup_path, rollback_restore_cmd, verify_cmd, runner=runner)
-        return {"ok": False, "exit_code": 1, "stage": "apply_failed_rolled_back",
-                "error": err.strip() or out.strip(), "rollback": rb}
-    rc_v, out_v, err_v = runner(list(verify_cmd))
-    if rc_v != 0:
-        rb = rollback(database, backup_path, rollback_restore_cmd, verify_cmd, runner=runner)
-        return {"ok": False, "exit_code": 1, "stage": "verify_failed_rolled_back",
-                "error": err_v.strip() or out_v.strip(), "rollback": rb}
-    return {"ok": True, "exit_code": 0, "stage": "verified", "database": database}
+def write_record(cid, **fields):
+    record = {**read_record(cid), **fields, "pass": PASS, "change": cid}
+    for key in LATER.get(fields.get("stage"), ()):
+        if key not in fields:
+            record.pop(key, None)
+    path = record_path(cid)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+    return record
 
 
-def check_deletion_guard(target: str, backup_receipt: dict | None) -> list[str]:
-    """Enforce backup + readback receipt before any deletion change (.8.6.1)."""
-    problems: list[str] = []
-    if not str(target or "").strip():
-        problems.append("deletion change is missing target volume/data identifier")
-    if not isinstance(backup_receipt, dict):
-        return problems + [f"deletion of {target!r} requires a backup receipt before deleting"]
-    if not backup_receipt.get("backup_ok"):
-        problems.append(f"deletion of {target!r} has no verified backup (backup_ok != true)")
-    if not backup_receipt.get("readback_ok"):
-        problems.append(f"deletion of {target!r} has no verified readback proof (readback_ok != true)")
-    if not str(backup_receipt.get("backup_path") or "").strip():
-        problems.append(f"deletion of {target!r} backup receipt is missing backup_path")
-    return problems
+def cutoff():
+    """Why a migration may not act now (23:15 UTC), or ''."""
+    res = time_budget.check_migration_cutoff()
+    return "" if res["ok"] else f"{res['reason']}; it moves in a later pass"
 
 
-def plan_target_formula(change: dict) -> str:
-    """Route migration class to marble-migration; everything else to marble-change (.8.4.4)."""
-    if str((change or {}).get("class") or "").strip() == "migration":
-        return "marble-migration"
-    return "marble-change"
+def values(section, key):
+    """The values of `key` in a unit section (`Key=v`, `Key = v`)."""
+    found = []
+    for line in section.splitlines():
+        name, eq, value = line.partition("=")
+        if eq and name.strip() == key:
+            found.append(value.strip())
+    return found
+
+
+def _body(section):
+    return [line for line in section.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+            and line.partition("=")[0].strip() not in ("Image", "Volume")]
+
+
+def _tag(image):
+    name = image.rsplit("/", 1)[-1]
+    return name.split("@", 1)[0].partition(":")[2].lower()
+
+
+def shape(before, after, database, paths):
+    """(what the migration moves, problems) for its commit.
+
+    before and after are `openclaw.quadlets` at origin/main and in the
+    worktree, paths the files the commit changes. The commit may change only
+    the database unit's Image= (to a fixed tag) and one data Volume= source
+    (to a volume that is not the old one, at the same mount and options)."""
+    problems = []
+    other = sorted(p for p in paths if p != QUADLETS and not p.startswith("docs/"))
+    if QUADLETS not in paths:
+        problems.append(f"the commit does not change {QUADLETS}")
+    if other:
+        problems.append(f"the commit changes more than {QUADLETS} and docs: {', '.join(other)}")
+    old, new = backup_gate.sections(before), backup_gate.sections(after)
+    if database not in old or database not in new:
+        return None, problems + [f"{database} is not a unit in {QUADLETS}"]
+    moved = sorted(u for u in set(old) | set(new) if old.get(u) != new.get(u))
+    if moved != [database]:
+        problems.append(f"the commit must change only {database}, and changes "
+                        f"{', '.join(moved) or 'no unit'}")
+    a, b = old[database], new[database]
+    if _body(a) != _body(b):
+        problems.append(f"the commit changes {database} beyond its Image= and Volume=")
+    images = values(a, "Image"), values(b, "Image")
+    if len(images[0]) != 1 or len(images[1]) != 1 or images[0] == images[1]:
+        problems.append(f"the commit does not move {database}'s one Image=")
+    elif _tag(images[1][0]) in FLOATING_TAGS:
+        problems.append(f"the new image {images[1][0]} floats; name the new major's tag")
+    volumes = values(a, "Volume"), values(b, "Volume")
+    pairs = [(x, y) for x, y in zip(*volumes) if x != y]
+    info = None
+    if len(volumes[0]) != len(volumes[1]) or len(pairs) != 1:
+        problems.append(f"the commit must point exactly one of {database}'s Volume= lines "
+                        "at a new volume")
+    else:
+        (src_a, _, rest_a), (src_b, _, rest_b) = (pairs[0][0].partition(":"),
+                                                  pairs[0][1].partition(":"))
+        if rest_a != rest_b or not rest_b:
+            problems.append(f"the new volume {src_b} must keep the mount and options {rest_a}")
+        if (not VOLUME_NAME.fullmatch(src_a) or not VOLUME_NAME.fullmatch(src_b)
+                or src_b.endswith(".volume") or src_a == src_b):
+            problems.append("the data Volume= must move from one named podman volume to a new "
+                            "one (letters, digits, _ . -; not a .volume unit)")
+        secrets = [v.split(",", 1)[0] for v in values(b, "Secret")
+                   if "target=POSTGRES_PASSWORD" in v]
+        if len(secrets) != 1:
+            problems.append(f"{database} has no POSTGRES_PASSWORD secret")
+        unsupported = [key for key in UNSUPPORTED if values(b, key)]
+        if any(v.split("=", 1)[0].strip() == "PGDATA" for v in values(b, "Environment")):
+            unsupported.append("Environment=PGDATA")
+        if unsupported:
+            problems.append(f"{database} sets {', '.join(unsupported)}; the migration lane copies "
+                            "a database the image runs as it ships, so move this one by hand")
+        containers = values(b, "ContainerName")
+        info = {"database": database,
+                "container": containers[0] if containers else database.rsplit(".", 1)[0],
+                "old_image": images[0][0] if images[0] else "",
+                "image": images[1][0] if images[1] else "",
+                "old_volume": src_a, "volume": src_b,
+                "mount": rest_b.split(":", 1)[0], "secret": secrets[0] if secrets else ""}
+    return (None if problems else info), problems
+
+
+def dependents(after, database):
+    """The units in `openclaw.quadlets` that depend on the database unit."""
+    name = database.rsplit(".", 1)[0]
+    found = set()
+    for unit, section in backup_gate.sections(after).items():
+        if unit == database:
+            continue
+        words = " ".join(v for key in DEPENDS for v in values(section, key)).split()
+        if database in words or f"{name}.service" in words:
+            found.add(unit)
+    return sorted(found)
+
+
+def on_main(cid, git):
+    """True when origin/main holds a commit of this change (its
+    `Marble-Change: <pass>/<cid>` line), False when not, None when git could
+    not tell. git is deploy.git."""
+    try:
+        git("fetch", "-q", "origin")
+        found = git("log", "--format=%H", "-F", f"--grep=Marble-Change: {PASS}/{cid}", "origin/main")
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+    return bool(found.strip())
+
+
+def host_json(args, timeout):
+    """Run marble/db-backup.py on the host; (receipt or None, error text)."""
+    proc = host(f"{DB_BACKUP} {' '.join(shlex.quote(a) for a in args)}", timeout=timeout)
+    out = proc.stdout.decode("utf-8", "replace").strip().splitlines()
+    err = proc.stderr.decode("utf-8", "replace").strip()
+    receipt = None
+    if out:
+        try:
+            receipt = json.loads(out[-1])
+        except ValueError:
+            receipt = None
+    if proc.returncode != 0 or not isinstance(receipt, dict):
+        return receipt if isinstance(receipt, dict) else None, (
+            err[-600:] or f"db-backup.py {args[0]} exited {proc.returncode}")
+    return receipt, ""
+
+
+def systemctl(verb, units, timeout=120):
+    """systemctl --user <verb> units on the host; '' or the error."""
+    if not units:
+        return ""
+    proc = host(f"systemctl --user {verb} {' '.join(shlex.quote(u) for u in units)}",
+                timeout=timeout)
+    if proc.returncode == 0:
+        return ""
+    return (proc.stderr.decode("utf-8", "replace").strip()[-400:]
+            or f"systemctl {verb} exited {proc.returncode}")
+
+
+def volume_exists(volume):
+    """True or False, or None when the host did not answer."""
+    proc = host(f"podman volume exists {shlex.quote(volume)}", timeout=30)
+    return {0: True, 1: False}.get(proc.returncode)

@@ -1,10 +1,25 @@
-# Native database/stateful migration expansion (home-manager-832c.8.4).
-# Plan expands migration-class changes into this 5-stage workflow:
-#   backup -> rehearse (--network none) -> apply (gated by 23:15 UTC cutoff)
-#   -> verify (health.py + DB query) -> rollback (runs only if verify fails).
+# One migration of a maintenance pass (ADR-0014, Forgejo #1109 and #1114). plan.py
+# sets migration-class changes aside in migrations.json, and the migrations step
+# fans out into this expansion for each, one at a time, after the pass's other
+# changes. A migration moves a PostgreSQL database to a new major on a new volume:
+#
+#   prepare   an isolated worktree at origin/main (assets/steps/prepare.py)
+#   apply     the maintainer commits the new Image= and the new data Volume=
+#   backup    a fresh logical backup, read back (assets/steps/migrate-backup.py)
+#   rehearse  that dump restored with the new image, --network none (migrate-rehearse.py)
+#   push      the change lane's gates, then the apps stop and the data is
+#             copied into the new volume, then the push (migrate-push.py)
+#   deploy    the new image starts on the new volume (deploy.py)
+#   settle    the units come up and the change's check passes (settle.py, health.py)
+#   undo      a failed settle reverts to the old image on the old volume (undo.py)
+#   finish    the apps run again whatever happened (migrate-finish.py)
+#
+# Each stage closes skipped when the one before it did not pass, and no stage
+# acts after 23:15 UTC (time_budget.check_migration_cutoff). The stages hand
+# each other their receipts through <pass>/<change>-migration.json.
 formula = "marble-migration"
 type = "expansion"
-description = "Stateful migration: verified backup, isolated rehearsal, cutoff-gated apply, verify, and rollback on failure"
+description = "One migration: back up, rehearse on a copy, copy into a new volume, deploy, settle, and go back to the old volume when the check fails"
 
 [requires]
 formula_compiler = ">=2.0.0"
@@ -21,54 +36,126 @@ database = ""
 check = ""
 
 [[template]]
-id = "{target}.backup"
-title = "Backup {change_id}: verified logical backup and readback for {database}"
-description = "Submit backup for {database} and verify receipt + readback before touching live state."
-metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-backup", "marble.change" = "{change_id}", "marble.database" = "{database}" }
-
-[[template]]
-id = "{target}.rehearse"
-title = "Rehearse {change_id}: isolated --network none migration test for {database}"
-description = "Restore backup into a scratch volume, run migration with --network none, and verify DB/app checks."
-needs = ["{target}.backup"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-rehearse", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+id = "{target}.prepare"
+title = "Prepare {change_id}: an isolated worktree at origin/main"
+description = "assets/steps/prepare.py: native gc worktree ensure with an exact-identity receipt"
+metadata = { "gc.run_target" = "runner", "marble.step" = "prepare", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 [[template]]
 id = "{target}.apply"
-title = "Apply {change_id}: {title} (gated by rehearsal pass and 23:15 UTC cutoff)"
-description = "Apply migration only when rehearsal passed and UTC time is before 23:15 (assets/time_budget.py migration-cutoff exits 78 after cutoff)."
-needs = ["{target}.rehearse"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-apply", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+title = "Apply {change_id}: {title}"
+needs = ["{target}.prepare"]
+metadata = { "gc.run_target" = "maintainer", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+description = """
+Make migration {change_id}: {title}
 
-[template.check]
-max_attempts = 1
+Plan: {plan}
 
-[template.check.check]
-mode = "exec"
-path = "assets/checks/migration-cutoff.py"
-timeout = "15s"
+The plan is a summary. If `/srv/marble/passes/{pass}/source.md` exists, read it first: it
+holds the words that this pass's changes come from, Tao's request or the pass's focus.
+Where it gives exact text for this change (lines in a code block, or values in backticks),
+write that text into the files word for word. The exact text wins over the plan.
+
+Files: {files}. Units: {units}. After this step, the pass deploys the change and runs
+its check on loving-kypris: `{check}`
+
+1. Read `/srv/marble/openclaw-config/AGENTS.md` (invariants + doc map) and open
+   only the relevant `docs/ARCHITECTURE.md` or `docs/runbooks/<service>.md`.
+2. Find the worktree path in the prepare step's `marble.worktree_path` metadata.
+   If the prepare step did not close with `gc.outcome=pass`, or has no
+   `marble.worktree_path`, stop: make no commit anywhere and close this bead with
+   `gc.outcome=skipped` and the reason. Never use a worktree another pass left.
+   Make the change there, in the files above. Update `AGENTS.md`, `docs/ARCHITECTURE.md`,
+   or the matching `docs/runbooks/<service>.md` when the change alters what it says.
+   Never edit the shared clone for this change.
+
+   This is a migration of `{database}`: in `openclaw.quadlets` change only that
+   unit's `Image=` and its data `Volume=`, and nothing else in any unit. Set
+   `Image=` to the new major's fixed tag (for example `docker.io/library/postgres:20`,
+   never `latest`), and point the data `Volume=` at a new volume named for that
+   major, with the same mount path and options (for example
+   `openclaw_miniflux_db_data_pg19:/var/lib/postgresql:Z` becomes
+   `openclaw_miniflux_db_data_pg20:/var/lib/postgresql:Z`). Don't create the
+   volume or copy data: the next steps back the database up, rehearse the new
+   image on a copy and copy the data into the new volume themselves. You may
+   also update the docs that name the old major or volume.
+3. Commit it there as one commit: `git -C <worktree path> add <files>` and
+   `git -C <worktree path> commit -m '<type>(<scope>): <what changed>' -m '<the plan>' -m 'Marble-Change: {pass}/{change_id}'`.
+   Each `-m` is its own paragraph, so the plan reaches the commit body and the
+   `Marble-Change` line stays a line of its own. Git is set up as Marble. Write
+   an imperative subject line. Keep the plan's words: the body carries the same plan the Report prints
+   under this change. Keep the
+   `Marble-Change` line exactly as it is: the next step
+   deploys only commits that carry it. Don't push, deploy or restart anything: the next
+   step deploys, and the settle step after it checks that the units came up.
+
+If the change can't be made safely, make no commit and close this bead with
+`gc.outcome=skipped` and the reason. Otherwise close it with `gc.outcome=pass`.
+"""
 
 [[template]]
-id = "{target}.verify"
-title = "Verify {change_id}: health check and DB verification for {database}"
-description = "Run shared assets/checks/health.py plus DB-specific verification query: {check}"
+id = "{target}.backup"
+title = "Back up {change_id}: a fresh logical backup of {database}, read back"
+description = "assets/steps/migrate-backup.py: check the commit's shape, back every database up, read {database}'s artifacts back against the manifest."
 needs = ["{target}.apply"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-verify", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-backup", "marble.change" = "{change_id}", "marble.database" = "{database}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+[[template]]
+id = "{target}.rehearse"
+title = "Rehearse {change_id}: restore {database} with the new image, --network none"
+description = "assets/steps/migrate-rehearse.py: restore the backup into a scratch volume with the new image and compare rows and tables."
+needs = ["{target}.backup"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-rehearse", "marble.change" = "{change_id}", "marble.database" = "{database}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+[[template]]
+id = "{target}.push"
+title = "Push {change_id}: copy {database} into its new volume, then push"
+description = "assets/steps/migrate-push.py: the change lane's gates, then stop the apps, copy the data into the new volume and push; the deploy step installs it."
+needs = ["{target}.rehearse"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-push", "marble.change" = "{change_id}", "marble.database" = "{database}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+[[template]]
+id = "{target}.deploy"
+title = "Deploy {change_id}: {title}"
+description = "assets/steps/deploy.py: install what the push step pushed; the settle step checks it."
+needs = ["{target}.push"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "deploy", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
+
+# The settle step is the only check of a change. Deploy records the units it
+# restarted in its metadata; this step's iteration hands them to one shared
+# script, and Gas City runs that script after each iteration until it passes,
+# so a unit that needs longer than a restart to be ready gets another attempt
+# instead of failing the change (ticket home-manager-832c.5.4).
+[[template]]
+id = "{target}.settle"
+title = "Settle {change_id}: the units the deploy restarted come up"
+description = "assets/steps/settle.py, then assets/checks/health.py: the restarted units and the change's check."
+needs = ["{target}.deploy"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "settle", "marble.change" = "{change_id}" }
 
 [template.check]
-max_attempts = 6
+max_attempts = 10
 
 [template.check.check]
 mode = "exec"
 path = "assets/checks/health.py"
 timeout = "60s"
 
+# The undo step is what a failed settle leads to (ticket home-manager-832c.5.5):
+# it reverts the change's commits on main, puts the old version back with the
+# same restart set, and hands the restored units to the same health script,
+# over its own bounded attempts. `needs` waits for the settle step to close and
+# not to pass, so a failed settle still runs the undo; a passed settle closes
+# the undo skipped, and the check passes without spending an attempt. For a
+# migration the revert names the old image and the old volume again: the
+# migration never wrote that volume, so the database comes back as it was
+# when its apps stopped for the copy.
 [[template]]
-id = "{target}.rollback"
-title = "Rollback {change_id}: restore {database} backup if verify failed"
-description = "Runs only when verify failed; restores verified backup and proves health."
-needs = ["{target}.verify"]
-metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-rollback", "marble.change" = "{change_id}", "marble.database" = "{database}" }
+id = "{target}.undo"
+title = "Undo {change_id}: prove the old version healthy again"
+description = "assets/steps/undo.py, then assets/checks/health.py: revert the change, put the old version back, check it."
+needs = ["{target}.settle"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "undo", "marble.change" = "{change_id}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }
 
 [template.check]
 max_attempts = 5
@@ -77,3 +164,10 @@ max_attempts = 5
 mode = "exec"
 path = "assets/checks/health.py"
 timeout = "60s"
+
+[[template]]
+id = "{target}.finish"
+title = "Finish {change_id}: {database}'s apps run again"
+description = "assets/steps/migrate-finish.py: start the units the push step stopped, and remove the new volume when the commit never reached main."
+needs = ["{target}.undo"]
+metadata = { "gc.run_target" = "runner", "marble.step" = "migrate-finish", "marble.change" = "{change_id}", "marble.database" = "{database}", "marble.worktree_bead" = "{pass}/{target}.apply", "marble.worktree_receipt" = "{pass}/{target}.apply", "marble.worktree_pass" = "{pass}" }

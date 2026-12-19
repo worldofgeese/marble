@@ -4,7 +4,9 @@
 plan.py sets each migration aside in migrations.json and fans out the rest to
 marble-change; this step's gc.output_json feeds formulas/marble-migration.toml
 for each migration, one at a time. Like plan.py it makes verify wait for its
-fan-out before it closes. It holds no policy: the classify check passed every
+fan-out before it closes. It hands on nothing unless migrations-wait.py made it
+wait for the pass's changes (migrations-wait.json): Gas City runs this step
+once migrations-wait closes, whether it passed or failed. It holds no policy: the classify check passed every
 migration it hands on."""
 import importlib.util
 import json
@@ -32,6 +34,14 @@ def main():
     except (OSError, ValueError, AttributeError) as e:
         done("fail", f"{plan.MIGRATIONS} is not readable: {e}")
     if migrations:
+        try:
+            waited = json.loads((PASS_DIR / "migrations-wait.json").read_text()).get("ok") is True
+        except (OSError, ValueError, AttributeError):
+            waited = False
+        if not waited:
+            done("fail", f"{len(migrations)} migrations wait: migrations-wait did not make them wait for "
+                 "this pass's changes, so none runs.",
+                 {"marble.migrations": 0, "gc.output_json": json.dumps({"migrations": []})})
         try:
             plan.verify_after_fanout()
         except (RuntimeError, subprocess.SubprocessError, ValueError) as e:

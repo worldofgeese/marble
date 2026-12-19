@@ -188,6 +188,31 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(self.record()["result"], "skipped")
         self.assertEqual(self.pushes(), [])
 
+    def test_before_push_runs_after_the_gates_and_its_refusal_stops_the_push(self):
+        seen = []
+        def hook(paths, units, restart):
+            seen.append((paths, units, restart, len(self.pushes())))
+            return "the copy failed"
+        with self.assertRaises(Done) as caught:
+            deploy.push_main(before_push=hook)
+        self.assertEqual(caught.exception.outcome, "fail")
+        self.assertIn("not deployed: the copy failed", caught.exception.summary)
+        self.assertEqual(seen, [(["AGENTS.md"], ["radicale.service"], ["radicale.service"], 0)])
+        self.assertEqual(self.pushes(), [])
+        self.assertEqual(self.record()["result"], "failed")
+
+    def test_a_guarded_change_never_reaches_before_push(self):
+        with mock.patch.object(deploy, "guard_violations", return_value=["deletes the test t"]), \
+             self.assertRaises(Done) as caught:
+            deploy.push_main(before_push=lambda *a: self.fail("the hook ran"))
+        self.assertEqual(caught.exception.outcome, "skipped")
+
+    def test_a_before_push_that_passes_lets_the_push_go(self):
+        with self.assertRaises(Done) as caught:
+            deploy.push_main(before_push=lambda *a: "")
+        self.assertEqual(caught.exception.outcome, "pass")
+        self.assertEqual(len(self.pushes()), 1)
+
     # -- the deploy step ---------------------------------------------------
 
     def test_the_deploy_step_installs_the_recorded_push_and_never_pushes(self):
