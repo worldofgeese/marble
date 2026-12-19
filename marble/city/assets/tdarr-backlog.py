@@ -1475,7 +1475,7 @@ def recovery_service_status(path, kind, now):
     if type(observed) is not int or observed <= 0 or observed > now + 60:
         raise ValueError("invalid observation time")
     if kind == "search":
-        allowed = {"allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
+        allowed = {"active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
                    "no-eligible-episode", "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
         if data.get("outcome") not in allowed:
             raise ValueError("invalid search outcome")
@@ -1495,11 +1495,11 @@ def recovery_service_status(path, kind, now):
 def search_accounting_status(path, now):
     """Display the last ledger observation without contacting a manager."""
     data = json.loads(path.read_text())
-    counts = ("observed_at", "searches_today", "daily_limit", "searches_total",
+    counts = ("observed_at", "searches_today", "searches_total",
               "distinct_operations", "active_operations")
     if any(type(data.get(k)) is not int or data[k] < 0 for k in counts) \
-            or not 0 < data["observed_at"] <= now + 60 or data["daily_limit"] != 5 \
-            or data["searches_today"] > 5 or not isinstance(data.get("latest_outcomes"), dict) \
+            or not 0 < data["observed_at"] <= now + 60 or data["daily_limit"] is not None \
+            or data["searches_today"] > data["searches_total"] or not isinstance(data.get("latest_outcomes"), dict) \
             or any(type(v) is not int or v < 0 for v in data["latest_outcomes"].values()) \
             or sum(data["latest_outcomes"].values()) != data["distinct_operations"]:
         raise ValueError("invalid search accounting")
@@ -1510,10 +1510,9 @@ def search_accounting_status(path, now):
         if type(value) is not int or value <= 0:
             raise ValueError("invalid search accounting time")
         return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
-    return (f"search ledger: {data['searches_today']}/5 today, {data['searches_total']} submissions, "
+    return (f"{data['searches_today']} searches today, {data['searches_total']} submissions, "
             f"{data['distinct_operations']} operations, {data['active_operations']} active; "
             f"outcomes {json.dumps(data['latest_outcomes'], sort_keys=True)}; "
-            f"allowance available {timestamp('allowance_available_at')}; "
             f"next cooldown end {timestamp('next_cooldown_end')}; "
             f"observed {max(0, now - data['observed_at'])} seconds ago")
 

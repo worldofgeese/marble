@@ -1,8 +1,8 @@
-# One protected interactive episode search at most. The shared ledger limits
-# all applications to five searches per Copenhagen day and one active operation.
+# Check for the next eligible title when the previous search finishes.
+# Mother locks the operation and checks storage, playback and prior results.
 [order]
-description = "Run a bounded Tdarr recovery search"
+description = "Look for a better copy of the next eligible film or episode"
 trigger = "cooldown"
-interval = "1h"
+interval = "1m"
 exec = "assets/tdarr-recovery-search.py"
 timeout = "3700s"

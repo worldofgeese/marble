@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run at most one protected, budgeted Tdarr recovery search on Mother."""
+"""Run at most one protected Tdarr recovery search on Mother."""
 import json
 import os
 from pathlib import Path
@@ -9,12 +9,12 @@ import tempfile
 import time
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-reasons-affd489/"
+RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a4f701a/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
-ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-accounting-3c5f67a/"
+ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-a4f701a/"
               "tdarr/acquisition/recovery_search_status.py")
-OUTCOMES = {"allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
+OUTCOMES = {"active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
             "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
 
 
@@ -58,11 +58,11 @@ def accounting():
     if result.returncode:
         raise ValueError("search accounting unavailable")
     data = json.loads(result.stdout)
-    counts = ("observed_at", "searches_today", "daily_limit", "searches_total",
+    counts = ("observed_at", "searches_today", "searches_total",
               "distinct_operations", "active_operations")
-    if set(data) != set(counts) | {"latest_outcomes", "allowance_available_at", "next_cooldown_end"} \
+    if set(data) != set(counts) | {"daily_limit", "latest_outcomes", "allowance_available_at", "next_cooldown_end"} \
             or any(type(data[k]) is not int or data[k] < 0 for k in counts) \
-            or data["daily_limit"] != 5 or data["searches_today"] > 5 \
+            or data["daily_limit"] is not None or data["searches_today"] > data["searches_total"] \
             or not isinstance(data["latest_outcomes"], dict) \
             or any(k not in {"pending", "search-refresh-pending", "interactive-ready", "unknown",
                              "blocked", "no-acceptable-release", "grab-pending", "grab-submitted",

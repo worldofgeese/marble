@@ -2324,13 +2324,13 @@ class GateScript(unittest.TestCase):
 
 class SearchAccountingStatusTests(unittest.TestCase):
     def test_status_uses_cached_counts_and_rejects_inconsistent_totals(self):
-        data = {"observed_at": 100, "searches_today": 5, "daily_limit": 5, "searches_total": 7,
+        data = {"observed_at": 100, "searches_today": 6, "daily_limit": None, "searches_total": 7,
                 "distinct_operations": 6, "active_operations": 0, "latest_outcomes": {"blocked": 6},
                 "allowance_available_at": 200, "next_cooldown_end": None}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "accounting.json"
             path.write_text(json.dumps(data))
-            self.assertIn("5/5 today", script.search_accounting_status(path, 110))
+            self.assertIn("6 searches today", script.search_accounting_status(path, 110))
             path.write_text(json.dumps(dict(data, distinct_operations=2)))
             with self.assertRaises(ValueError):
                 script.search_accounting_status(path, 110)

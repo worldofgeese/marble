@@ -22,7 +22,7 @@ class SearchServiceTests(unittest.TestCase):
         run = MODULE["run"]
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no-eligible-item\n", "")) as call:
             self.assertEqual(run(), "no-eligible-item")
-            self.assertIn("search-reasons-affd489", call.call_args.args[0][-1])
+            self.assertIn("search-a4f701a", call.call_args.args[0][-1])
 
     def test_unrecognized_or_failed_result_is_held(self):
         run = MODULE["run"]
@@ -42,7 +42,7 @@ class SearchServiceTests(unittest.TestCase):
             self.assertEqual(json.loads(state.read_text()), data)
 
     def test_accounting_rejects_bad_counts_and_preserves_outcome(self):
-        data = {"observed_at": 100, "searches_today": 5, "daily_limit": 5, "searches_total": 7,
+        data = {"observed_at": 100, "searches_today": 6, "daily_limit": None, "searches_total": 7,
                 "distinct_operations": 6, "active_operations": 0, "latest_outcomes": {"blocked": 6},
                 "allowance_available_at": 200, "next_cooldown_end": None}
         with tempfile.TemporaryDirectory() as directory:
@@ -52,7 +52,7 @@ class SearchServiceTests(unittest.TestCase):
                 call.return_value = subprocess.CompletedProcess([], 0, json.dumps(data), "")
                 self.assertEqual(MODULE["accounting"](), data)
                 self.assertEqual(json.loads(state.with_suffix(".accounting.json").read_text()), data)
-                call.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(data, searches_today=6)), "")
+                call.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(data, searches_today=8)), "")
                 with self.assertRaises(ValueError):
                     MODULE["accounting"]()
                 self.assertEqual(json.loads(state.with_suffix(".accounting.json").read_text()), data)
