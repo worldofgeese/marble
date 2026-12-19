@@ -22,6 +22,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import scorecard
 import unit_claims
 from marble_core.domain import owner_keep
 import workflows as wf
@@ -45,6 +46,7 @@ FREE = "opencode/deepseek-v4.1-flash-free"
 GO_BLOCK = timedelta(hours=5)  # Go's shortest window is 5 hours
 INTERVAL = timedelta(minutes=55)  # hourly, with room for the order's cadence
 EARLY_GAP = timedelta(minutes=10)  # an early round never follows a round this closely
+WEEKLY = "weekly: send Tao the scorecard"  # Sunday from 18:00 UTC (#1111)
 TIME_LIMIT = timedelta(minutes=40)
 ROUNDS_READ = 6  # spec #1104 §8 build defaults
 RISE = 3  # a log pattern rises sharply at 3 times its weekly rate (§8)
@@ -58,7 +60,7 @@ PRE_UPDATE = (22, 23)  # UTC hours: after db-logical-backup 21:40, before podman
 START_PASS_MAX = 3  # passes the shepherd may start in 24 hours (#1110)
 PASS_FORMULAS = ("maintenance-pass", "pre-update-pass", "post-update-pass", "marble-request")
 TOPGRADE_TAIL = 12  # lines of a failed topgrade's output in the digest
-RESERVE = 3200  # header, scorecard, owner-keep and earlier rounds
+RESERVE = 3200  # header, owner-keep and earlier rounds
 HISTORY_CHARS = 2000
 SSH_TIMEOUT = 30
 STARTED, REASON, MODEL, WAITS = ("marble.round_started", "marble.round_reason",
@@ -181,6 +183,8 @@ def due(now, beads, boot=None):
     if not beads:
         return "first round"
     last = started_at(beads[-1]) or now - INTERVAL
+    if now - last >= EARLY_GAP and scorecard.weekly_due(now):
+        return WEEKLY
     if now - last >= INTERVAL:
         return "hourly"
     if now - last < EARLY_GAP:
@@ -469,15 +473,16 @@ def history(beads):
     return "\n".join(lines) or "no earlier rounds"
 
 
-SECTIONS = (("Failures since the last round", failures, 2000),
+SECTIONS = (("Failures since the last round", failures, 1800),
             ("New or rising log patterns", lambda s, n: log_patterns(n), 1400),
-            ("Machines, topgrade and the fleet", machines, 1500),
+            ("Machines, topgrade and the fleet", machines, 1300),
             ("Changes deployed and reverted", changes, 1000),
             ("Claims and running agents", work, 800),
-            ("Passes", passes, 1200),
-            ("Tdarr", tdarr, 1400),
-            ("What the last pass found", last_pass, 1600),
-            ("Marble itself", marble_itself, 1500))
+            ("Passes", passes, 1100),
+            ("Tdarr", tdarr, 1100),
+            ("What the last pass found", last_pass, 1300),
+            ("Marble itself", marble_itself, 1300),
+            ("Scorecard this week", lambda s, n: (scorecard.card(n, run), []), 1400))
 
 
 def digest(now, since, beads, reason, model):
@@ -488,7 +493,6 @@ def digest(now, since, beads, reason, model):
         text, units = safe(fn, since, now)
         involved += units
         parts.append(f"## {title}\n{clip(text, cap)}")
-    parts.append("## Scorecard this week\nnot built yet (#1111)")
     kept = keeps(involved)
     if kept:
         parts.append(f"## Owner-keep markers on these units (never remove)\n{clip(kept, 800)}")
@@ -512,6 +516,8 @@ def start_round(now):
                              "-l", LABEL, "--metadata", json.dumps(meta), "-d", text, "--json"))
     bead_id = (created[0] if isinstance(created, list) else created)["id"]
     run("gc", "sling", AGENT, bead_id)
+    if reason == WEEKLY:
+        scorecard.mark_week(now, run)  # the round has the card; next week compares with these numbers
     return f"round {bead_id} ({reason}) on {model}, digest {len(text)} chars"
 
 

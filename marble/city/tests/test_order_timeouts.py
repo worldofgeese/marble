@@ -54,7 +54,7 @@ def script_orders():
     for path in sorted((CITY / "orders").glob("*.toml")):
         order = tomllib.loads(path.read_text())["order"]
         if order.get("exec"):
-            found.append((path.name, CITY / order["exec"], seconds(order["timeout"]),
+            found.append((path.name, CITY / shlex.split(order["exec"])[0], seconds(order["timeout"]),
                           "ORDER_TIMEOUT"))
         if order.get("check"):
             script = next(a for a in shlex.split(order["check"]) if a.endswith(".py"))

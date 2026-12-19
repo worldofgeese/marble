@@ -1,0 +1,11 @@
+# Marble's weekly scorecard (#1111, spec #1104 section 1): reads Atuin and
+# Atuin Threads over ssh on the fleet and den's commits, the slow parts the
+# shepherd's digest cannot wait for. The digest carries the card every round;
+# the shepherd's Sunday evening round sends it to Tao.
+[order]
+description = "Refresh the slow parts of Marble's weekly scorecard (Atuin, den commits)"
+trigger = "cooldown"
+interval = "6h"
+exec = "assets/scorecard.py --refresh"
+timeout = "300s"
+schema = 1

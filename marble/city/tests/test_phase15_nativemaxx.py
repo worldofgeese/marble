@@ -4,9 +4,6 @@ import unittest
 from pathlib import Path
 
 CITY = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("render_tapestry", CITY / "assets" / "steps" / "render-tapestry.py")
-tapestry = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tapestry)
 
 
 class Phase15NativemaxxTest(unittest.TestCase):
@@ -15,7 +12,6 @@ class Phase15NativemaxxTest(unittest.TestCase):
             "marble-dominion-patrol.toml",
             "marble-chaos-drill.toml",
             "marble-ab-evolve.toml",
-            "marble-sunday-tapestry.toml",
             "marble-gascity-nativemaxx.toml",
         ):
             data = tomllib.loads((CITY / "formulas" / name).read_text())
@@ -29,7 +25,6 @@ class Phase15NativemaxxTest(unittest.TestCase):
         for order_name in (
             "dominion-patrol.toml",
             "chaos-drill.toml",
-            "sunday-tapestry.toml",
             "gascity-nativemaxx.toml",
         ):
             data = tomllib.loads((CITY / "orders" / order_name).read_text())
@@ -37,20 +32,6 @@ class Phase15NativemaxxTest(unittest.TestCase):
             formula = order.get("formula")
             self.assertTrue(formula, f"{order_name} should dispatch a native formula")
             self.assertTrue((CITY / "formulas" / f"{formula}.toml").exists(), f"missing formula {formula}")
-
-    def test_render_tapestry_svg(self):
-        svg = tapestry.render_svg(
-            [{"host": "loving-kypris", "os": "linux", "role": "marble-home", "status": "ok"},
-             {"host": "desktop-6071t21", "os": "windows", "role": "workstation", "status": "warn"}],
-            stats={"passes": 14, "fixes": 6, "drills": 1},
-            generated_at="2026-12-06 20:00 UTC",
-        )
-        self.assertTrue(svg.startswith("<svg "))
-        self.assertIn("loving-kypris", svg)
-        self.assertIn("desktop-6071t21", svg)
-        self.assertIn("Passes: 14", svg)
-
-
 
     def test_telegram_relay_extracts_safe_state_photo_paths(self):
         import importlib.util, tempfile

@@ -195,14 +195,14 @@ class TestFormulaStepWiring(unittest.TestCase):
 
     def test_every_order_exec_target_exists_and_is_executable(self):
         """Every orders/*.toml exec script must exist and have the executable bit set."""
-        import os, tomllib
+        import os, shlex, tomllib
         bad = []
         for path in sorted((CITY_DIR / "orders").glob("*.toml")):
             data = tomllib.loads(path.read_text())
             ex = (data.get("order") or {}).get("exec")
             if not ex:
                 continue
-            target = CITY_DIR / ex
+            target = CITY_DIR / shlex.split(ex)[0]
             if not target.exists():
                 bad.append(f"{path.name}: missing {ex}")
             elif not os.access(target, os.X_OK):

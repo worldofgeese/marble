@@ -1,6 +1,0 @@
-[order]
-description = "Sunday evening Living Tapestry Homelab Weather Map & Zine (native Gas City formula)"
-trigger = "cron"
-schedule = "0 20 * * 0"
-formula = "marble-sunday-tapestry"
-schema = 1

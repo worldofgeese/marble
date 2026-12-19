@@ -109,6 +109,11 @@ class Base(unittest.TestCase):
             p = mock.patch.object(sh, name, value)
             p.start()
             self.addCleanup(p.stop)
+        for name, value in {"STATE_DIR": state, "STATE": state / "scorecard.json",
+                            "PASSES": self.tmp / "passes", "CLONE": self.tmp / "clone"}.items():
+            p = mock.patch.object(sh.scorecard, name, value)
+            p.start()
+            self.addCleanup(p.stop)
         p = mock.patch.object(sh.unit_claims, "live", lambda now: [])
         p.start()
         self.addCleanup(p.stop)
@@ -184,7 +189,7 @@ class RoundTest(Base):
         self.assertLessEqual(len(text), sh.DIGEST_CHARS)
         for want in ("jellyfin failed", "failed now on host --user: jellyfin.service",
                      "new: new.service", "new: libpod-conmon-*.scope logged 2 errors", "rising: loud.service", "REVERT abc123",
-                     "sessions running: fault", "city config matches", "not built yet (#1111)",
+                     "sessions running: fault", "city config matches", "## Scorecard this week\n", "1. Tao noticed first",
                      "jellyfin.container: keeps Image", "ma-0 (", "ma-0 saw nothing"):
             self.assertIn(want, text)
 
