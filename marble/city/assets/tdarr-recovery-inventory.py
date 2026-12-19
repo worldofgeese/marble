@@ -9,7 +9,9 @@ import tempfile
 
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
 REMOTE = f'timeout --kill-after=5 900 python3 -B "{ROOT}/run_recovery_inventory.py"'
-PROBE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/probe_recovery_inventory.py"'
+PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'
+PROBE = (f'timeout --kill-after=5 140 python3 -B "{PROBE_SCRIPT}" '
+         '--inventory-root /volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73')
 INTAKE = f'timeout --kill-after=5 140 python3 -B "{ROOT}/intake_observer.py"'
 STATE = Path(os.environ.get("MARBLE_TDARR_INVENTORY_STATE") or
              "/srv/marble/state/tdarr-recovery-inventory.json")
