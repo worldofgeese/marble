@@ -1492,6 +1492,32 @@ def recovery_service_status(path, kind, now):
     return f"{kind}: {value}; observed {max(0, now - observed)} seconds ago"
 
 
+def search_accounting_status(path, now):
+    """Display the last ledger observation without contacting a manager."""
+    data = json.loads(path.read_text())
+    counts = ("observed_at", "searches_today", "daily_limit", "searches_total",
+              "distinct_operations", "active_operations")
+    if any(type(data.get(k)) is not int or data[k] < 0 for k in counts) \
+            or not 0 < data["observed_at"] <= now + 60 or data["daily_limit"] != 5 \
+            or data["searches_today"] > 5 or not isinstance(data.get("latest_outcomes"), dict) \
+            or any(type(v) is not int or v < 0 for v in data["latest_outcomes"].values()) \
+            or sum(data["latest_outcomes"].values()) != data["distinct_operations"]:
+        raise ValueError("invalid search accounting")
+    def timestamp(key):
+        value = data.get(key)
+        if value is None:
+            return "none"
+        if type(value) is not int or value <= 0:
+            raise ValueError("invalid search accounting time")
+        return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="seconds")
+    return (f"search ledger: {data['searches_today']}/5 today, {data['searches_total']} submissions, "
+            f"{data['distinct_operations']} operations, {data['active_operations']} active; "
+            f"outcomes {json.dumps(data['latest_outcomes'], sort_keys=True)}; "
+            f"allowance available {timestamp('allowance_available_at')}; "
+            f"next cooldown end {timestamp('next_cooldown_end')}; "
+            f"observed {max(0, now - data['observed_at'])} seconds ago")
+
+
 def do_status(now):
     entries = load_backlog()
     if entries is None:
@@ -1547,6 +1573,11 @@ def do_status(now):
             print(recovery_service_status(inventory["STATE"].parent / filename, kind, int(now.timestamp())))
         except (OSError, ValueError, KeyError, TypeError, UnboundLocalError):
             print(f"{kind}: no valid scheduled observation")
+    try:
+        print(search_accounting_status(inventory["STATE"].parent / "tdarr-recovery-search.accounting.json",
+                                       int(now.timestamp())))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, UnboundLocalError):
+        print("search ledger: no valid scheduled observation")
     return 0
 
 

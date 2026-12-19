@@ -12,6 +12,8 @@ STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
 RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/fresh-probe-search-0b9abf0/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
+ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-accounting-3c5f67a/"
+              "tdarr/acquisition/recovery_search_status.py")
 OUTCOMES = {"allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
             "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
 
@@ -29,19 +31,47 @@ def run(inspect=False):
     return outcome
 
 
-def save(outcome):
-    data = {"observed_at": int(time.time()), "outcome": outcome}
-    fd, tmp = tempfile.mkstemp(dir=STATE.parent, prefix=".tdarr-search-")
+def write_state(path, data):
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tdarr-search-")
     try:
         with os.fdopen(fd, "w") as stream:
             json.dump(data, stream, sort_keys=True)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, STATE)
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def save(outcome):
+    data = {"observed_at": int(time.time()), "outcome": outcome}
+    write_state(STATE, data)
+    return data
+
+
+def accounting():
+    command = f'timeout --kill-after=5 60 python3 -B "{ACCOUNTING}"'
+    result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
+                            capture_output=True, text=True, timeout=75)
+    if result.returncode:
+        raise ValueError("search accounting unavailable")
+    data = json.loads(result.stdout)
+    counts = ("observed_at", "searches_today", "daily_limit", "searches_total",
+              "distinct_operations", "active_operations")
+    if set(data) != set(counts) | {"latest_outcomes", "allowance_available_at", "next_cooldown_end"} \
+            or any(type(data[k]) is not int or data[k] < 0 for k in counts) \
+            or data["daily_limit"] != 5 or data["searches_today"] > 5 \
+            or not isinstance(data["latest_outcomes"], dict) \
+            or any(k not in {"pending", "search-refresh-pending", "interactive-ready", "unknown",
+                             "blocked", "no-acceptable-release", "grab-pending", "grab-submitted",
+                             "grab-unknown", "verified-restoration", "rejected-release", "resolved"}
+                   or type(v) is not int or v < 0 for k, v in data["latest_outcomes"].items()) \
+            or any(data[k] is not None and (type(data[k]) is not int or data[k] <= 0)
+                   for k in ("allowance_available_at", "next_cooldown_end")):
+        raise ValueError("invalid search accounting")
+    write_state(STATE.with_suffix(".accounting.json"), data)
     return data
 
 
@@ -51,7 +81,12 @@ def main(args):
     elif args == ["--inspect"]:
         print(run(inspect=True))
     elif not args:
-        print(json.dumps(save(run()), sort_keys=True))
+        outcome = save(run())
+        try:
+            accounting()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print("tdarr search accounting unavailable; previous observation retained", file=sys.stderr)
+        print(json.dumps(outcome, sort_keys=True))
     else:
         raise ValueError("unexpected arguments")
 
