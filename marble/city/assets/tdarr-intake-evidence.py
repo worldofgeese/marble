@@ -16,7 +16,7 @@ STATUSES = {"stability-pending", "review-required", "duplicate-review", "awaitin
 
 def run():
     command = (f'd=$(realpath "{ROOT}"); timeout --kill-after=5 1100 python3 -B '
-               f'"$d/intake-269af5b/tdarr/acquisition/intake_evidence.py" --intake-root {INTAKE} --state-root "$d/intake-evidence-463826d/state"')
+               f'"$d/intake-b19e927/tdarr/acquisition/intake_evidence.py" --intake-root {INTAKE} --state-root "$d/intake-evidence-463826d/state"')
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
                             capture_output=True, text=True, timeout=1150)
     if result.returncode:

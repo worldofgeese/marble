@@ -21,7 +21,7 @@ class IntakeServiceTests(unittest.TestCase):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(data), "")) as call:
             self.assertEqual(MODULE["run"](), data)
             self.assertIn("intake-evidence-463826d/state", call.call_args.args[0][-1])
-            self.assertIn("intake-269af5b/", call.call_args.args[0][-1])
+            self.assertIn("intake-b19e927/", call.call_args.args[0][-1])
 
     def test_bad_or_private_output_is_rejected(self):
         for data in ({"run": {"unknown": 1}, "coverage": {}},
