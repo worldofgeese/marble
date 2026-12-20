@@ -388,6 +388,23 @@ def run_group(argv, timeout, **kwargs):
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
+def step_result(stdout):
+    """The step's result: its last non-blank stdout line, read as JSON with an
+    outcome. done() prints the result as one line and exits, so a note that a
+    step or a child process printed to stdout before it does not hide the
+    result. None when that line is not a result."""
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        result = json.loads(lines[-1])
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or result.get("outcome") not in ("pass", "fail", "skipped"):
+        return None
+    return result
+
+
 def failed(summary, transient, reason):
     """A fail result run-step makes itself, with its gc.failure_class."""
     return {"outcome": "fail", "summary": summary, "metadata": failure_meta(transient, reason)}
@@ -408,12 +425,10 @@ def run(step, env, pass_dir):
         # did not answer in time. Its own retry policy bounds the attempts.
         return failed(f"Step {step} timed out after {STEP_TIMEOUT}s.", True, "step_timeout")
     (pass_dir / f"{step}.stderr").write_text(proc.stderr)
-    try:
-        result = json.loads(proc.stdout)
-        if not isinstance(result, dict) or result.get("outcome") not in ("pass", "fail", "skipped"):
-            raise ValueError("no outcome")
-    except ValueError:
-        last = (proc.stderr.strip().splitlines() or ["no output"])[-1][:300]
+    result = step_result(proc.stdout)
+    if result is None:
+        last = (proc.stderr.strip().splitlines() or proc.stdout.strip().splitlines()
+                or ["no output"])[-1][:300]
         return failed(f"Step {step} exited {proc.returncode} without a result: {last}",
                       failure_class(proc.returncode) == TRANSIENT, f"no_result_exit_{proc.returncode}")
     if proc.returncode != 0:

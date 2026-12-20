@@ -90,5 +90,22 @@ class RunStepFailureClass(unittest.TestCase):
         self.assertEqual(result, {"outcome": "pass", "summary": "ok"})
 
 
+    def test_a_note_before_the_result_does_not_hide_it(self):
+        # undo.py printed "undo: another agent claimed ..." to stdout before
+        # done(); the runner read the whole stdout as JSON and failed a
+        # finished undo as "exited 0 without a result: no output" (gcg-432129).
+        result = self.run_step("import json\n"
+                               "print('undo: another agent claimed x; reverting this change first')\n"
+                               "print(json.dumps({'outcome': 'pass', 'summary': 'ok'}))\n")
+        self.assertEqual(result, {"outcome": "pass", "summary": "ok"})
+
+    def test_only_the_last_line_is_the_result(self):
+        result = self.run_step("import json\n"
+                               "print(json.dumps({'outcome': 'pass', 'summary': 'ok'}))\n"
+                               "print('then it went on')\n")
+        self.assert_class(result, "hard", "no_result_exit_0")
+        self.assertIn("then it went on", result["summary"])
+
+
 if __name__ == "__main__":
     unittest.main()

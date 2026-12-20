@@ -255,7 +255,8 @@ def main():
             except unit_claims.ClaimError as e:
                 return done("fail", f"{change['title']}: cannot read the claim beads: {e}")
             if held:
-                print(f"undo: another agent claimed {', '.join(held)}; reverting this change first")
+                print(f"undo: another agent claimed {', '.join(held)}; reverting this change first",
+                      file=sys.stderr)
                 return undo(cid, change, meta, feedback, claimed=", ".join(held))
         if verdict != "failed" or result != "applied":
             if verdict == "passed" and result == "applied":

@@ -898,7 +898,7 @@ def push_main(before_push=None):
     if kept:
         kept_path = PASS_DIR / "owner-keep.json"
         kept_path.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
-        print(f"owner-keep: {kept['message']}")
+        print(f"owner-keep: {kept['message']}", file=sys.stderr)
         push_closed("fail", "failed", change, f"{change['title']}: not deployed: {kept['message']}",
                     owner_keep=kept_path.name,
                     gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
@@ -918,7 +918,7 @@ def push_main(before_push=None):
     if report:
         gate_path = PASS_DIR / "backup-gate.json"
         gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
-        print(f"backup-gate: {report['message']}")
+        print(f"backup-gate: {report['message']}", file=sys.stderr)
         if report["state"] != "allowed":
             push_closed("fail", "failed", change, f"{change['title']}: {report['message']}",
                         backup_gate=gate_path.name,

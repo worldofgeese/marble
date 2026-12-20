@@ -52,7 +52,7 @@ def cut_over(cid, info, needed):
                                  cutover={**(receipt or {}), "ok": False, "error": err})
             return f"the copy into {info['volume']} failed: {err or receipt}" + start_again(needed)
         migrate.write_record(cid, stage="cutover", cutover=receipt)
-        print(f"cutover: {info['volume']} holds {receipt.get('actual')}")
+        print(f"cutover: {info['volume']} holds {receipt.get('actual')}", file=sys.stderr)
         return ""
     return hook
 
