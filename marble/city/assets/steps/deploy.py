@@ -577,6 +577,7 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     udir = Path(unit_dir or root / "systemd" / "user")
     quadlets = BUNDLE in paths
     copies = host_units(paths)
+    fleet_maintenance = any(p.startswith("fleet-maintenance/") for p in paths)
     if restart is None:
         restart = restart_units(paths, units, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
     else:
@@ -592,10 +593,18 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
                    "./quadlet-drift.py --prune </dev/null >/dev/null || exit 12",
                    "systemctl --user daemon-reload || exit 12"]
+    if fleet_maintenance:
+        script += ["install -m 0500 -D fleet-maintenance/mother_checkpoint.py ~/.local/share/fleet-maintenance/checkpoint/mother_checkpoint.py || exit 12",
+                   "install -m 0500 -D fleet-maintenance/mother_recovery.py ~/.local/share/fleet-maintenance/checkpoint/mother_recovery.py || exit 12",
+                   "install -m 0500 -D fleet-maintenance/checkpoint-heartbeat.sh ~/.local/share/fleet-maintenance/checkpoint/checkpoint-heartbeat.sh || exit 12",
+                   "install -m 0400 -D fleet-maintenance/README.md ~/.local/share/fleet-maintenance/checkpoint/README.md || exit 12",
+                   "install -m 0644 -D fleet-maintenance/swamp/models/command/shell/mother-checkpoint.yaml ~/.local/share/fleet-maintenance/swamp/models/command/shell/mother-checkpoint.yaml || exit 12",
+                   "install -m 0644 -D fleet-maintenance/swamp/workflows/workflow-mother-recovery-checkpoint.yaml ~/.local/share/fleet-maintenance/swamp/workflows/workflow-mother-recovery-checkpoint.yaml || exit 12",
+                   "./quadlet-drift.py --host </dev/null >/dev/null || exit 12"]
     for p in copies:
         rel = p.removeprefix("systemd/user/")
         script += [f"install -D -m 644 {p} ~/.config/systemd/user/{rel} || exit 12"]
-    if copies:
+    if copies or fleet_maintenance:
         script += ["systemctl --user daemon-reload || exit 12"]
     # Act on each affected unit once, in a fixed order, and say why: the paths
     # the unit reads follow its name. A timer keeps its schedule (the reload
