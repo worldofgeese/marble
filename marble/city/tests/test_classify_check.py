@@ -712,6 +712,24 @@ class SecretRuleTest(unittest.TestCase):
         self.assertTrue(verdict["ok"])
 
 
+class AnswerClaimTest(unittest.TestCase):
+    def test_an_answer_that_claims_a_fix_without_a_change_is_refused(self):
+        code, verdict, feedback, _ = run_check(
+            {"changes": [], "answer": "The binding_sha256 was updated to 95cc11fc, resolving the error."})
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("makes no change", feedback)
+
+    def test_an_answer_that_reports_what_it_found_passes(self):
+        code, verdict, _, _ = run_check(
+            {"changes": [], "answer": "The checkpoint fails because the Zerobyte job changed after its "
+                                      "update. Tao must approve a new binding; this pass changes nothing."})
+        self.assertEqual(code, classify.EX_OK, verdict)
+
+    def test_an_answer_with_a_change_may_say_what_it_will_fix(self):
+        code, verdict, _, _ = run_check({"changes": [GOOD], "answer": "This pass has fixed the image tag."})
+        self.assertEqual(code, classify.EX_OK, verdict)
+
+
 class CannotRunTest(unittest.TestCase):
     """75 spends no attempt; 78 is a "cannot run" that Gas City 1.5.1 reads like 1."""
 

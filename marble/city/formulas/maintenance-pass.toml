@@ -150,7 +150,12 @@ to fail (no `|| true`, `|| exit 0`, `or true` or trailing `echo`). Test a onesho
 `Result` (`systemctl --user show -P Result foo-build.service`), not `is-active`. The step has a
 60-minute cap: write `classify.json` well before it.
 
-Write `/srv/marble/passes/<pass>/classify.json` and make no other change:
+Write `/srv/marble/passes/<pass>/classify.json` and make no other change. Classify only reads: on
+loving-kypris, mother and paphos run read commands only. Never write or edit a file on a host (a
+private file outside git included), start, stop or restart a unit, or run a script that acts
+(`--execute`, a script piped into `ssh`): the deploy step makes the change, and a file outside git
+is Tao's to change. The `answer` says what you found and what the planned changes will do; with
+`"changes": []` it never says that something is fixed, updated or resolved.
 
     {"changes": [{"class": "log-noise", "title": "what changes", "plan": "what to change, where and why",
                   "files": ["openclaw.quadlets"], "units": ["foo.service"], "check": "...", "issue": 123}]}

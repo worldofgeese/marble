@@ -462,6 +462,26 @@ def hold_problems(change, units, repo):
     return problems_found
 
 
+# An answer that claims an action the plan does not take: classify only reads,
+# so with no change nothing was fixed (gcg-443402 said "updated to 95cc11fc…,
+# resolving CheckpointError" over "changes": [] after a hand edit on the host).
+CLAIMED_ACTION = re.compile(
+    r"(?i)\b(?:(?:i|we|marble|this pass)(?: have| has)? (?:fixed|updated|changed|edited|restarted|"
+    r"resolved|repaired|rewrote|reset)|updated (?:it |the [\w-]+ )?to|(?:is|has been|was) "
+    r"(?:now )?(?:fixed|updated|resolved|repaired))\b")
+
+
+def answer_problems(plan):
+    answer = str(plan.get("answer") or "")
+    if plan.get("changes") or not answer:
+        return []
+    claim = CLAIMED_ACTION.search(answer)
+    if not claim:
+        return []
+    return [f"the answer says \"{claim.group(0)}\" but the plan makes no change. Classify only reads, "
+            "and changed nothing: say what you found and what Tao or a later pass should do."]
+
+
 def secret_findings(text):
     """What looks like a plaintext secret in this text. Never returns a value."""
     found = []
@@ -1430,6 +1450,7 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=Non
             shaped.append((n, change))
     if gate is not None:
         problems += backup_problems(shaped, gate)
+    problems += answer_problems(plan)
     for finding in secret_findings(plan.get("answer") or ""):
         problems.append(f"the answer {finding}. Name the secret's file or Podman secret instead.")
     return problems
