@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""The survey's patterns stay one per problem, not one per show, file or
+pointer, and Marble's own audit lines and known-harmless retries open no
+issue (#1119-#1137)."""
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+STEPS = Path(__file__).resolve().parents[1] / "assets" / "steps"
+sys.path.insert(0, str(STEPS))
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("survey_noise", STEPS / "survey.py")
+survey = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(survey)
+
+
+class PatternTest(unittest.TestCase):
+    def same(self, a, b):
+        self.assertEqual(survey.pattern_of(a), survey.pattern_of(b))
+
+    def test_a_pointer_is_one_pattern(self):
+        self.same("[flac @ 0x7f0419add380] decode_frame() failed",
+                  "[flac @ 0x55d1c0a2b9e0] decode_frame() failed")
+        self.assertEqual(survey.pattern_of("[flac @ 0x7f0419add380] decode_frame() failed"),
+                         "[flac @ <hex>] decode_frame() failed")
+
+    def test_a_seekarr_title_is_one_pattern(self):
+        line = ("2026-12-19 22:10:01 | WARNING | seekarr.webui | Smart Sonarr season search expanded "
+                "into 12 physical download queue items (12 episodes); stopping more season searches "
+                "for this run: {} (TV Shows)")
+        self.same(line.format("Chopped Season 3"), line.format("Real Humans Season 1"))
+
+    def test_an_nzbget_release_is_one_pattern(self):
+        line = "[WARNING] Cancelling download and deleting {} due to health 85.1% below critical 98.0%"
+        self.same(line.format("Sex.and.the.City.S01E02.1080p.HMAX.Web-DL.[TR-EN].DDP5.1.Atmos.H.264-TURG"),
+                  line.format("Other.Show.S02E01.720p-GRP"))
+
+    def test_a_path_with_spaces_is_one_pattern(self):
+        line = "[Warn] MediaFileAttributeService: Unable to apply permissions to: {}"
+        self.same(line.format("/movies/Cthulhu [2007] Dan Gildark/Cthulhu.2007.mp4"),
+                  line.format("/movies/Alien [1979]/Alien.mkv"))
+
+
+class MotherAuditTest(unittest.TestCase):
+    ROWS = [
+        "Dec 20 01:43:11 mother sudo[2784]: pam_unix(sudo:session): session opened for user root by (uid=1026)",
+        "Dec 20 01:43:22 mother sudo[3029]: taohansen : PWD=/volume1/homes/taohansen ; USER=root ; "
+        "COMMAND=/usr/bin/python3 -B -c",
+        "                                   import os,json,sys",
+        "                                    except FileNotFoundError: continue",
+        "Dec 20 01:43:23 mother marble-ro[3040]: taohansen systemctl --system --failed --no-legend --plain",
+        "Dec 20 01:44:26 mother sshd[4116]: error: kex_exchange_identification: Connection closed",
+        "Dec 20 01:44:27 mother sudo[4200]: pam_unix(sudo:auth): authentication failure; logname=x",
+    ]
+
+    def test_drops_the_audit_and_keeps_real_lines(self):
+        kept = survey.without_audit(self.ROWS)
+        self.assertEqual(kept, [self.ROWS[0], self.ROWS[5], self.ROWS[6]])
+
+
+class BenignHostTest(unittest.TestCase):
+    def test_known_retries_are_benign(self):
+        self.assertTrue(survey.benign_host(
+            "openclaw-tailscale", survey.pattern_of(
+                "2026/12/19 22:00:01 logtail: upload: log upload of 1234 bytes compressed failed: "
+                "429 Too Many Requests")))
+        self.assertTrue(survey.benign_host(
+            "tracearr", survey.pattern_of("error: HttpClientError: github request failed: 403")))
+        self.assertTrue(survey.benign_host(
+            "omniroute", survey.pattern_of(
+                "[ERROR] [12]: Function id 'abc-123': DEGRADED function cannot be invoked")))
+
+    def test_the_same_line_elsewhere_is_not(self):
+        self.assertFalse(survey.benign_host(
+            "seekarr", survey.pattern_of("error: HttpClientError: github request failed: 403")))
+
+    def test_mother_permission_noise_is_benign(self):
+        pat = survey.pattern_of("[Warn] MediaFileAttributeService: Unable to apply permissions to: "
+                                "/movies/Cthulhu [2007] Dan Gildark/x.mp4")
+        kept, suppressed = survey.filter_mother_patterns(
+            [{"id": "v1:x", "container": "mother/radarr", "pattern": pat, "lines": 1}])
+        self.assertEqual(kept, [])
+        self.assertEqual(suppressed[0]["reason"], "benign-noise")
+
+
+if __name__ == "__main__":
+    unittest.main()

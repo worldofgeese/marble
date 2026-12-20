@@ -116,6 +116,12 @@ DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\b"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 STRIP = [(re.compile(p), r) for p, r in [
     (r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "<uuid>"),
+    (r"\b0x[0-9a-fA-F]+\b", "<hex>"),  # pointers: [flac @ 0x7f0419add380] (#1128)
+    # A name in free text, with its spaces: each show, release or file would
+    # otherwise make its own pattern and its own issue (#1120-#1126, #1129, #1134).
+    (r"(?<=stopping more season searches for this run: ).+$", "<title>"),  # seekarr
+    (r"(?<=Cancelling download and deleting )\S+(?= due to )", "<release>"),  # nzbget
+    (r"(?<=Unable to apply permissions to: ).+$", "<path>"),  # radarr, sonarr
     (r"\bma-(?:wisp-)?[0-9a-z]{2,8}(?:\.\d+)*\b", "<bead>"),  # the factory's own bead ids
     (r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", "<ts>"),
     (rf"\b\d{{1,2}}/{MONTH}/\d{{4}}(?::\d{{2}}:\d{{2}}:\d{{2}})?(?: [+-]\d{{4}})?", "<ts>"),
@@ -206,6 +212,19 @@ def scan(name, log, patterns, lines):
         entry["lines"] += 1
 
 
+# Known-harmless lines of loving-kypris containers: (container, pattern regex).
+# Each retries or falls back on its own; a line here never opens an issue.
+BENIGN_HOST_PATTERNS = (
+    ("openclaw-tailscale", re.compile(r"logtail: upload: log upload of <n> bytes compressed failed")),  # #1119
+    ("tracearr", re.compile(r"^error: HttpClientError: github request failed: <n>$")),  # #1127: rate limit
+    ("omniroute", re.compile(r"Function id <q>: DEGRADED function cannot be invoked")),  # #1133: falls back
+)
+
+
+def benign_host(container, pattern):
+    return any(container == c and rx.search(pattern) for c, rx in BENIGN_HOST_PATTERNS)
+
+
 def survey(logs_dir, containers):
     patterns = {}
     lines = collections.Counter()
@@ -216,7 +235,8 @@ def survey(logs_dir, containers):
             continue
         with path.open(encoding="utf-8", errors="replace") as f:
             scan(name, f, patterns, lines)
-    return sorted(patterns.values(), key=lambda p: (p["container"], -p["lines"])), lines
+    kept = [p for p in patterns.values() if not benign_host(p["container"], p["pattern"])]
+    return sorted(kept, key=lambda p: (p["container"], -p["lines"])), lines
 
 
 def finding_title(host):
@@ -249,6 +269,9 @@ def write_paphos(data, patterns):
 
 
 BENIGN_MOTHER_PATTERNS = (
+    # Synology refuses the chmod; the import still works (#1129-#1131). Tao can
+    # turn off Settings > Media Management > Set Permissions in Radarr and Sonarr.
+    re.compile(r"Error setting permissions: EPERM|Unable to apply permissions to: <path>"),
     re.compile(r"Restart VPN on healthcheck failure:", re.I),
     re.compile(r"Auto update not supported in Docker", re.I),
     re.compile(r"Cannot do update: Auto update not supported", re.I),
@@ -291,6 +314,26 @@ def _host_uptime_seconds():
         return None
 
 
+# Marble's own audit trail in mother's journal: sudo's COMMAND= record and
+# marble-ro's log of each command, with the indented lines of a multi-line
+# command (an inline Python script). Not a problem of mother's (#1132, #1135,
+# #1137). A real sudo error ("authentication failure") has no COMMAND=.
+MOTHER_AUDIT = re.compile(r"^\S+ +\d+ [\d:]+ \S+ (?:sudo\[\d+\]: +\S+ : .*\bCOMMAND=|marble-ro\[\d+\]: )")
+
+
+def without_audit(rows):
+    """mother's journal rows without Marble's audit lines and their
+    continuation lines."""
+    kept, in_audit = [], False
+    for row in rows:
+        if in_audit and row[:1].isspace():
+            continue
+        in_audit = bool(MOTHER_AUDIT.match(row))
+        if not in_audit:
+            kept.append(row)
+    return kept
+
+
 def survey_mother(logs_dir, collect=mother.collect, host_uptime_s=None):
     """mother's survey record and its patterns: findings, then journal patterns."""
     try:
@@ -304,7 +347,7 @@ def survey_mother(logs_dir, collect=mother.collect, host_uptime_s=None):
         out.parent.mkdir(parents=True, exist_ok=True)
         text = redact(text)[0]
         out.write_text(text)
-        scan(f"{mother.HOST}/{unit}", text.splitlines(), patterns, lines)
+        scan(f"{mother.HOST}/{unit}", without_audit(text.splitlines()), patterns, lines)
     data["problem_lines"], data["patterns"] = sum(lines.values()), len(patterns)
     found = []
     for text in mother.findings(data):
