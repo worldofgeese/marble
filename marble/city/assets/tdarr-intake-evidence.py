@@ -9,14 +9,14 @@ import tempfile
 import time
 
 STATE = Path("/srv/marble/state/tdarr-intake-evidence.json")
-ROOT = "$HOME/tdarr-p2-reconcile-wvng9zg7/intake-evidence-463826d"
+ROOT = "$HOME/tdarr-p2-reconcile-wvng9zg7"
 INTAKE = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
 STATUSES = {"stability-pending", "review-required", "duplicate-review", "awaiting-authorized-review"}
 
 
 def run():
     command = (f'd=$(realpath "{ROOT}"); timeout --kill-after=5 1100 python3 -B '
-               f'"$d/tdarr/acquisition/intake_evidence.py" --intake-root {INTAKE} --state-root "$d/state"')
+               f'"$d/intake-269af5b/tdarr/acquisition/intake_evidence.py" --intake-root {INTAKE} --state-root "$d/intake-evidence-463826d/state"')
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
                             capture_output=True, text=True, timeout=1150)
     if result.returncode:
@@ -29,7 +29,7 @@ def run():
         if not isinstance(counts, dict) or not set(counts) <= STATUSES or any(
                 type(v) is not int or v < 0 for v in counts.values()):
             raise ValueError("invalid evidence counts")
-    if sum(data["run"].values()) > 2:
+    if sum(data["run"].values()) > 12:
         raise ValueError("invalid evidence batch")
     return data
 

@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
-CENSUS = '$HOME/docker/tdarr/census-exclusions-d30ab34/tdarr/acquisition/run_recovery_inventory.py'
+CENSUS = '$HOME/tdarr-p2-reconcile-wvng9zg7/intake-269af5b/tdarr/acquisition/run_recovery_inventory.py'
 REMOTE = (f'timeout --kill-after=5 900 python3 -B "{CENSUS}" '
           f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions')
 PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'

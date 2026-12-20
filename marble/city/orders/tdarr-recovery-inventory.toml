@@ -2,6 +2,6 @@
 [order]
 description = "Reconcile historical Tdarr recovery inventory"
 trigger = "cooldown"
-interval = "24h"
+interval = "12h"
 exec = "assets/tdarr-recovery-inventory.py"
-timeout = "240s"
+timeout = "960s"

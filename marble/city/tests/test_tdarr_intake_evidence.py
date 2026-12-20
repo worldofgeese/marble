@@ -16,9 +16,16 @@ class IntakeServiceTests(unittest.TestCase):
             self.assertEqual(MODULE["run"](), data)
             self.assertNotIn("--execute", call.call_args.args[0][-1])
 
+    def test_burst_keeps_existing_private_journal(self):
+        data = {"run": {"stability-pending": 9, "review-required": 3}, "coverage": {"review-required": 3}}
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(data), "")) as call:
+            self.assertEqual(MODULE["run"](), data)
+            self.assertIn("intake-evidence-463826d/state", call.call_args.args[0][-1])
+            self.assertIn("intake-269af5b/", call.call_args.args[0][-1])
+
     def test_bad_or_private_output_is_rejected(self):
         for data in ({"run": {"unknown": 1}, "coverage": {}},
-                     {"run": {"review-required": 3}, "coverage": {}},
+                     {"run": {"review-required": 13}, "coverage": {}},
                      {"run": {}, "coverage": {}, "source": "private"}):
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(data), "")):
                 with self.assertRaises(ValueError):
