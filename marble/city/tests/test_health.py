@@ -166,6 +166,32 @@ class UnitVerdictTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("timer is inactive", detail)
 
+    def timer_service(self, **answer):
+        """unit_verdict for a timer's .service, with radicale.timer active."""
+        names = "LoadState,ActiveState,SubState,Result,Type,ExecMainExitTimestampMonotonic"
+        run, calls = stub({f"{SHOW} --property={names} -- radicale.timer":
+                           (0, props(active="active", sub="waiting"), ""),
+                           SHOW: (0, props(type_="oneshot", **answer), "")})
+        return health.unit_verdict("radicale.service", "timer", runner=run), calls
+
+    def test_a_timers_service_running_is_up(self):
+        # mother-recovery-checkpoint.service runs 75 minutes; settle saw
+        # "activating" and failed a good change, then its undo (gcg-438803).
+        (ok, detail), calls = self.timer_service(active="activating", sub="start")
+        self.assertTrue(ok, detail)
+        self.assertIn("in progress", detail)
+        self.assertTrue(any("radicale.timer" in c[2] for c in calls), calls)
+
+    def test_a_timers_service_that_succeeded_is_up(self):
+        (ok, detail), _ = self.timer_service(active="inactive", sub="dead")
+        self.assertTrue(ok, detail)
+        self.assertIn("last run succeeded", detail)
+
+    def test_a_timers_service_that_failed_is_not_up(self):
+        (ok, detail), _ = self.timer_service(active="failed", sub="failed", result="exit-code")
+        self.assertFalse(ok)
+        self.assertIn("last run failed", detail)
+
     def test_a_missing_unit_is_not_up(self):
         (ok, detail), _ = self.verdict(load="not-found")
         self.assertFalse(ok)

@@ -154,9 +154,22 @@ def unit_verdict(unit, kind, runner=None):
     if props.get("LoadState") == "not-found":
         return False, "not found: there is no such user unit"
     if kind == "timer" or unit.endswith(".timer"):
-        if active == "active":
-            return True, f"the timer is active ({sub or 'waiting'})"
-        return False, f"the timer is {active or 'unknown'} ({sub or 'no state'})"
+        # A timer's .service is a oneshot the timer starts: deploy reloads it
+        # and never starts it, and it is never "active" (it is "activating"
+        # while it runs). Judge its timer, then its last run.
+        timer = unit if unit.endswith(".timer") else f"{unit.removesuffix('.service')}.timer"
+        tprops = props if timer == unit else properties(timer, runner=runner)
+        tactive, tsub = tprops.get("ActiveState", ""), tprops.get("SubState", "")
+        prefix = "" if timer == unit else f"{timer}: "
+        if tactive != "active":
+            return False, f"{prefix}the timer is {tactive or 'unknown'} ({tsub or 'no state'})"
+        if timer == unit:
+            return True, f"the timer is active ({tsub or 'waiting'})"
+        if active == "failed" or result not in ("", "success"):
+            return False, f"{prefix}the timer is active, but its last run failed (Result={result or 'unknown'})"
+        if active == "activating":
+            return True, f"{prefix}the timer is active and a run is in progress"
+        return True, f"{prefix}the timer is active" + ("; its last run succeeded" if ran else "; it has not run yet")
     if kind == "oneshot" or props.get("Type") == "oneshot":
         if result != "success":
             return False, f"its last run failed (Result={result or 'unknown'})"
