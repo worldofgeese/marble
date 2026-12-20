@@ -586,7 +586,15 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
     script = ["set -u", "cd ~/openclaw-config",
               "drift=$(./quadlet-drift.py </dev/null 2>&1); d=$?",
-              "git pull -q --ff-only || exit 10", PIN_STEP]
+              "git pull -q --ff-only || exit 10", PIN_STEP,
+              "d_fleet=~/.local/share/fleet-maintenance",
+              "install -d $d_fleet/checkpoint $d_fleet/swamp/models/command/shell $d_fleet/swamp/workflows",
+              "install -m 0500 fleet-maintenance/mother_checkpoint.py fleet-maintenance/mother_recovery.py fleet-maintenance/checkpoint-heartbeat.sh $d_fleet/checkpoint/",
+              "install -m 0400 fleet-maintenance/README.md $d_fleet/checkpoint/",
+              "install -m 0644 fleet-maintenance/swamp/models/command/shell/mother-checkpoint.yaml $d_fleet/swamp/models/command/shell/",
+              "install -m 0644 fleet-maintenance/swamp/workflows/workflow-mother-recovery-checkpoint.yaml $d_fleet/swamp/workflows/",
+              "systemctl --user reset-failed host-drift.service || true",
+              "systemctl --user restart host-drift.service || true"]
     if quadlets:
         script += ["[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }",
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
