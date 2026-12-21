@@ -1,8 +1,7 @@
 # Since ticket #1110 no schedule fires this: the shepherd starts the pass with
 # assets/start-pass.py, which runs `gc order run` on this order. The trigger is
-# manual. The check line stays because order-check.py (requests and model-rank
-# yield to the window until its pass starts) and marble-watchdog.py (a window
-# that closes without its pass alarms) read the window from it.
+# manual. The check line stays because order-check.py reads the window from
+# it: requests and model-rank yield to the window until its pass starts.
 # The scheduled pre-update pass (spec: Forgejo issue #27, "Maintenance orders
 # and pass formulas"; switched on in issue #38).
 [order]

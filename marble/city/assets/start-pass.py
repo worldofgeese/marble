@@ -5,7 +5,7 @@
 
 No schedule starts passes any more; the shepherd calls this, and it runs the
 pre-update-pass or post-update-pass order by hand (both are manual orders now,
-their check lines kept as the windows the watchdog and order-check.py read). It refuses:
+their check lines kept as the windows order-check.py reads). It refuses:
 - while passes are held (`order-check.py hold`, ADR-0015 step 6);
 - while a pass or request is open (background workflows such as model-rank
   do not count);
