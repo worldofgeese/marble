@@ -68,10 +68,17 @@ tests, health checks, its Marble-Change line, owner-keep), the state side
 today's gates too, and only then does the Marble side push, then the state
 side (push_lanes). The push record names both lanes. The deploy applies a Marble-lane change to
 the city from the Marble worktree with city-apply.sh and runs no host script:
-nothing on the host reads it. A Marble-lane path that a host unit still reads
-from the state checkout (the marble unit's bind mounts of marble/entrypoint.sh,
-ssh_config and known_hosts) keeps today's host path until step 6 removes those
-mounts.
+nothing on the host reads it. The marble unit's bind mounts of
+marble/entrypoint.sh, ssh_config and known_hosts are being removed: the image's
+COPY is the only source of those files. needs_host still sends a Marble-lane
+path to the host script when a host unit reads it (found from the units'
+Volume= lines), but once the lanes are split deploy() refuses any marble/ path:
+the state checkout on the host has no marble/ to install it from.
+A change that installs nothing on the host (a city-only apply) passes none of
+the host gates: not live_claims (the host checkout has no marble/), not the
+backup gate (a city code change touches no service data), not the host git
+pull or PIN_STEP (the host pins the state repo only). It still passes
+unit_claims.held_by_others for every unit it names.
 A state-lane change installs through the host script, as before. A push
 record without lanes (a pass pushed before this change) deploys as before.
 """
@@ -781,7 +788,16 @@ def deploy(paths, units, sha=None, source=None):
 
     A change to marble/city is then applied from source, this change's
     worktree by default (the Marble side's worktree for a change in both lanes).
+
+    Once the lanes are split (ADR-0015 step 6) this is the state lane's deploy
+    only: a marble/ path here is refused, because the host checkout it pulls
+    has no marble/. The Marble lane goes to the city alone (marble_city_apply).
     """
+    marble_paths = [p for p in paths if lanes.lane(p) == lanes.MARBLE]
+    if marble_paths and two_clones():
+        return (f"the state lane's deploy was given Marble-lane paths ({', '.join(marble_paths[:5])}); "
+                f"the host checkout has no marble/ once Marble has its own repository, so nothing "
+                f"was installed")
     try:
         proc = host(host_script(paths, units), timeout=INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired as e:
@@ -807,10 +823,12 @@ def deploy(paths, units, sha=None, source=None):
 
 def needs_host(paths, units=(), restart=None):
     """True when these paths need the host script: a state-lane path, or a
-    Marble-lane path that a host unit still reads from the state checkout:
-    the bind-mounted files (marble/entrypoint.sh, ssh_config, known_hosts),
-    found through the units that read them (restart_units). A Marble-lane change that nothing on the host reads is
-    applied to the city alone."""
+    Marble-lane path that a host unit reads from the state checkout, found
+    from the units' Volume= lines (restart_units). The marble unit's bind
+    mounts of marble/entrypoint.sh, ssh_config and known_hosts that made such
+    paths are being removed (the image's COPY is the only source), so a
+    Marble-lane change is applied to the city alone; once the lanes are split
+    deploy() refuses a marble/ path that still gets here."""
     if any(lanes.lane(p) == lanes.STATE for p in paths):
         return True
     return bool(restart_units(paths, list(units)) if restart is None else restart)
@@ -1244,9 +1262,11 @@ def push_lanes(before_push=None):
 
     restart = restart_units(host_paths, units) if host_paths else []
     report = None
-    if host_paths:
+    if host_paths or units:
         # Claim beads (ticket #1106): a fault agent that holds one of these
-        # units gets it; this change is dropped before anything is pushed.
+        # units gets it; this change is dropped before anything is pushed. A
+        # city-only apply skips every host gate but this one: it still names
+        # its units (ADR-0015).
         try:
             held = unit_claims.held_by_others(set(units) | set(restart), holder=PASS)
         except unit_claims.ClaimError as e:
@@ -1255,6 +1275,7 @@ def push_lanes(before_push=None):
             push_closed("skipped", "skipped", change,
                         f"{change['title']}: not deployed: another agent's claim on {', '.join(held)}",
                         claims=", ".join(held))
+    if host_paths:
         report = gate_backups(host_paths, restart)
         if report:
             gate_path = PASS_DIR / "backup-gate.json"

@@ -7,6 +7,7 @@ own bare "remote", so the split path is proven before step 6 makes it real,
 and both lanes also point at one repository, as they do today. The host, the
 claims, the backup gate and city-apply.sh are replaced.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -25,6 +26,7 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("deploy_two_lanes", STEPS / "deploy.py")
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
+REAL_DEPLOY = deploy.deploy  # LanesTest replaces deploy.deploy
 
 TWO = {"change_id": "c1", "class": "factory", "title": "Two lanes", "issue": "",
        "files": "marble/city/assets/x.py,openclaw.quadlets", "units": "radicale.service",
@@ -271,6 +273,50 @@ class SplitReposTest(LanesTest):
         self.assertEqual(self.installs, [])
         self.assertEqual(done.metadata["marble.units"], "")
 
+    def marble_only(self):
+        """Patches for a one-lane Marble change in its own worktree; no host gate may run."""
+        return [mock.patch.object(deploy, "WORKTREE", str(self.marble_tree)),
+                mock.patch.object(deploy, "RECEIPT_CLONE", str(self.marble_clone)),
+                mock.patch.object(deploy, "MARBLE_LANE", None),
+                mock.patch.object(deploy, "MARBLE_WORKTREE", None),
+                mock.patch.object(deploy, "live_claims", side_effect=AssertionError("host claims read")),
+                mock.patch.object(deploy, "gate_backups", side_effect=AssertionError("backup gate run"))]
+
+    def test_a_city_only_apply_still_checks_the_claims_on_its_units(self):
+        # ADR-0015: a city-only apply needs no host gate, but a fault agent's
+        # claim on a unit the change names still drops it before the push.
+        commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        before = main_of(self.marble_bare)
+        with contextlib.ExitStack() as stack:
+            for p in self.marble_only():
+                stack.enter_context(p)
+            held = stack.enter_context(mock.patch.object(
+                deploy.unit_claims, "held_by_others", return_value=["radicale.service"]))
+            done = self.push()
+        self.assertEqual(done.outcome, "skipped", done.summary)
+        self.assertIn("another agent's claim on radicale.service", done.summary)
+        held.assert_called_once_with({"radicale.service"}, holder="p1")
+        self.assertEqual(main_of(self.marble_bare), before)
+
+    def test_a_city_only_apply_with_no_claim_pushes_without_host_gates(self):
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        with contextlib.ExitStack() as stack:
+            for p in self.marble_only():
+                stack.enter_context(p)
+            held = stack.enter_context(mock.patch.object(
+                deploy.unit_claims, "held_by_others", return_value=[]))
+            done = self.push()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        held.assert_called_once_with({"radicale.service"}, holder="p1")
+        self.assertEqual(main_of(self.marble_bare), marble)
+
+    def test_the_state_deploy_refuses_a_marble_path(self):
+        # After the split the host checkout has no marble/: the host script
+        # must never be asked to install one.
+        err = REAL_DEPLOY(["openclaw.quadlets", "marble/entrypoint.sh"], ["marble.service"])
+        self.assertIn("Marble-lane paths (marble/entrypoint.sh)", err)
+        self.assertIn("nothing was installed", err)
+
     def test_a_state_push_that_fails_after_the_marble_push_still_deploys_the_marble_side(self):
         marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
         commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
@@ -349,6 +395,14 @@ class OneRepoTest(LanesTest):
                   mock.patch.object(deploy, "MARBLE_WORKTREE", None)):
             p.start()
             self.addCleanup(p.stop)
+
+    def test_the_deploy_still_installs_a_marble_path_through_the_host(self):
+        # One repository: the host checkout holds marble/, as today.
+        ran = []
+        with mock.patch.object(deploy, "host", side_effect=lambda script, timeout=None:
+                               ran.append(script) or subprocess.CompletedProcess([], 0, b"", b"")):
+            self.assertIsNone(REAL_DEPLOY(["marble/entrypoint.sh"], ["marble.service"]))
+        self.assertEqual(len(ran), 1)
 
     def test_the_lanes_are_dormant(self):
         self.assertFalse(deploy.two_clones())
