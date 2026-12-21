@@ -216,6 +216,7 @@ def scan(name, log, patterns, lines):
 # Each retries or falls back on its own; a line here never opens an issue.
 BENIGN_HOST_PATTERNS = (
     ("openclaw-tailscale", re.compile(r"logtail: upload: log upload of <n> bytes compressed failed")),  # #1119
+    ("openclaw-tailscale", re.compile(r"logtail: upload succeeded after <n> failures and <n>s")),
     ("tracearr", re.compile(r"^error: HttpClientError: github request failed: <n>$")),  # #1127: rate limit
     ("omniroute", re.compile(r"Function id <q>: DEGRADED function cannot be invoked")),  # #1133: falls back
     ("tdarr-node", re.compile(r"Auto update not supported in Docker")),
