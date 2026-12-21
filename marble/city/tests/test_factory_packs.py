@@ -589,7 +589,7 @@ class FactoryBuildRetryTest(unittest.TestCase):
         second = self.run_attempt(live_image="localhost/marble:live")
         self.assertEqual(second.outcome, "pass")
         self.assertEqual(self.cleanup_calls, [("factory-retry/upgrade", self.root / "clone")])
-        self.assertEqual((self.root / "factory.json").read_text().count("worktree_bead"), 1)
+        self.assertEqual((self.root / "factory.json").read_text().count('"worktree_bead"'), 1)
 
     def test_refused_cleanup_is_reported_as_pending(self):
         first = self.run_attempt(fail_build=True, cleanup_result={

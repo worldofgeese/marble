@@ -17,6 +17,13 @@ post-update pass, after factory-build.
    restarts the factory on the new image, and goes back to the previous one
    when the new factory fails its health check (host/marble-upgrade.py).
 
+Two lanes (ADR-0015 step 5): factory-build makes commit A (the Containerfile,
+in Marble's lane) and commit B (the tag bump in openclaw.quadlets, in the state
+lane). Until step 6 both are in one worktree, B on top of A, and one push
+ships both. Once Marble's clone is a repository of its own, A is pushed to
+Marble's main first. Either way the step checks that A is on Marble's main
+(or goes there in the same push) before B, which names A's image, ships.
+
 A failed pre-publication rehearsal no longer drops the commit or the new image:
 transient failures are left for the formula's native retry, and the next pass
 handles any residue.
@@ -34,7 +41,9 @@ import deploy  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
-FILES = {"marble/Containerfile", "openclaw.quadlets"}
+# The claims that stop the ship: the state lane's tag bump. The Containerfile
+# is Marble's lane (ADR-0015 step 5); commit A is checked against Marble's main.
+FILES = {"openclaw.quadlets"}
 TUI_FLAGS = ("--model", "--session", "--prompt")
 
 # The rehearsal's time limits (bead home-manager-832c.28). A step attempt has
@@ -505,6 +514,56 @@ def rehearse_only(argv):
     return 0
 
 
+def own_commits(git_fn, sha, other=""):
+    """The commits a worktree must hold over origin/main: sha, and other when
+    it is not already on main (commit A under commit B in one worktree)."""
+    own = [sha]
+    if other and other != sha and not on_main(git_fn, other):
+        own.append(other)
+    return own
+
+
+def on_main(git_fn, sha):
+    """True when sha is on origin/main in git_fn's repository."""
+    try:
+        git_fn("merge-base", "--is-ancestor", sha, "origin/main")
+    except RuntimeError:
+        return False
+    return True
+
+
+def marble_side(state):
+    """Verify commit A's own worktree, when factory-build made one (Marble's
+    clone a repository of its own): its receipt, or None in one repository."""
+    bead = state.get("marble_worktree_bead") or ""
+    if not bead:
+        return None
+    receipt = wt.read_receipt(bead, pass_dir=PASS_DIR)
+    wt.verify_identity(receipt, bead_id=bead, repo=deploy.MARBLE_CLONE)
+    wt.verify(bead_id=bead, receipt=receipt, repo=deploy.MARBLE_CLONE)
+    deploy.MARBLE_WORKTREE = receipt["path"]
+    return receipt
+
+
+def push_marble_side(state, marble_commit):
+    """Push commit A to Marble's main from its own worktree, unless it is
+    there already, then check that it is."""
+    if not on_main(deploy.marble_git, marble_commit):
+        try:
+            push = subprocess.run(["git", "-C", deploy.MARBLE_WORKTREE, "push", "-q", "origin", "HEAD:main"],
+                                  capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            fail_attempt(state, "the push of the Containerfile commit to Marble's main did not finish in "
+                         "time; it may have reached main, so check it before a retry", "push_timeout")
+        if push.returncode != 0:
+            fail_attempt(state, f"the push of the Containerfile commit to Marble's main failed: "
+                         f"{push.stderr.strip()[-200:]}", "push_failed")
+        deploy.marble_git("fetch", "-q", "origin")
+    if not on_main(deploy.marble_git, marble_commit):
+        fail_attempt(state, f"the Containerfile commit {marble_commit[:9]} is not on Marble's main",
+                     "marble_commit_not_on_main")
+
+
 def main():
     try:
         state = json.loads((PASS_DIR / "factory.json").read_text())
@@ -526,10 +585,25 @@ def main():
     except (wt.ReceiptError, OSError, ValueError, subprocess.SubprocessError) as e:
         fail_attempt(state, f"cannot verify factory-build's worktree receipt: {e}",
                      "clone_commit_guard")
+    # Commit A: in its own worktree once Marble's clone is its own repository,
+    # else under commit B in this one. An older factory.json has no A.
+    marble_commit = state.get("marble_commit") or ""
+    try:
+        marble_receipt = marble_side(state) if marble_commit else None
+    except (wt.ReceiptError, OSError, ValueError, subprocess.SubprocessError) as e:
+        fail_attempt(state, f"cannot verify factory-build's Marble worktree receipt: {e}",
+                     "clone_commit_guard")
     deploy.git("fetch", "-q", "origin")
-    if deploy.git("rev-list", "origin/main..HEAD").split() != [commit]:
+    under = marble_commit if marble_receipt is None else ""
+    if deploy.git("rev-list", "origin/main..HEAD").split() != own_commits(deploy.git, commit, under):
         fail_attempt(state, f"the worktree holds other commits than factory-build's {commit[:9]}",
                      "clone_commit_guard")
+    if marble_receipt is not None:
+        deploy.marble_git("fetch", "-q", "origin")
+        ahead = deploy.marble_git("rev-list", "origin/main..HEAD").split()
+        if ahead not in ([marble_commit], []) or (not ahead and not on_main(deploy.marble_git, marble_commit)):
+            fail_attempt(state, f"Marble's worktree holds other commits than factory-build's "
+                         f"{marble_commit[:9]}", "clone_commit_guard")
 
     lines, err, rc, limit = rehearse(tag, previous)
     # Written on a timeout too: the partial output shows where it stopped.
@@ -552,6 +626,15 @@ def main():
     if hit:
         done("pass", f"Factory image {state['tag']} ({state['what']}): not shipped: "
              f"another agent's claim on {', '.join(hit)}.", {"marble.result": "skipped"})
+    if marble_receipt is not None:
+        push_marble_side(state, marble_commit)
+    elif marble_commit and not on_main(deploy.git, marble_commit):
+        # One repository: A goes to main in the same push as B, under it.
+        try:
+            deploy.git("merge-base", "--is-ancestor", marble_commit, "HEAD")
+        except RuntimeError:
+            fail_attempt(state, f"the Containerfile commit {marble_commit[:9]} is not under the tag bump",
+                         "marble_commit_not_on_main")
     try:
         push = subprocess.run(["git", "-C", deploy.WORKTREE, "push", "-q", "origin", "HEAD:main"],
                               capture_output=True, text=True, timeout=120)
@@ -562,6 +645,8 @@ def main():
         fail_attempt(state, f"the push failed: {push.stderr.strip()[-200:]}", "push_failed")
     try:
         wt.cleanup(worktree_bead, receipt=receipt, repo=deploy.CLONE)
+        if marble_receipt is not None:
+            wt.cleanup(state["marble_worktree_bead"], receipt=marble_receipt, repo=deploy.MARBLE_CLONE)
     except Exception:
         pass
     link = f"{FORGEJO_WEB}/{REPO}/commit/{commit}"
