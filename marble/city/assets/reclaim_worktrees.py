@@ -4,6 +4,10 @@
 Never discards unmerged commits: pushes any unmerged worktree HEAD to
 `origin refs/heads/marble-preserved/<name>`, verifies the remote ref via
 `git ls-remote`, and only then removes the worktree.
+
+Each worktree is reclaimed in the clone that owns it, read from its `.git`
+file: after ADR-0015 step 6 a worktree under .gc/worktrees may come from the
+state clone or from Marble's own (MARBLE_SRC_REPO). Until then both are one.
 """
 from __future__ import annotations
 
@@ -17,6 +21,23 @@ from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 def _run(cmd: list[str], cwd: Path | None = None, timeout: int = 60) -> tuple[int, str, str]:
     p = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+def owning_repo(worktree: Path, fallback: Path) -> Path:
+    """The clone a worktree belongs to: its `.git` file reads
+    `gitdir: <clone>/.git/worktrees/<name>`. `fallback` when it does not."""
+    try:
+        text = (worktree / ".git").read_text(errors="replace")
+    except OSError:
+        return fallback
+    for line in text.splitlines():
+        if line.startswith("gitdir:"):
+            gitdir = Path(line.split(":", 1)[1].strip())
+            if not gitdir.is_absolute():
+                gitdir = (worktree / gitdir).resolve()
+            if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                return gitdir.parent.parent.parent
+    return fallback
 
 
 def reclaim_worktree(repo: Path, worktree: Path, *, active_passes: set[str] | None = None,
@@ -57,7 +78,7 @@ def main(argv: list[str]) -> int:
     if wt_root.is_dir():
         for entry in sorted(wt_root.iterdir()):
             if entry.is_dir():
-                results.append(reclaim_worktree(repo, entry))
+                results.append(reclaim_worktree(owning_repo(entry, repo), entry))
     print(json.dumps({"results": results}, indent=2))
     return 0 if all(r.get("ok") for r in results) else 1
 

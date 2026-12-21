@@ -36,7 +36,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import faults  # noqa: E402
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import (  # noqa: E402
+    LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
 from workflows import CITY, deadline, run  # noqa: E402
 
 ORDER_TIMEOUT = 300  # orders/scorecard.toml timeout
@@ -44,6 +45,9 @@ STATE_DIR = CITY.parent / "state"
 STATE = STATE_DIR / "scorecard.json"
 PASSES = CITY.parent / "passes"
 CLONE = Path(STATE_REPO.clone)
+# Marble's own clone (MARBLE_SRC_REPO, ADR-0015 step 6), or None while it is
+# the state clone: then one clone holds every commit.
+MARBLE_CLONE = None if same_clone(MARBLE_SRC, STATE_REPO.clone) else Path(MARBLE_SRC)
 DEN = "worldofgeese/den"
 MARBLE_EMAIL = "marble@"
 BASELINE_PATTERNS = {"2026-12-12": 423}  # spec #1104 test 3
@@ -142,35 +146,50 @@ def tao_messages(runner, start):
     return sorted(found, key=lambda m: m["at"])
 
 
-def git_log(runner, start, *fmt):
-    return runner("git", "-C", str(CLONE), "log", "origin/main", f"--since={stamp(start)}", *fmt, timeout=SSH_TIMEOUT)
+def clones():
+    """The clones Marble's commits land in: the state clone and, once it is a
+    different directory, Marble's own (lane_clones). One clone until the split."""
+    return [Path(c) for _, c in lane_clones(str(CLONE), str(MARBLE_CLONE or CLONE))]
+
+
+def git_log(runner, clone, start, *fmt):
+    return runner("git", "-C", str(clone), "log", "origin/main", f"--since={stamp(start)}", *fmt,
+                  timeout=SSH_TIMEOUT)
 
 
 def commits(runner, start):
-    """Marble's commits and reverts, Tao's unit commits and Tao's put-backs on openclaw-config."""
+    """Marble's commits and reverts, Tao's unit commits and Tao's put-backs, in
+    the state repo and in Marble's own (one repository until ADR-0015 step 6).
+    A commit is counted once, even if both clones hold it."""
     marble, reverts, tao_units, put_back = 0, [], [], []
-    for record in git_log(runner, start, "--no-merges", "--name-only", "--format=%x1e%h%x1f%ae%x1f%s").split("\x1e"):
-        head, _, files = record.strip().partition("\n")
-        parts = head.split("\x1f")
-        if len(parts) != 3:
-            continue
-        sha, email, subject = parts
-        if email.startswith(MARBLE_EMAIL):
-            marble += 1
-            if subject.lower().startswith("revert"):
-                reverts.append(f"{sha} {subject[:100]}")
-        elif any(UNIT_FILE.search(f) for f in files.split()):
-            tao_units.append(f"{sha} {subject[:100]}")
-    for record in git_log(runner, start, "--format=%x1e%h%x1f%ae%x1f%s%x1f%b").split("\x1e"):
-        parts = record.strip().split("\x1f")
-        if len(parts) != 4 or parts[1].startswith(MARBLE_EMAIL):
-            continue
-        undone = re.search(r"This reverts commit ([0-9a-f]{7,40})", parts[3])
-        if undone:
-            author = runner("git", "-C", str(CLONE), "log", "-1", "--format=%ae", undone.group(1),
-                            timeout=SSH_TIMEOUT).strip()
-            if author.startswith(MARBLE_EMAIL):
-                put_back.append(f"{parts[0]} undid Marble's {undone.group(1)[:7]}: {parts[2][:80]}")
+    seen, seen_back = set(), set()
+    for clone in clones():
+        for record in git_log(runner, clone, start, "--no-merges", "--name-only",
+                              "--format=%x1e%h%x1f%ae%x1f%s").split("\x1e"):
+            head, _, files = record.strip().partition("\n")
+            parts = head.split("\x1f")
+            if len(parts) != 3 or parts[0] in seen:
+                continue
+            sha, email, subject = parts
+            seen.add(sha)
+            if email.startswith(MARBLE_EMAIL):
+                marble += 1
+                if subject.lower().startswith("revert"):
+                    reverts.append(f"{sha} {subject[:100]}")
+            elif any(UNIT_FILE.search(f) for f in files.split()):
+                tao_units.append(f"{sha} {subject[:100]}")
+        for record in git_log(runner, clone, start, "--format=%x1e%h%x1f%ae%x1f%s%x1f%b").split("\x1e"):
+            parts = record.strip().split("\x1f")
+            if len(parts) != 4 or parts[1].startswith(MARBLE_EMAIL) or parts[0] in seen_back:
+                continue
+            seen_back.add(parts[0])
+            undone = re.search(r"This reverts commit ([0-9a-f]{7,40})", parts[3])
+            if undone:
+                # A revert undoes a commit of its own repository.
+                author = runner("git", "-C", str(clone), "log", "-1", "--format=%ae", undone.group(1),
+                                timeout=SSH_TIMEOUT).strip()
+                if author.startswith(MARBLE_EMAIL):
+                    put_back.append(f"{parts[0]} undid Marble's {undone.group(1)[:7]}: {parts[2][:80]}")
     return {"marble": marble, "reverts": reverts, "tao_units": tao_units, "put_back": put_back}
 
 

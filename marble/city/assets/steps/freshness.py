@@ -52,6 +52,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
+from marble_core.domain import lanes  # noqa: E402
 CLONE = Path(STATE_REPO.clone)
 SRC = Path(MARBLE_SRC)  # Marble's own files: Containerfile, sources.toml, skills
 BLOT = ("davidmerfield/blot", "master")  # blot/build.sh builds upstream master
@@ -756,28 +757,41 @@ def build_units():
     return units
 
 
+# A local build context in the host checkout. A path under marble/ is counted
+# in Marble's own clone (SRC), any other in the state clone (ADR-0015: one
+# clone until step 6).
+HOST_CHECKOUT = "/var/home/worldofgeese/openclaw-config"
+# A git build context: https://<forgejo>/<owner>/<repo>[.git][#<ref>[:<dir>]].
+GIT_CONTEXT = re.compile(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+?)(?:\.git)?"
+                         r"(?:#([\w./-]+)(?::([\w./-]+))?)?$")
+
+
 def commits_since(context, since):
-    """Commits on a build context since a time: a Forgejo or GitHub URL, or a local path
-    inside the openclaw-config checkout."""
-    m = re.match(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:#([\w./-]+))?$", context)
+    """Commits on a build context since a time: a Forgejo or GitHub URL (with an
+    optional `#<ref>:<dir>`, counting only that directory), or a local path
+    inside the host checkout."""
+    m = GIT_CONTEXT.match(context)
     if m and m.group(1) == "paphos.hound-celsius.ts.net":
-        owner, repo, branch = m.group(2), m.group(3), m.group(4) or "main"
+        owner, repo, branch, sub = m.group(2), m.group(3), m.group(4) or "main", m.group(5)
         path = (f"/repos/{owner}/{repo}/commits?sha={quote(branch)}&since={quote(since)}"
-                "&limit=50&stat=false&verification=false&files=false")
+                + (f"&path={quote(sub)}" if sub else "")
+                + "&limit=50&stat=false&verification=false&files=false")
         try:
             commits, headers = _common._request(_common.FORGEJO_API + path, _common.FORGEJO_TOKEN)
             return int(headers.get("X-Total-Count") or len(commits or [])), context
         except (HTTPError, URLError, OSError) as e:
             errors.append(f"commits of {context}: {e}")
             return None, context
-    if context.startswith("/var/home/worldofgeese/openclaw-config"):
-        sub = context[len("/var/home/worldofgeese/openclaw-config"):].lstrip("/") or "."
-        out = subprocess.run(["git", "-C", str(CLONE), "rev-list", "--count", f"--since={since}",
+    if context == HOST_CHECKOUT or context.startswith(HOST_CHECKOUT + "/"):
+        sub = context[len(HOST_CHECKOUT):].lstrip("/") or "."
+        clone = SRC if lanes.lane(sub) == lanes.MARBLE else CLONE
+        out = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", f"--since={since}",
                               "origin/main", "--", sub], capture_output=True, text=True)
         if out.returncode != 0:
             errors.append(f"commits of {context}: {out.stderr.strip()[-200:]}")
             return None, context
-        return int(out.stdout.strip() or 0), f"openclaw-config/{sub}"
+        name = "marble" if clone is SRC and SRC != CLONE else "openclaw-config"
+        return int(out.stdout.strip() or 0), f"{name}/{sub}"
     return None, context
 
 

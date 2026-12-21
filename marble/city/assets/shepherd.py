@@ -25,7 +25,8 @@ from pathlib import Path
 import scorecard
 import unit_claims
 from marble_core.domain import owner_keep
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
+from marble_core.adapters.state_repo import (  # noqa: E402
+    LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
 import workflows as wf
 from workflows import CITY, run
 
@@ -41,6 +42,9 @@ LOG_BASELINE = CITY.parent / "state" / "shepherd-log-baseline.json"
 STATE_DIR = CITY.parent / "state"
 CLONE = Path(STATE_REPO.clone)
 SRC = Path(MARBLE_SRC)  # Marble's own clone, for city-apply.sh --check
+# Marble's own clone for the commit log, or None while it is the state clone
+# (until ADR-0015 step 6): then one clone holds every commit.
+MARBLE_CLONE = None if same_clone(MARBLE_SRC, STATE_REPO.clone) else SRC
 QUADLETS = CLONE / "openclaw.quadlets"
 GLOBAL_OPENCODE = Path.home() / ".config" / "opencode"  # kept free of Tincan for city sessions (#1109)
 GO = "opencode-go/deepseek-v4.1-flash"  # DeepSeek V4.1 Flash 1214
@@ -376,12 +380,19 @@ def machines(_since, _now):
 
 
 def changes(since, _now):
-    try:
-        run("git", "-C", str(CLONE), "fetch", "-q", "origin", "main", timeout=SSH_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        pass  # the log below reads what the clone has
-    out = run("git", "-C", str(CLONE), "log", "origin/main", f"--since={stamp(since)}",
-              "--format=%h %s", timeout=SSH_TIMEOUT).strip().splitlines()
+    """The commits on main since the last round, in the state repo and in
+    Marble's own (lane_clones: one clone until ADR-0015 step 6), each once."""
+    out, seen = [], set()
+    for _, clone in lane_clones(str(CLONE), str(MARBLE_CLONE or CLONE)):
+        try:
+            run("git", "-C", str(clone), "fetch", "-q", "origin", "main", timeout=SSH_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            pass  # the log below reads what the clone has
+        for line in run("git", "-C", str(clone), "log", "origin/main", f"--since={stamp(since)}",
+                        "--format=%h %s", timeout=SSH_TIMEOUT).strip().splitlines():
+            if line and line.split(" ", 1)[0] not in seen:
+                seen.add(line.split(" ", 1)[0])
+                out.append(line)
     lines = [("- REVERT " if l.split(" ", 1)[-1].lower().startswith("revert") else "- ") + l for l in out[:15]]
     return ("\n".join(lines) or "no commits on main"), []
 
