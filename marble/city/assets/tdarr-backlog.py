@@ -1487,6 +1487,7 @@ def recovery_service_status(path, kind, now):
             "blocked": "no safe match for this file",
             "no-acceptable-release": "no suitable copy found",
             "interactive-ready": "found a possible replacement, awaiting review",
+            "backup-required": "found a possible replacement, waiting for a protected original before download",
         }
         if data.get("outcome") not in labels:
             raise ValueError("invalid search outcome")

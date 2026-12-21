@@ -22,7 +22,13 @@ class SearchServiceTests(unittest.TestCase):
         run = MODULE["run"]
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no-eligible-item\n", "")) as call:
             self.assertEqual(run(), "no-eligible-item")
-            self.assertIn("search-6ff7d64", call.call_args.args[0][-1])
+            self.assertIn("search-64ab785", call.call_args.args[0][-1])
+            self.assertTrue(call.call_args.args[0][-1].endswith("--execute --discover"))
+            call.return_value = subprocess.CompletedProcess([], 0, "backup-required", "")
+            self.assertEqual(run(), "backup-required")
+            call.return_value = subprocess.CompletedProcess([], 0, "interactive-ready", "")
+            with self.assertRaises(ValueError):
+                run()
 
     def test_unrecognized_or_failed_result_is_held(self):
         run = MODULE["run"]

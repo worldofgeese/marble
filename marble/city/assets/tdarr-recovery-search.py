@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run at most one protected Tdarr recovery search on Mother."""
+"""List releases for at most one item on Mother. No downloads."""
 import json
 import os
 from pathlib import Path
@@ -11,17 +11,17 @@ import time
 ORDER_TIMEOUT = 3700
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-6ff7d64/"
+RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
-ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-6ff7d64/"
+ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/"
               "tdarr/acquisition/recovery_search_status.py")
 OUTCOMES = {"waiting-for-storage", "waiting-for-idle", "active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
-            "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
+            "unknown", "blocked", "no-acceptable-release", "backup-required"}
 
 
 def run(inspect=False):
-    mode = "--inspect" if inspect else "--execute"
+    mode = "--inspect" if inspect else "--execute --discover"
     command = f'timeout --kill-after=5 3500 python3 -B "{RUNNER}" --inventory-root {INVENTORY} {mode}'
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
                             capture_output=True, text=True, timeout=3550)
@@ -66,7 +66,7 @@ def accounting():
             or any(type(data[k]) is not int or data[k] < 0 for k in counts) \
             or data["daily_limit"] is not None or data["searches_today"] > data["searches_total"] \
             or not isinstance(data["latest_outcomes"], dict) \
-            or any(k not in {"pending", "search-refresh-pending", "interactive-ready", "unknown",
+            or any(k not in {"pending", "search-refresh-pending", "interactive-ready", "unknown", "backup-required",
                              "blocked", "no-acceptable-release", "grab-pending", "grab-submitted",
                              "grab-unknown", "verified-restoration", "rejected-release", "resolved"}
                    or type(v) is not int or v < 0 for k, v in data["latest_outcomes"].items()) \
