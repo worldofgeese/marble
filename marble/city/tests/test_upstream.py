@@ -21,6 +21,7 @@ from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 NOW = datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc)
 EXAMPLE = "$ gc ready --json --limit 0\nError: limit must be positive\n"
 BODY = "`gc ready --limit 0` should list every bead, as `--help` says. It errors.\n\ngc 1.5.1, Linux."
+SOURCE = "https://github.com/org/repo/blob/v1.5.1/cmd/ready.go#L40"
 
 
 class Fake:
@@ -78,9 +79,11 @@ class Base(unittest.TestCase):
         self.fake.items = list(items)
         return self.main("search", "--repo", repo, "--query", "ready limit zero", now=now)
 
-    def file(self, body=BODY, example=EXAMPLE, title="gc ready --limit 0 errors", *extra, now=NOW):
+    def file(self, body=BODY, example=EXAMPLE, title="gc ready --limit 0 errors", *extra, now=NOW,
+             source=SOURCE):
+        where = ("--source", source) if source is not None else ()
         return self.main("file", "--repo", "org/repo", "--title", title, "--body", self.write("b.md", body),
-                         "--example", self.write("e.txt", example), *extra, now=now)
+                         "--example", self.write("e.txt", example), *where, *extra, now=now)
 
     def ledger(self):
         return [json.loads(line) for line in up.LEDGER.read_text().splitlines()]
@@ -113,7 +116,7 @@ class SearchFirst(Base):
     def test_a_comment_goes_only_to_an_issue_the_search_found(self):
         self.search([{"number": 7, "title": "t", "state": "open", "html_url": "u"}])
         args = ("comment", "--repo", "org/repo", "--body", self.write("b.md", BODY),
-                "--example", self.write("e.txt", EXAMPLE))
+                "--example", self.write("e.txt", EXAMPLE), "--source", SOURCE)
         self.assertEqual(self.main(*args, "--issue", "8"), EX_REFUSED)
         self.assertEqual(self.main(*args, "--issue", "7"), EX_OK)
         self.assertIn(("gh", "issue", "comment", "7", "--repo", "org/repo"), [c[:6] for c in self.fake.calls])
@@ -144,6 +147,19 @@ class Filing(Base):
     def test_the_example_is_required(self):
         self.search()
         self.assertEqual(self.file(BODY, "  "), EX_REFUSED)
+
+    def test_a_source_in_the_repo_itself_is_required_and_posted(self):
+        # DecapodLabs/decapod#2611: our own backup check filed against Decapod, with nothing of theirs
+        self.search()
+        for source in (None, "", "https://github.com/other/repo/blob/main/x.go", "https://github.com/org/repo",
+                       "https://github.com/org/repo/wiki/Home", "https://example.com/org/repo/blob/x",
+                       "https://github.com/org/repo-fork/blob/main/x.go", "see /srv/marble/city/x.py"):
+            with self.subTest(source=source):
+                self.assertEqual(self.file(source=source), EX_REFUSED)
+        self.assertIn("marble-self bead", self.out.getvalue())
+        self.assertFalse([c for c in self.fake.calls if c[:3] == ("gh", "issue", "create")])
+        self.assertEqual(self.file(source="https://github.com/Org/Repo/releases/tag/v1.5.1"), EX_OK)
+        self.assertIn("Where it comes from: https://github.com/Org/Repo/releases/tag/v1.5.1", self.fake.posted)
 
     def test_a_dry_run_posts_nothing_and_notes_nothing(self):
         self.search()
@@ -220,6 +236,8 @@ class OnePath(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 text = (CITY / "agents" / prompt / "prompt.template.md").read_text()
                 self.assertIn("assets/upstream.py", text)
+                self.assertIn("--source", text)
+                self.assertIn("marble-self", text)
 
 
 if __name__ == "__main__":

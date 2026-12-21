@@ -11,14 +11,19 @@ This script is the only way to do that. It runs each safeguard in order:
    When an issue matches, comment there instead of filing a new one.
 2. A minimal example that reproduces the problem with synthetic data
    (--example), posted under its own heading.
+   And --source: a link into the repo itself (its code, a commit, a release,
+   an issue or a discussion) that shows the fault is that project's. A fault
+   in Marble's own scripts or the homelab's config is never upstream: it needs
+   a marble-self bead. (On 2026-12-21 Marble filed our own backup check's
+   failure against DecapodLabs/decapod#2611, with a made-up example.)
 3. The secret scan on everything posted. These refuse it: a plaintext secret,
    any value from /run/secrets, the homelab's hostnames and private addresses,
    private paths and e-mail addresses.
 4. A Telegram note to Tao with the link.
 
     upstream.py search  --repo OWNER/NAME --query "<words>"
-    upstream.py file    --repo OWNER/NAME --title "<title>" --body FILE --example FILE [--dry-run]
-    upstream.py comment --repo OWNER/NAME --issue N --body FILE --example FILE [--dry-run]
+    upstream.py file    --repo OWNER/NAME --title "<title>" --body FILE --example FILE --source URL [--dry-run]
+    upstream.py comment --repo OWNER/NAME --issue N --body FILE --example FILE --source URL [--dry-run]
 
 The token is factory_github_token: Tao's account worldofgeese, scope
 public_repo. It is mounted only into the marble container (openclaw.quadlets),
@@ -49,6 +54,8 @@ SEARCH_LIMIT = 10
 GH_TIMEOUT = 60
 BODY_MAX = 60000  # GitHub takes 65536 characters
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
+# The kinds of page in a repo that can show a fault is that project's.
+SOURCE_KINDS = ("blob", "tree", "commit", "releases", "issues", "pull", "discussions", "compare")
 # Names of the homelab that never go upstream. Peers and the fleet map add theirs.
 HOMELAB = ("loving-kypris", "kypris", "paphos", "mahakala", "mother", "oracle", "docktail-host",
            "tincan-relay", "hound-celsius", "openclaw-config", "pixel-fold", "desktop-6071t21")
@@ -166,13 +173,26 @@ def scan(text):
 
 # --- the gates ---------------------------------------------------------------
 
-def compose(body, example):
+def source_reason(repo, source):
+    """Why --source does not show the fault is this repo's, or None."""
+    prefix = f"https://github.com/{repo}/".lower()
+    url = (source or "").strip()
+    rest = url[len(prefix):] if url.lower().startswith(prefix) else None
+    if not rest or rest.split("/", 1)[0].split("#", 1)[0] not in SOURCE_KINDS or re.search(r"\s", url):
+        return (f"--source must link into {repo} itself ({prefix}<{'|'.join(SOURCE_KINDS)}>/...): the code, "
+                "commit, release, issue or discussion that shows the fault is that project's. A fault in "
+                "Marble's own scripts or the homelab's config is not upstream: file a marble-self bead")
+    return None
+
+
+def compose(body, example, source=""):
     example = example.strip()
     if not example.startswith("```"):
         longest = max((len(r) for r in re.findall(r"`+", example)), default=0)
         fence = "`" * max(3, longest + 1)
         example = f"{fence}text\n{example}\n{fence}"
-    return f"{body.strip()}\n\n## Minimal example\n\n{example}{FOOTER}"
+    where = f"\n\nWhere it comes from: {source.strip()}" if source.strip() else ""
+    return f"{body.strip()}{where}\n\n## Minimal example\n\n{example}{FOOTER}"
 
 
 def refuse(repo, action, reasons, now, **extra):
@@ -202,7 +222,10 @@ def gates(args, now, title=""):
         reasons.append("the body is empty")
     if len(example.strip().splitlines()) < 1 or len(example.strip()) < 20:
         reasons.append("a minimal example that reproduces the problem, with synthetic data, is required (--example)")
-    text = compose(body, example)
+    wrong = source_reason(args.repo, args.source)
+    if wrong:
+        reasons.append(wrong)
+    text = compose(body, example, args.source or "")
     if len(text) > BODY_MAX:
         reasons.append(f"the text is {len(text)} characters; GitHub takes at most {BODY_MAX}")
     if args.action == "file" and not title.strip():
@@ -295,6 +318,8 @@ def main(argv=None, now=None):
             p.add_argument("--issue", type=int, required=True)
         p.add_argument("--body", required=True, help="file with what happened, what you expected, versions")
         p.add_argument("--example", required=True, help="file with a minimal example, synthetic data only")
+        p.add_argument("--source", default="",
+                       help="link into the repo (code, commit, release, issue) showing the fault is its own")
         p.add_argument("--why", default="", help="one line for Tao's Telegram note")
         p.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)

@@ -62,7 +62,9 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
   `bd create --type task --label marble-self "<title>" --description "Pass: <gc.root_bead_id> ..."`). Never edit
   your own evidence to hide a failure; append corrections. For upstream bugs, file or comment
   upstream through `python3 /srv/marble/city/assets/upstream.py` only (search first, a
-  minimal example with synthetic data; it runs the secret scan and sends Tao the link). Escalate only what you truly cannot do (GitHub account actions, payments,
+  minimal example with synthetic data, and `--source`: a link into that repo showing the fault is
+  theirs; it runs the secret scan and sends Tao the link). A failure in Marble's own scripts or
+  the homelab's config is never upstream: fix it here or file a `marble-self` bead. Escalate only what you truly cannot do (GitHub account actions, payments,
   physical hardware) or owner-intent decisions: file the bead, note it in the Report, and
   finish without waiting.
 - **Floating images:** Non-DB images float (`AutoUpdate=registry` or `AutoUpdate=local` +
