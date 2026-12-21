@@ -69,8 +69,8 @@ The push record names both lanes. The deploy applies a Marble-lane change to
 the city from the Marble worktree with city-apply.sh and runs no host script:
 nothing on the host reads it. A Marble-lane path that a host unit still reads
 from the state checkout (the marble unit's bind mounts of marble/entrypoint.sh,
-ssh_config and known_hosts, and marble/city/orders, which the host watchdog
-reads from the pin) keeps today's host path until step 6 removes those reads.
+ssh_config and known_hosts) keeps today's host path until step 6 removes those
+mounts.
 A state-lane change installs through the host script, as before. A push
 record without lanes (a pass pushed before this change) deploys as before.
 """
@@ -798,21 +798,13 @@ def deploy(paths, units, sha=None, source=None):
     return None
 
 
-# Marble-lane paths the host still reads from the state checkout until
-# ADR-0015 step 6: host/marble-watchdog.py reads the orders from the pin. The
-# bind-mounted files (marble/entrypoint.sh, ssh_config, known_hosts) are found
-# through the units that read them (restart_units).
-HOST_READ_DIRS = ("marble/city/orders/",)
-
-
 def needs_host(paths, units=(), restart=None):
     """True when these paths need the host script: a state-lane path, or a
-    Marble-lane path that a host unit or the host watchdog still reads from
-    the state checkout. A Marble-lane change that nothing on the host reads is
+    Marble-lane path that a host unit still reads from the state checkout:
+    the bind-mounted files (marble/entrypoint.sh, ssh_config, known_hosts),
+    found through the units that read them (restart_units). A Marble-lane change that nothing on the host reads is
     applied to the city alone."""
     if any(lanes.lane(p) == lanes.STATE for p in paths):
-        return True
-    if any(p.startswith(HOST_READ_DIRS) for p in paths):
         return True
     return bool(restart_units(paths, list(units)) if restart is None else restart)
 

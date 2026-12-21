@@ -373,8 +373,9 @@ class OneRepoTest(LanesTest):
         self.assertEqual(len(self.installs), 1)
         self.assertEqual(self.installs[0][0], ["marble/entrypoint.sh"])
 
-    def test_the_watchdogs_orders_keep_the_host_path(self):
-        self.assertTrue(deploy.needs_host(["marble/city/orders/a.toml"], [], restart=[]))
+    def test_only_state_paths_and_bind_mounts_take_the_host_path(self):
+        # 03a884c: the host watchdog no longer reads marble/city/orders.
+        self.assertFalse(deploy.needs_host(["marble/city/orders/a.toml"], [], restart=[]))
         self.assertFalse(deploy.needs_host(["marble/city/assets/x.py"], [], restart=[]))
         self.assertTrue(deploy.needs_host(["AGENTS.md"], [], restart=[]))
 
