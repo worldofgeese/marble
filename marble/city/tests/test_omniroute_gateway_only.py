@@ -69,7 +69,7 @@ class Mounts(unittest.TestCase):
         self.assertIn("marble/host-shell.sh", comment)
         self.assertIn("journalctl -t marble -g '^ssh: '", comment)
         shell = (REPO / "marble" / "host-shell.sh").read_text()
-        self.assertIn("logger -t marble --size 65536 -- \"ssh: $cmd\"\nexec bash -c \"$cmd\"", shell)
+        self.assertIn("logger -t marble --size 65536 -- \"ssh: $(redact \"$cmd\")\"\nexec bash -c \"$cmd\"", shell)
 
     def test_entrypoint_mounts_from_the_checkout_and_uses_marbles_token(self):
         # home-manager-832c.12.10.1: Forgejo as user marble, never the kypris token.

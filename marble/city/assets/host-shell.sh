@@ -45,6 +45,18 @@ if [ -d "$docker_bin" ]; then
   export PATH
 fi
 
+# A secret on the command line must not reach the log: on 2026-12-21 a fault
+# agent ran `env SWAMP_API_KEY=<the key> ...` ten times and the key landed in
+# the journal. A NAME=value whose NAME ends in KEY, TOKEN, SECRET, PASSWORD,
+# PASSWD or PAT, a Bearer/Basic/token credential, and a known token prefix are
+# logged as <redacted>; the command itself still runs unchanged.
+redact() {
+  printf '%s' "$1" | sed -E \
+    -e "s/(^|[^A-Za-z0-9_])([A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PAT))=(\"[^\"]*\"|'[^']*'|[^[:space:];&|]+)/\1\2=<redacted>/g" \
+    -e "s/((Bearer|Basic|token) )[A-Za-z0-9._~+\/=-]{12,}/\1<redacted>/g" \
+    -e "s/(swamp|ghp|gho|ghs|ghu|github_pat|xoxb|xoxp|glpat)_[A-Za-z0-9_-]{12,}/\1_<redacted>/g" \
+    -e "s/sk-[A-Za-z0-9_-]{20,}/sk-<redacted>/g"
+}
 # One request, one line: escape the characters that could start a forged one.
 escape() {
   local s=${1//\\/\\\\}
@@ -55,7 +67,7 @@ escape() {
 
 logline() {
   local line
-  line=$(escape "$1")
+  line=$(escape "$(redact "$1")")
   logger -t marble-ro -p auth.info -- "$user $line" 2>/dev/null || true
   printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$user" "$line" \
     >>"$log" 2>/dev/null || true

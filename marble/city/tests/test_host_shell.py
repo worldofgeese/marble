@@ -178,6 +178,31 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
                 escaped = sep.replace("\r", "\\r").replace("\n", "\\n")
                 self.assertIn(escaped + forged, self.lines()[0])
 
+    def test_secrets_are_redacted_in_the_log_but_the_command_runs_unchanged(self):
+        # 2026-12-21: `env SWAMP_API_KEY=swamp_... swamp ...` put the key in the journal.
+        cmd = ("SWAMP_API_KEY=swamp_jaQLAhVRwQgHQLMCuMgGq; env GH_TOKEN='ghp_abcdefghijklmnop1234' "
+               "SWAMP_API_KEY_FILE=/home/x/.config/swamp/key printf '%s\\n' \"$SWAMP_API_KEY\"; "
+               "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz' x sk-ant-api03-abcdefghijklmnopqrstu")
+        result = self.run_wrapper(cmd)
+        self.assertIn("swamp_jaQLAhVRwQgHQLMCuMgGq", result.stdout)
+        for log in (self.log.read_text(), self.journal.read_text()):
+            for secret in ("jaQLAhVRwQgHQLMCuMgGq", "abcdefghijklmnop1234", "abcdefghijklmnopqrstuvwxyz",
+                           "api03-abcdefghijklmnopqrstu"):
+                self.assertNotIn(secret, log)
+            self.assertIn("SWAMP_API_KEY=<redacted>", log)
+            self.assertIn("SWAMP_API_KEY_FILE=/home/x/.config/swamp/key", log)
+            self.assertIn("Bearer <redacted>", log)
+
+    def test_the_host_shim_redacts_the_same_way(self):
+        wrapper = WRAPPER.parents[2] / "host-shell.sh"
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
+               "SSH_ORIGINAL_COMMAND": "env SWAMP_API_KEY=swamp_jaQLAhVRwQgHQLMCuMgGq true"}
+        result = subprocess.run([BASH, str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journal = self.journal.read_text()
+        self.assertIn("ssh: env SWAMP_API_KEY=<redacted> true", journal)
+        self.assertNotIn("jaQLAhVRwQgHQLMCuMgGq", journal)
+
     def test_log_path_ignores_environment(self):
         elsewhere = Path(self.tmp.name) / "elsewhere.log"
         self.reset_log()
