@@ -488,7 +488,7 @@ class UndoLanesTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.hosts, self.applies, self.pushes = [], [], []
+        self.hosts, self.applies, self.pushes, self.sources = [], [], [], []
 
     def lanes(self, split):
         if split:
@@ -513,6 +513,10 @@ class UndoLanesTest(unittest.TestCase):
 
         def apply(source, sha):
             self.applies.append(sha)
+            # The clone the city is applied from: the worktree's common git dir.
+            common = run("git", "-C", str(source), "rev-parse", "--path-format=absolute",
+                         "--git-common-dir")
+            self.sources.append(Path(common).parent.resolve())
 
         change = {"change_id": "c1", "title": "Two lanes", "files": TWO["files"], "check": "true"}
         with mock.patch.object(undo, "PASS", "p1"), \
@@ -542,6 +546,8 @@ class UndoLanesTest(unittest.TestCase):
         # the city alone, after it.
         self.assertEqual(len(self.hosts), 1)
         self.assertEqual(self.applies, [main_of(marble_bare)])
+        # The city is applied from a worktree of Marble's clone.
+        self.assertEqual(self.sources, [marble.resolve()])
         body = json.loads((self.root / "c1-undo.json").read_text())
         self.assertEqual(body["head"], main_of(state_bare))
         self.assertEqual(body["heads"], {str(state): main_of(state_bare), str(marble): main_of(marble_bare)})
@@ -552,6 +558,19 @@ class UndoLanesTest(unittest.TestCase):
         done = self.run_undo(state, marble)
         self.assertIn("already undone", done.summary)
         self.assertEqual(len(self.hosts), 1)
+
+    def test_split_refuses_a_city_apply_from_a_state_worktree(self):
+        _, state, _, marble = self.lanes(split=True)
+        with mock.patch.object(undo.deploy, "CLONE", str(state)), \
+                mock.patch.object(undo.deploy, "MARBLE_CLONE", str(marble)):
+            paths = ["marble/city/assets/x.py"]
+            self.assertIsNone(undo.city_root_problem(paths, self.pushes[0]))  # Marble's worktree
+            problem = undo.city_root_problem(paths, self.pushes[1])  # the state clone's
+            self.assertIn("not of Marble's clone", problem)
+            self.assertIsNone(undo.city_root_problem(["openclaw.quadlets"], self.pushes[1]))
+        with mock.patch.object(undo.deploy, "CLONE", str(state)), \
+                mock.patch.object(undo.deploy, "MARBLE_CLONE", str(state)):
+            self.assertIsNone(undo.city_root_problem(paths, self.pushes[1]))  # one repo: as before
 
     def test_one_repo_reverts_both_commits_in_one_worktree_as_before(self):
         state_bare, state, _, marble = self.lanes(split=False)
@@ -564,6 +583,7 @@ class UndoLanesTest(unittest.TestCase):
                          "x = 1")
         self.assertEqual(len(self.hosts), 1)
         self.assertEqual(self.applies, [main_of(state_bare)])
+        self.assertEqual(self.sources, [state.resolve()])
         body = json.loads((self.root / "c1-undo.json").read_text())
         # The old undo record: one head, no per-clone heads.
         self.assertNotIn("heads", body)

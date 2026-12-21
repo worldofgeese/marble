@@ -52,7 +52,7 @@ import tombstones  # noqa: E402
 import unit_claims  # noqa: E402
 import deploy  # noqa: E402
 import settle  # noqa: E402
-from marble_core.adapters.state_repo import lane_clones  # noqa: E402
+from marble_core.adapters.state_repo import lane_clones, same_clone  # noqa: E402
 
 REQUEST = settle.REQUEST
 CITY = settle.CITY
@@ -192,13 +192,31 @@ def restore(order, root):
     return sorted(paths), git(root, "rev-parse", "HEAD").strip()
 
 
+def city_root_problem(paths, root):
+    """Why `root` cannot be the city apply's source, or None. Once Marble's clone
+    is not the state clone (ADR-0015 step 6) marble/city comes from a worktree
+    of Marble's own clone, never of the state clone, which has no marble/."""
+    if not deploy.two_clones() or not any(p.startswith("marble/city/") for p in paths):
+        return None
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    owner = Path(common).parent if Path(common).name == ".git" else Path(common)
+    if same_clone(str(owner), str(deploy.MARBLE_CLONE)):
+        return None
+    return (f"the city would be applied from {root}, a worktree of {owner}, not of Marble's "
+            f"clone {deploy.MARBLE_CLONE}; nothing was put back")
+
+
 def redeploy(paths, units, kinds, root, head):
     """Put the old version back on the host, and re-apply the city when it changed.
 
     Like the deploy (ADR-0015 step 5), once Marble's clone is not the state
     clone a Marble-lane revert that nothing on the host reads goes to the city
-    alone, with no host script.
+    alone, with no host script. The city is applied from `root`, which must
+    then be a worktree of Marble's clone (city_root_problem).
     """
+    problem = city_root_problem(paths, root)
+    if problem:
+        return problem
     if deploy.two_clones() and not deploy.needs_host(paths, units, restart=units):
         return deploy.marble_city_apply(paths, root, head)
     script = deploy.host_script(paths, [], stack_root=root, quadlet_dir=root,
