@@ -57,6 +57,22 @@ is in the deploy step's metadata (marble.result: applied, skipped or failed),
 which the report step reads. A fast-forward that fails is a loud
 Notice. Undoing a change that fails its check is the undo step's job (ticket
 home-manager-832c.5.5), not this step's.
+
+Two lanes (ADR-0015 step 5, marble_core/domain/lanes.py): a path under
+`marble/` is the Marble lane, every other path the state lane. A change in both
+lanes has two worktrees (prepare.py) and lands as two commits, the Marble side
+first: the Marble side passes its own guards (lane, files, tests, health
+checks, its Marble-Change line, owner-keep), the state side today's gates
+too, and only then does the Marble side push, then the state side; while both
+lanes are one repository the state side is rebased onto the Marble push first.
+The push record names both lanes. The deploy applies a Marble-lane change to
+the city from the Marble worktree with city-apply.sh and runs no host script:
+nothing on the host reads it. A Marble-lane path that a host unit still reads
+from the state checkout (the marble unit's bind mounts of marble/entrypoint.sh,
+ssh_config and known_hosts, and marble/city/orders, which the host watchdog
+reads from the pin) keeps today's host path until step 6 removes those reads.
+A state-lane change installs through the host script, as before. A push
+record without lanes (a pass pushed before this change) deploys as before.
 """
 import json
 import os
@@ -72,10 +88,14 @@ from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host,
 import backup_gate  # noqa: E402
 import unit_claims  # noqa: E402
 import native_worktree as wt  # noqa: E402
-from marble_core.domain import owner_keep  # noqa: E402
+from marble_core.domain import lanes, owner_keep  # noqa: E402
 
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import (  # noqa: E402
+    LOCATION as STATE_REPO, MARBLE_SLUG, MARBLE_SRC, same_clone)
 CLONE = STATE_REPO.clone
+# Marble's own clone (MARBLE_SRC_REPO): the Marble lane's worktree comes from
+# it. Until ADR-0015 step 6 it is the state clone.
+MARBLE_CLONE = MARBLE_SRC
 # The directory name of the live host checkout (~/openclaw-config) that unit
 # files name in Volume=, EnvironmentFile= and ExecStart=. It is a fact about the
 # host, not about the copy being read: a pass worktree is named after its bead
@@ -99,6 +119,19 @@ except Exception:
     ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
 
 
+def receipt_clone(receipt):
+    """The clone a receipt's worktree was made from.
+
+    Marble's clone when the receipt names it and it is not the state clone (a
+    Marble-lane change after the split); the state clone otherwise, so a
+    receipt that names any other repository fails its check as before.
+    """
+    named = (receipt or {}).get("repo")
+    if named and not same_clone(MARBLE_CLONE, CLONE) and same_clone(named, MARBLE_CLONE):
+        return MARBLE_CLONE
+    return CLONE
+
+
 def worktree_identity():
     """The receipt identity that prepare published for this change's apply.
 
@@ -110,8 +143,27 @@ def worktree_identity():
     if not bead:
         return None
     receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
-    wt.verify_identity(receipt, bead_id=bead, repo=CLONE)
+    wt.verify_identity(receipt, bead_id=bead, repo=receipt_clone(receipt))
     return bead, receipt
+
+
+def marble_lane_identity():
+    """The Marble side's receipt of a change in both lanes, or None.
+
+    prepare.py publishes it under `<bead>.marble` only for a change in both
+    lanes, so a missing receipt file means a one-lane change. A receipt that is
+    there but does not verify raises: the push fails closed.
+    """
+    bead = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
+    if not bead:
+        return None
+    lane_bead = wt.marble_lane_bead(bead)
+    pass_dir = os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR)
+    if not wt.receipt_path(lane_bead, pass_dir).exists():
+        return None
+    receipt = wt.read_receipt(lane_bead, pass_dir=pass_dir)
+    wt.verify_identity(receipt, bead_id=lane_bead, repo=MARBLE_CLONE)
+    return lane_bead, receipt
 
 
 try:
@@ -119,13 +171,31 @@ try:
 except (wt.ReceiptError, OSError, ValueError):
     RECEIPT = None
 WORKTREE = RECEIPT[1]["path"] if RECEIPT else CLONE
+RECEIPT_CLONE = receipt_clone(RECEIPT[1]) if RECEIPT else CLONE
+MARBLE_LANE_ERROR = ""
+try:
+    MARBLE_LANE = marble_lane_identity()
+except (wt.ReceiptError, OSError, ValueError) as e:
+    MARBLE_LANE, MARBLE_LANE_ERROR = None, str(e)[:300]
+MARBLE_WORKTREE = MARBLE_LANE[1]["path"] if MARBLE_LANE else None
 
 
-def git(*args, check=True):
-    proc = subprocess.run(["git", "-C", WORKTREE, *args], capture_output=True, text=True, timeout=120)
+def git_at(worktree, *args, check=True):
+    """git in an explicit worktree."""
+    proc = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True, timeout=120)
     if check and proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
+
+
+def git(*args, check=True):
+    """git in this change's worktree (its state side, for a change in both lanes)."""
+    return git_at(WORKTREE, *args, check=check)
+
+
+def marble_git(*args, check=True):
+    """git in the Marble side's worktree of a change in both lanes."""
+    return git_at(MARBLE_WORKTREE, *args, check=check)
 
 
 def notice(subject, body, loud=True):
@@ -204,15 +274,17 @@ def _local_autoupdate_violations(path, text):
     return hits
 
 
-def guard_violations(diff_range, files):
+def guard_violations(diff_range, files, git_fn=None):
     """Why the change must not deploy, or [] (ADR-0006 invariant 1).
 
     A test counts as deleted when it is deleted, renamed (R*) to a name or
     directory the runner does not discover, or left with no test in it; a
     health check counts as removed when a Health*= line goes, when HealthCmd
     is set to none or empty, when a later HealthCmd= overrides the unit's own,
-    or when a drop-in sets one (bead home-manager-832c.13.4).
+    or when a drop-in sets one (bead home-manager-832c.13.4). git_fn is the git
+    of the worktree to read, this change's own by default.
     """
+    git = git_fn or globals()["git"]
     problems = []
     base, head = (re.split(r"\.\.\.?", diff_range, maxsplit=1) + ["HEAD"])[:2]
     changed = git("diff", "--name-status", "-M", diff_range).splitlines()
@@ -697,8 +769,12 @@ def city_apply(source, sha):
 INSTALL_TIMEOUT = 120
 
 
-def deploy(paths, units, sha=None):
-    """Fast-forward the live checkout and install what the commits touched."""
+def deploy(paths, units, sha=None, source=None):
+    """Fast-forward the live checkout and install what the commits touched.
+
+    A change to marble/city is then applied from source, this change's
+    worktree by default (the Marble side's worktree for a change in both lanes).
+    """
     try:
         proc = host(host_script(paths, units), timeout=INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired as e:
@@ -716,7 +792,36 @@ def deploy(paths, units, sha=None):
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):
+        if source is not None:
+            return city_apply(source, sha)
         return city_apply(WORKTREE, sha or git("rev-parse", "HEAD"))
+    return None
+
+
+# Marble-lane paths the host still reads from the state checkout until
+# ADR-0015 step 6: host/marble-watchdog.py reads the orders from the pin. The
+# bind-mounted files (marble/entrypoint.sh, ssh_config, known_hosts) are found
+# through the units that read them (restart_units).
+HOST_READ_DIRS = ("marble/city/orders/",)
+
+
+def needs_host(paths, units=(), restart=None):
+    """True when these paths need the host script: a state-lane path, or a
+    Marble-lane path that a host unit or the host watchdog still reads from
+    the state checkout. A Marble-lane change that nothing on the host reads is
+    applied to the city alone."""
+    if any(lanes.lane(p) == lanes.STATE for p in paths):
+        return True
+    if any(p.startswith(HOST_READ_DIRS) for p in paths):
+        return True
+    return bool(restart_units(paths, list(units)) if restart is None else restart)
+
+
+def marble_city_apply(paths, source, sha):
+    """Apply a Marble-lane change to the city from its worktree, or None when
+    it touches no city file. No host script: nothing on the host reads it."""
+    if any(p.startswith("marble/city/") for p in paths):
+        return city_apply(source, sha)
     return None
 
 
@@ -765,7 +870,7 @@ def gate_backups(paths, restart):
                                 previous=before, jobs=jobs, worktree=root, restore=restore)
 
 
-def gate_owner_keep(diff_range="origin/main..HEAD"):
+def gate_owner_keep(diff_range="origin/main..HEAD", git_fn=None):
     """The owner-keep gate's report when the change touches a file whose main
     text carries a `# owner-keep:` marker, or None when it touches none.
 
@@ -773,8 +878,9 @@ def gate_owner_keep(diff_range="origin/main..HEAD"):
     deleted file as empty) and owner_keep.problems compares them, per unit
     section in openclaw.quadlets and as one section anywhere else. A side git
     cannot read raises RuntimeError: the caller refuses, it never assumes the
-    marker is gone or kept.
+    marker is gone or kept. git_fn is the git of the worktree to read.
     """
+    git = git_fn or globals()["git"]
     base, head = (re.split(r"\.\.\.?", diff_range, maxsplit=1) + ["HEAD"])[:2]
     found = []
     for line in git("diff", "--name-status", "-M", diff_range).splitlines():
@@ -806,12 +912,26 @@ def result(outcome, res, change, summary, gc=None, cleanup=True, **extra):
         if receipt["attempt_id"] != saved["attempt_id"]:
             raise wt.ReceiptError("the worktree receipt changed during deploy")
         if cleanup and receipt["cleanup"] != "done":
-            receipt = wt.cleanup(bead)
+            receipt = (wt.cleanup(bead) if RECEIPT_CLONE == CLONE
+                       else wt.cleanup(bead, repo=RECEIPT_CLONE))
         meta["marble.worktree_cleanup"] = receipt["cleanup"] if cleanup else "kept"
     except (wt.ReceiptError, OSError, ValueError) as e:
         meta["marble.worktree_cleanup"] = "pending"
         meta["gc.failure_reason"] = wt.FAIL_CLOSED
         meta["marble.worktree_cleanup_error"] = str(e)[:200]
+    if MARBLE_LANE:
+        try:
+            bead, saved = MARBLE_LANE
+            receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+            if receipt["attempt_id"] != saved["attempt_id"]:
+                raise wt.ReceiptError("the Marble side's worktree receipt changed during deploy")
+            if cleanup and receipt["cleanup"] != "done":
+                receipt = wt.cleanup(bead, repo=MARBLE_CLONE)
+            meta["marble.marble_worktree_cleanup"] = receipt["cleanup"] if cleanup else "kept"
+        except (wt.ReceiptError, OSError, ValueError) as e:
+            meta["marble.marble_worktree_cleanup"] = "pending"
+            meta["gc.failure_reason"] = wt.FAIL_CLOSED
+            meta["marble.marble_worktree_cleanup_error"] = str(e)[:200]
     done(outcome, summary, meta)
 
 
@@ -863,14 +983,59 @@ def verify_worktree():
     """Fail closed unless the worktree still matches prepare's exact receipt."""
     bead, saved = RECEIPT
     receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
-    wt.verify_identity(receipt, bead_id=bead, repo=CLONE, expected_path=WORKTREE,
+    wt.verify_identity(receipt, bead_id=bead, repo=RECEIPT_CLONE, expected_path=WORKTREE,
                        expected_branch=saved["branch"])
-    wt.verify(bead_id=bead, receipt=receipt, repo=CLONE)
+    wt.verify(bead_id=bead, receipt=receipt, repo=RECEIPT_CLONE)
+
+
+def verify_marble_worktree():
+    """The same check for the Marble side's worktree of a change in both lanes."""
+    bead, saved = MARBLE_LANE
+    receipt = wt.read_receipt(bead, pass_dir=os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR))
+    wt.verify_identity(receipt, bead_id=bead, repo=MARBLE_CLONE, expected_path=MARBLE_WORKTREE,
+                       expected_branch=saved["branch"])
+    wt.verify(bead_id=bead, receipt=receipt, repo=MARBLE_CLONE)
+
+
+def commit_link(lane, sha):
+    """The Forgejo link of a commit in its lane's repository."""
+    return f"{FORGEJO_WEB}/{MARBLE_SLUG if lane == lanes.MARBLE else REPO}/commit/{sha}"
 
 
 # Under one step's budget (run-step.py, home-manager-832c.5.8): the push step
 # runs fetch, the live claims (90 s), the guards, the backup gate and this push.
 PUSH_TIMEOUT = 120
+
+
+def foreign_commits(commits, tag, git_fn):
+    """The commits that are not Marble's own for this change (short shas).
+    git_fn is the git of the worktree they are in, this change's own by default."""
+    git_fn = git_fn or globals()["git"]
+    return [sha[:9] for sha in commits
+            if git_fn("log", "-1", "--format=%an", sha) != "Marble"
+            or tag not in [l.strip() for l in git_fn("log", "-1", "--format=%B", sha).splitlines()]]
+
+
+def owner_keep_refusal(change, diff_range, git_fn):
+    """Close the push as failed when the owner-keep gate refuses one lane."""
+    try:
+        kept = gate_owner_keep(diff_range, git_fn=git_fn)
+    except RuntimeError as e:
+        kept = {"state": "refused", "reason": owner_keep.REFUSED, "problems": [],
+                "message": f"Owner-keep gate could not read the change, so it refuses it: {e}"}
+    if kept:
+        kept_path = PASS_DIR / "owner-keep.json"
+        kept_path.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
+        print(f"owner-keep: {kept['message']}", file=sys.stderr)
+        push_closed("fail", "failed", change, f"{change['title']}: not deployed: {kept['message']}",
+                    owner_keep=kept_path.name,
+                    gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
+
+
+def push_worktree(worktree):
+    """`git push origin HEAD:main` from one worktree."""
+    return subprocess.run(["git", "-C", str(worktree), "push", "-q", "origin", "HEAD:main"],
+                          capture_output=True, text=True, timeout=PUSH_TIMEOUT)
 
 
 def push_main(before_push=None):
@@ -880,7 +1045,12 @@ def push_main(before_push=None):
 
     before_push(paths, units, restart) runs once every gate has passed, just
     before the push; a string it returns refuses the push with that reason.
-    marble-migration copies the database into its new volume there (#1114)."""
+    marble-migration copies the database into its new volume there (#1114).
+
+    A change in both lanes (ADR-0015 step 5) has its Marble side in a second
+    worktree. That side passes the lane rule, the guards, its Marble-Change
+    line and owner-keep first; the state side then passes the same and the
+    host gates; the Marble side pushes, then the state side."""
     cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
     change = load_change(cid)
     files = [f for f in change["files"].split(",") if f]
@@ -896,84 +1066,172 @@ def push_main(before_push=None):
     if not RECEIPT:
         done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
-    if not commits:
+    if MARBLE_LANE_ERROR:
+        done("fail", f"Deploy {cid}: the Marble side's worktree receipt does not verify "
+             f"({MARBLE_LANE_ERROR}); no commit was pushed.",
+             {"marble.marble_worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
+    two = MARBLE_LANE is not None
+    marble_commits = []
+    if two:
+        marble_git("fetch", "-q", "origin")
+        verify_marble_worktree()
+        marble_commits = marble_git("rev-list", "--reverse", "origin/main..HEAD").split()
+    if not commits and not marble_commits:
         push_closed("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
     diff_range = "origin/main..HEAD"
-    paths = git("diff", "--name-only", diff_range).split()
-    try:
-        claimed_files, claimed_units = live_claims()
-    except RuntimeError as e:
-        push_closed("fail", "failed", change, f"{change['title']}: {e}")
-    hit = sorted(set(paths) & claimed_files)
-    busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
-    problems = guard_violations(diff_range, files)
+    tag = f"Marble-Change: {PASS}/{cid}"
+    marble_paths, marble_host = [], False
+    if marble_commits:
+        # The Marble side first: its own lane, files, guards and commits.
+        marble_paths = marble_git("diff", "--name-only", diff_range).split()
+        problems = [f"{p} is not under marble/, so it does not belong in the Marble side's worktree"
+                    for p in lanes.outside(marble_paths, lanes.MARBLE)]
+        problems += guard_violations(diff_range, files, git_fn=marble_git)
+        if problems:
+            push_closed("skipped", "skipped", change,
+                        f"{change['title']}: not deployed: the Marble side {sentences(problems)}")
+        foreign = foreign_commits(marble_commits, tag, marble_git)
+        if foreign:
+            push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the Marble "
+                        f"side's commits {', '.join(foreign)} are not Marble's commits for this "
+                        f"change (no '{tag}').")
+        owner_keep_refusal(change, diff_range, marble_git)
+        marble_host = needs_host(marble_paths, units)
+
+    paths = git("diff", "--name-only", diff_range).split() if commits else []
+    # The lane of this change's own worktree: the state side of a change in
+    # both lanes; for a one-lane change the lane its files are in (a change
+    # in both lanes from before prepare split them stays the state lane).
+    lane = lanes.STATE if two else (lanes.lane_of(paths) or lanes.STATE)
+    own_host = bool(commits) and (lane == lanes.STATE or needs_host(paths, units))
+    # Today's host gates cover every path the host script installs.
+    host_paths = (paths if own_host else []) + (marble_paths if marble_host else [])
+    hit, busy = [], []
+    if host_paths:
+        try:
+            claimed_files, claimed_units = live_claims()
+        except RuntimeError as e:
+            push_closed("fail", "failed", change, f"{change['title']}: {e}")
+        hit = sorted(set(host_paths) & claimed_files)
+        busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
+    problems = []
+    if commits:
+        if two:
+            problems += [f"{p} is under marble/, so it belongs in the Marble side's worktree"
+                         for p in lanes.outside(paths, lanes.STATE)]
+        problems += guard_violations(diff_range, files)
     if hit or busy or problems:
         why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
         push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: {why}",
                     claims=", ".join(hit + busy))
-    # Only this change's own commits go out: authored as Marble and tagged by
-    # its apply step. A model session that outlived an earlier pass can commit
-    # into the clone too; its commits carry another tag, or none.
-    tag = f"Marble-Change: {PASS}/{cid}"
-    foreign = [sha[:9] for sha in commits
-               if git("log", "-1", "--format=%an", sha) != "Marble"
-               or tag not in [l.strip() for l in git("log", "-1", "--format=%B", sha).splitlines()]]
-    if foreign:
-        push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
-                    f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
+    if commits:
+        # Only this change's own commits go out: authored as Marble and tagged
+        # by its apply step. A model session that outlived an earlier pass can
+        # commit into the clone too; its commits carry another tag, or none.
+        foreign = foreign_commits(commits, tag, None)
+        if foreign:
+            push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
+                        f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
+        owner_keep_refusal(change, diff_range, None)
 
-    try:
-        kept = gate_owner_keep(diff_range)
-    except RuntimeError as e:
-        kept = {"state": "refused", "reason": owner_keep.REFUSED, "problems": [],
-                "message": f"Owner-keep gate could not read the change, so it refuses it: {e}"}
-    if kept:
-        kept_path = PASS_DIR / "owner-keep.json"
-        kept_path.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
-        print(f"owner-keep: {kept['message']}", file=sys.stderr)
-        push_closed("fail", "failed", change, f"{change['title']}: not deployed: {kept['message']}",
-                    owner_keep=kept_path.name,
-                    gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
-
-    restart = restart_units(paths, units)
-    # Claim beads (ticket #1106): a fault agent that holds one of these units
-    # gets it; this change is dropped before anything is pushed.
-    try:
-        held = unit_claims.held_by_others(set(units) | set(restart), holder=PASS)
-    except unit_claims.ClaimError as e:
-        push_closed("fail", "failed", change, f"{change['title']}: cannot read the claim beads: {e}")
-    if held:
-        push_closed("skipped", "skipped", change,
-                    f"{change['title']}: not deployed: another agent's claim on {', '.join(held)}",
-                    claims=", ".join(held))
-    report = gate_backups(paths, restart)
-    if report:
-        gate_path = PASS_DIR / "backup-gate.json"
-        gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
-        print(f"backup-gate: {report['message']}", file=sys.stderr)
-        if report["state"] != "allowed":
-            push_closed("fail", "failed", change, f"{change['title']}: {report['message']}",
-                        backup_gate=gate_path.name,
-                        gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
+    restart = restart_units(host_paths, units) if host_paths else []
+    report = None
+    if host_paths:
+        # Claim beads (ticket #1106): a fault agent that holds one of these
+        # units gets it; this change is dropped before anything is pushed.
+        try:
+            held = unit_claims.held_by_others(set(units) | set(restart), holder=PASS)
+        except unit_claims.ClaimError as e:
+            push_closed("fail", "failed", change, f"{change['title']}: cannot read the claim beads: {e}")
+        if held:
+            push_closed("skipped", "skipped", change,
+                        f"{change['title']}: not deployed: another agent's claim on {', '.join(held)}",
+                        claims=", ".join(held))
+        report = gate_backups(host_paths, restart)
+        if report:
+            gate_path = PASS_DIR / "backup-gate.json"
+            gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+            print(f"backup-gate: {report['message']}", file=sys.stderr)
+            if report["state"] != "allowed":
+                push_closed("fail", "failed", change, f"{change['title']}: {report['message']}",
+                            backup_gate=gate_path.name,
+                            gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
 
     if before_push:
         why = before_push(paths, units, restart)
         if why:
             push_closed("fail", "failed", change, f"{change['title']}: not deployed: {why}",
                         gc={"gc.failure_class": "hard", "gc.failure_reason": "before_push_refused"})
-    base = git("rev-parse", "origin/main")
-    head = git("rev-parse", "HEAD")
-    write_push_record(cid, result="pushing", base=base, head=head, paths=paths, units=units,
-                      restart=restart, gate=report["message"] if report else "")
-    push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
-                          text=True, timeout=PUSH_TIMEOUT)
-    if push.returncode != 0:
-        push_closed("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
-    write_push_record(cid, result="pushed", base=base, head=head, paths=paths, units=units,
-                      restart=restart, gate=report["message"] if report else "")
+
+    pushed = {}
+    if marble_commits:
+        pushed[lanes.MARBLE] = {"worktree": "marble", "base": marble_git("rev-parse", "origin/main"),
+                                "head": marble_git("rev-parse", "HEAD"), "paths": marble_paths,
+                                "host": marble_host}
+    if commits:
+        pushed[lane] = {"worktree": "own", "base": git("rev-parse", "origin/main"),
+                        "head": git("rev-parse", "HEAD"), "paths": paths, "host": own_host}
+    gate_message = report["message"] if report else ""
+
+    def record(state, **extra):
+        own = pushed.get(lane) or pushed[lanes.MARBLE]
+        write_push_record(cid, result=state, base=own["base"], head=own["head"],
+                          paths=[p for l in pushed.values() for p in l["paths"]], units=units,
+                          restart=restart, gate=gate_message, lanes=pushed, **extra)
+
+    record("pushing")
+    if marble_commits:
+        push = push_worktree(MARBLE_WORKTREE)
+        if push.returncode != 0:
+            push_closed("fail", "failed", change, f"{change['title']}: the Marble side's push failed: "
+                        f"{push.stderr.strip()[-200:]}")
+    if commits:
+        if marble_commits and same_clone(RECEIPT_CLONE, MARBLE_CLONE):
+            # One repository holds both lanes until ADR-0015 step 6: main moved
+            # with the Marble side, so the state side goes on top of it.
+            try:
+                git("fetch", "-q", "origin")
+                git("rebase", "-q", "origin/main")
+                pushed[lane].update(base=git("rev-parse", "origin/main"), head=git("rev-parse", "HEAD"))
+            except RuntimeError as e:
+                git("rebase", "--abort", check=False)
+                state_failed(change, record, pushed, lane,
+                             f"the state side could not be rebased onto it: {e}")
+            record("pushing")
+        push = push_worktree(WORKTREE)
+        if push.returncode != 0:
+            if marble_commits:
+                state_failed(change, record, pushed, lane, f"the state side's push failed: "
+                             f"{push.stderr.strip()[-200:]}")
+            push_closed("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
+    record("pushed")
+    head = (pushed.get(lane) or pushed[lanes.MARBLE])["head"]
     gate = {"backup_gate": "backup-gate.json"} if report else {}
-    result("pass", "pushed", change, f"{change['title']}: pushed {head[:9]} to main; the deploy step installs it.",
-           cleanup=False, commit=head, **gate)
+    extra = ({"marble_commit": pushed[lanes.MARBLE]["head"]} if two and lanes.MARBLE in pushed else {})
+    pushed_what = (" and ".join(f"the {name} side {l['head'][:9]}" for name, l in pushed.items())
+                   if two else head[:9])
+    result("pass", "pushed", change, f"{change['title']}: pushed {pushed_what} to main; the deploy step installs it.",
+           cleanup=False, commit=head, **gate, **extra)
+
+
+def state_failed(change, record, pushed, lane, why):
+    """The Marble side is on main but the state side is not: the deploy step
+    still applies the Marble side (it is written to work with the old state),
+    and the push step fails with both facts."""
+    marble = pushed[lanes.MARBLE]["head"]
+    pushed.pop(lane, None)
+    record("pushed", dropped=why)
+    notice("a two-lane change landed half",
+           f"Pass {PASS}: {change['title']}: the Marble side {marble[:9]} is on main, but {why}. "
+           f"The deploy step applies the Marble side only.")
+    result("fail", "failed", change, f"{change['title']}: the Marble side {marble[:9]} is on main, "
+           f"but {why}.", cleanup=False, commit=marble, marble_commit=marble,
+           gc={"gc.failure_class": "hard", "gc.failure_reason": "state_side_not_pushed"})
+
+
+def lane_worktree(name):
+    """The worktree a pushed lane came from: 'own' or 'marble'."""
+    return MARBLE_WORKTREE if name == "marble" else WORKTREE
 
 
 def main():
@@ -995,6 +1253,8 @@ def main():
     if not RECEIPT:
         done("fail", f"Deploy {cid} has no worktree receipt; nothing was installed.",
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
+    if record.get("lanes"):
+        return deploy_lanes(change, record, state)
     head = record["head"]
     if git("rev-parse", "HEAD") != head:
         result("fail", "failed", change, f"{change['title']}: the worktree is no longer at the pushed "
@@ -1012,6 +1272,11 @@ def main():
     err = deploy(paths, units, sha=head)
     if err:
         result("fail", "failed", change, f"{change['title']}: {err}", commit=head)
+    applied(change, record, restart, link, head)
+
+
+def applied(change, record, restart, link, head, **extra):
+    """Close the deploy step as applied, with the units the settle step checks."""
     # The settle step checks these units over several attempts; deploy only says
     # which ones it acted on, and how each may be acted on.
     kinds = unit_kinds(restart, quadlet_dir=Path(WORKTREE),
@@ -1022,7 +1287,60 @@ def main():
     gate = {"backup_gate": "backup-gate.json"} if record.get("gate") else {}
     result("pass", "applied", change,
            f"{change['class']}: {change['title']}. Commit {link}. {settled}{proved}",
-           commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True), **gate)
+           commit=head, units=" ".join(restart), kinds=json.dumps(kinds, sort_keys=True), **gate, **extra)
+
+
+def deploy_lanes(change, record, state):
+    """Deploy a push record that names its lanes (ADR-0015 step 5).
+
+    Each lane's worktree must still be at the commit it pushed, and a push
+    step that stopped must have left that commit on its main. The Marble lane
+    is applied to the city from its own worktree first, with no host script,
+    unless a host unit still reads one of its paths; then the host script
+    installs the state lane (and any such Marble path) as before.
+    """
+    pushed = record["lanes"]
+    if lanes.MARBLE in pushed and pushed[lanes.MARBLE].get("worktree") == "marble" and not MARBLE_LANE:
+        done("fail", f"Deploy {change['change_id']} has no worktree receipt for its Marble side; "
+             "nothing was installed.",
+             {"marble.marble_worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
+    for name, lane in pushed.items():
+        tree = lane_worktree(lane.get("worktree"))
+        if git_at(tree, "rev-parse", "HEAD") != lane["head"]:
+            result("fail", "failed", change, f"{change['title']}: the {name} side's worktree is no longer "
+                   f"at the pushed commit {lane['head'][:9]}; nothing was installed.", commit=lane["head"])
+    verify_worktree()
+    if MARBLE_LANE:
+        verify_marble_worktree()
+    if state == "pushing":
+        # The push step died during or after its push: install only commits main holds.
+        for name, lane in pushed.items():
+            tree = lane_worktree(lane.get("worktree"))
+            git_at(tree, "fetch", "-q", "origin")
+            if subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", lane["head"],
+                               "origin/main"], capture_output=True, timeout=60).returncode != 0:
+                result("skipped", "failed", change, f"{change['title']}: not deployed: the push step "
+                       f"stopped and the {name} side {lane['head'][:9]} is not on main.")
+    units, restart = record["units"], record["restart"]
+    marble = pushed.get(lanes.MARBLE)
+    err = None
+    if marble and not marble.get("host"):
+        # The Marble side first, from its own worktree: no host pull, no pin.
+        err = marble_city_apply(marble["paths"], lane_worktree(marble.get("worktree")), marble["head"])
+    host_lanes = [l for l in pushed.values() if l.get("host")]
+    host_paths = [p for l in host_lanes for p in l["paths"]]
+    if not err and host_paths:
+        if marble and marble.get("host"):
+            err = deploy(host_paths, units, sha=marble["head"],
+                         source=lane_worktree(marble.get("worktree")))
+        else:
+            err = deploy(host_paths, units, sha=(host_lanes[0]["head"]))
+    head = record["head"]
+    links = " and ".join(commit_link(name, l["head"]) for name, l in pushed.items())
+    if err:
+        result("fail", "failed", change, f"{change['title']}: {err}", commit=head)
+    extra = {"marble_commit": marble["head"]} if marble and len(pushed) == 2 else {}
+    applied(change, record, restart if host_paths else [], links, head, **extra)
 
 
 if __name__ == "__main__":

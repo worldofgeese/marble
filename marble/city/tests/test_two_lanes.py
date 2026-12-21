@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Two lanes, dark launch (ADR-0015 step 5).
+
+A path under marble/ is the Marble lane, every other path the state lane. These
+tests run the push and the deploy with real git: each lane gets a clone of its
+own bare "remote", so the split path is proven before step 6 makes it real,
+and both lanes also point at one repository, as they do today. The host, the
+claims, the backup gate and city-apply.sh are replaced.
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CITY = Path(__file__).resolve().parents[1]
+STEPS = CITY / "assets" / "steps"
+sys.path.insert(0, str(STEPS))
+sys.dont_write_bytecode = True
+
+spec = importlib.util.spec_from_file_location("deploy_two_lanes", STEPS / "deploy.py")
+deploy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(deploy)
+
+TWO = {"change_id": "c1", "class": "factory", "title": "Two lanes", "issue": "",
+       "files": "marble/city/assets/x.py,openclaw.quadlets", "units": "radicale.service",
+       "plan": "p", "check": "true"}
+GIT_ENV = {"GIT_AUTHOR_NAME": "Marble", "GIT_AUTHOR_EMAIL": "marble@example.invalid",
+           "GIT_COMMITTER_NAME": "Marble", "GIT_COMMITTER_EMAIL": "marble@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+class Done(Exception):
+    def __init__(self, outcome, summary, metadata):
+        super().__init__(summary)
+        self.outcome, self.summary, self.metadata = outcome, summary, metadata or {}
+
+
+def fake_done(outcome, summary, metadata=None, root_metadata=None, transient=None, reason=None):
+    raise Done(outcome, summary, metadata)
+
+
+def run(*args, cwd=None):
+    proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, **GIT_ENV})
+    if proc.returncode != 0:
+        raise AssertionError(f"{' '.join(args)}: {proc.stderr}")
+    return proc.stdout.strip()
+
+
+def make_remote(root, name, files):
+    """A bare remote with one commit holding files, and a clone of it."""
+    bare, clone = root / f"{name}.git", root / name
+    run("git", "init", "-q", "--bare", "-b", "main", str(bare))
+    run("git", "clone", "-q", str(bare), str(clone))
+    for path, text in files.items():
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text)
+    run("git", "-C", str(clone), "add", "-A")
+    run("git", "-C", str(clone), "commit", "-q", "-m", "base")
+    run("git", "-C", str(clone), "push", "-q", "origin", "HEAD:main")
+    return bare, clone
+
+
+def worktree(clone, path, branch):
+    run("git", "-C", str(clone), "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+    return path
+
+
+def commit(tree, files, tag="Marble-Change: p1/c1"):
+    for path, text in files.items():
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(text)
+    run("git", "-C", str(tree), "add", "-A")
+    run("git", "-C", str(tree), "commit", "-q", "-m", "change", "-m", tag)
+    return run("git", "-C", str(tree), "rev-parse", "HEAD")
+
+
+def main_of(bare):
+    return run("git", "--git-dir", str(bare), "rev-parse", "main")
+
+
+def paths_of(bare, sha):
+    return run("git", "--git-dir", str(bare), "show", "--name-only", "--format=", sha).split()
+
+
+BASE = {"marble/city/assets/x.py": "x = 1\n", "openclaw.quadlets": "# bundle\n", "AGENTS.md": "a\n"}
+
+
+class LanesTest(unittest.TestCase):
+    """Shared set-up: a pass directory, the gates replaced, real git."""
+
+    split = True  # two repositories (after step 6); False: one, as today
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.pass_dir = self.root / "pass"
+        self.pass_dir.mkdir()
+        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [TWO]}))
+        if self.split:
+            self.state_bare, self.state_clone = make_remote(
+                self.root, "state", {"openclaw.quadlets": "# bundle\n", "AGENTS.md": "a\n"})
+            self.marble_bare, self.marble_clone = make_remote(
+                self.root, "marble", {"marble/city/assets/x.py": "x = 1\n"})
+        else:
+            self.state_bare, self.state_clone = make_remote(self.root, "one", BASE)
+            self.marble_bare, self.marble_clone = self.state_bare, self.state_clone
+        self.state_tree = worktree(self.state_clone, self.root / "wt-state", "marble/c1-apply")
+        self.marble_tree = worktree(self.marble_clone, self.root / "wt-marble", "marble/c1-apply.marble")
+        self.applies, self.installs, self.notices = [], [], []
+        patches = [
+            mock.patch.object(deploy, "PASS", "p1"),
+            mock.patch.object(deploy, "PASS_DIR", self.pass_dir),
+            mock.patch.dict("os.environ", {"GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": "c1",
+                                           "MARBLE_PASS_DIR": str(self.pass_dir)}),
+            mock.patch.object(deploy, "CLONE", str(self.state_clone)),
+            mock.patch.object(deploy, "MARBLE_CLONE", str(self.marble_clone)),
+            mock.patch.object(deploy, "RECEIPT_CLONE", str(self.state_clone)),
+            mock.patch.object(deploy, "RECEIPT", ("p1/c1.apply", {"attempt_id": "a1", "branch": "b"})),
+            mock.patch.object(deploy, "WORKTREE", str(self.state_tree)),
+            mock.patch.object(deploy, "MARBLE_LANE", ("p1/c1.apply.marble",
+                                                      {"attempt_id": "a2", "branch": "b2"})),
+            mock.patch.object(deploy, "MARBLE_WORKTREE", str(self.marble_tree)),
+            mock.patch.object(deploy, "MARBLE_LANE_ERROR", ""),
+            mock.patch.object(deploy.wt, "read_receipt",
+                              side_effect=lambda bead, pass_dir=None: {
+                                  "attempt_id": "a2" if bead.endswith(".marble") else "a1",
+                                  "cleanup": "pending"}),
+            mock.patch.object(deploy.wt, "cleanup", return_value={"cleanup": "done"}),
+            mock.patch.object(deploy, "verify_worktree"),
+            mock.patch.object(deploy, "verify_marble_worktree"),
+            mock.patch.object(deploy, "done", side_effect=fake_done),
+            mock.patch.object(deploy, "live_claims", return_value=(set(), set())),
+            mock.patch.object(deploy, "gate_backups", return_value=None),
+            mock.patch.object(deploy.unit_claims, "held_by_others", return_value=[]),
+            mock.patch.object(deploy, "restart_units",
+                              side_effect=lambda paths, units, **kw:
+                              ["radicale.service"] if "openclaw.quadlets" in paths else []),
+            mock.patch.object(deploy, "unit_kinds", return_value={}),
+            mock.patch.object(deploy, "city_apply", side_effect=self.city_apply),
+            mock.patch.object(deploy, "deploy", side_effect=self.install),
+            mock.patch.object(deploy, "notice", side_effect=lambda *a, **k: self.notices.append(a)),
+            mock.patch.object(deploy, "host", side_effect=AssertionError("the host was called")),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def city_apply(self, source, sha):
+        self.applies.append((str(source), sha))
+        return None
+
+    def install(self, paths, units, sha=None, source=None):
+        self.installs.append((list(paths), list(units), sha, source and str(source)))
+        return None
+
+    def record(self):
+        return json.loads((self.pass_dir / "push-c1.json").read_text())
+
+    def push(self):
+        with self.assertRaises(Done) as caught:
+            deploy.push_main()
+        return caught.exception
+
+    def deploy_step(self):
+        with self.assertRaises(Done) as caught:
+            deploy.main()
+        return caught.exception
+
+
+class SplitReposTest(LanesTest):
+    """Each lane in its own repository, with its own remote."""
+
+    def test_a_change_in_both_lanes_pushes_each_side_to_its_own_main(self):
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        state = commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
+        done = self.push()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(main_of(self.marble_bare), marble)
+        self.assertEqual(main_of(self.state_bare), state)
+        record = self.record()
+        self.assertEqual(record["result"], "pushed")
+        self.assertEqual(set(record["lanes"]), {"marble", "state"})
+        self.assertEqual(record["lanes"]["marble"]["head"], marble)
+        self.assertEqual(record["lanes"]["marble"]["paths"], ["marble/city/assets/x.py"])
+        self.assertFalse(record["lanes"]["marble"]["host"])
+        self.assertEqual(record["lanes"]["state"]["head"], state)
+        self.assertTrue(record["lanes"]["state"]["host"])
+        self.assertEqual(record["head"], state)
+        self.assertEqual(record["restart"], ["radicale.service"])
+        self.assertEqual(done.metadata["marble.commit"], state)
+        self.assertEqual(done.metadata["marble.marble_commit"], marble)
+
+        done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        # The Marble side goes to the city from its own worktree, with no host
+        # script; the host script installs the state side only.
+        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
+        self.assertEqual(self.installs, [(["openclaw.quadlets"], ["radicale.service"], state, None)])
+        self.assertEqual(done.metadata["marble.units"], "radicale.service")
+        self.assertEqual(done.metadata["marble.marble_worktree_cleanup"], "done")
+
+    def test_a_marble_file_in_the_state_worktree_is_refused(self):
+        commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        commit(self.state_tree, {"openclaw.quadlets": "# 2\n", "marble/city/assets/x.py": "x = 3\n"})
+        done = self.push()
+        self.assertEqual(done.outcome, "skipped")
+        self.assertIn("belongs in the Marble side's worktree", done.summary)
+        self.assertEqual(len(run("git", "--git-dir", str(self.marble_bare), "log", "--format=%H",
+                                 "main").split()), 1)
+
+    def test_a_state_file_in_the_marble_worktree_is_refused_before_anything_goes_out(self):
+        (self.marble_tree / "openclaw.quadlets").write_text("# not here\n")
+        commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
+        base_state, base_marble = main_of(self.state_bare), main_of(self.marble_bare)
+        done = self.push()
+        self.assertEqual(done.outcome, "skipped")
+        self.assertIn("does not belong in the Marble side's worktree", done.summary)
+        self.assertEqual((main_of(self.state_bare), main_of(self.marble_bare)), (base_state, base_marble))
+
+    def test_a_foreign_commit_on_the_marble_side_stops_both_sides(self):
+        commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"}, tag="Marble-Change: p0/c9")
+        commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
+        base_state = main_of(self.state_bare)
+        done = self.push()
+        self.assertEqual(done.outcome, "skipped")
+        self.assertIn("Marble side's commits", done.summary)
+        self.assertEqual(main_of(self.state_bare), base_state)
+
+    def test_a_deleted_test_on_the_marble_side_is_refused(self):
+        # A test on Marble's main, which the change then deletes.
+        seed = worktree(self.marble_clone, self.root / "wt-seed", "seed")
+        commit(seed, {"marble/city/tests/test_x.py": "def test_x():\n    pass\n"})
+        run("git", "-C", str(seed), "push", "-q", "origin", "HEAD:main")
+        run("git", "-C", str(self.marble_tree), "fetch", "-q", "origin")
+        run("git", "-C", str(self.marble_tree), "reset", "-q", "--hard", "origin/main")
+        run("git", "-C", str(self.marble_tree), "rm", "-q", "marble/city/tests/test_x.py")
+        run("git", "-C", str(self.marble_tree), "commit", "-q", "-m", "rm", "-m", "Marble-Change: p1/c1")
+        commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
+        files = dict(TWO, files=TWO["files"] + ",marble/city/tests/test_x.py")
+        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [files]}))
+        done = self.push()
+        self.assertEqual(done.outcome, "skipped")
+        self.assertIn("deletes the test marble/city/tests/test_x.py", done.summary)
+
+    def test_a_marble_only_change_in_its_own_worktree_needs_no_host(self):
+        # One lane: the change's own worktree is the Marble one, from Marble's clone.
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        with mock.patch.object(deploy, "WORKTREE", str(self.marble_tree)), \
+                mock.patch.object(deploy, "RECEIPT_CLONE", str(self.marble_clone)), \
+                mock.patch.object(deploy, "MARBLE_LANE", None), \
+                mock.patch.object(deploy, "MARBLE_WORKTREE", None), \
+                mock.patch.object(deploy, "live_claims", side_effect=AssertionError("host claims read")):
+            done = self.push()
+            self.assertEqual(done.outcome, "pass", done.summary)
+            self.assertEqual(main_of(self.marble_bare), marble)
+            record = self.record()
+            self.assertEqual(list(record["lanes"]), ["marble"])
+            self.assertEqual(record["lanes"]["marble"]["worktree"], "own")
+            self.assertEqual(record["restart"], [])
+            done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
+        self.assertEqual(self.installs, [])
+        self.assertEqual(done.metadata["marble.units"], "")
+
+    def test_a_state_push_that_fails_after_the_marble_push_still_deploys_the_marble_side(self):
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
+        # Another agent moves the state repo's main after the fetch.
+        other = worktree(self.state_clone, self.root / "wt-other", "other")
+        commit(other, {"AGENTS.md": "b\n"}, tag="x")
+        real_push = deploy.push_worktree
+
+        def push(tree):
+            if str(tree) == str(self.state_tree):
+                run("git", "-C", str(other), "push", "-q", "origin", "HEAD:main")
+            return real_push(tree)
+
+        with mock.patch.object(deploy, "push_worktree", side_effect=push):
+            done = self.push()
+        self.assertEqual(done.outcome, "fail")
+        self.assertEqual(done.metadata["gc.failure_reason"], "state_side_not_pushed")
+        self.assertEqual(main_of(self.marble_bare), marble)
+        record = self.record()
+        self.assertEqual(record["result"], "pushed")
+        self.assertEqual(list(record["lanes"]), ["marble"])
+        self.assertIn("state side's push failed", record["dropped"])
+        self.assertTrue(self.notices)
+        done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
+        self.assertEqual(self.installs, [])
+
+    def test_a_push_step_that_stopped_deploys_only_commits_main_holds(self):
+        commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        state = commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
+        lanes_ = {"state": {"worktree": "own", "base": "b", "head": state,
+                            "paths": ["openclaw.quadlets"], "host": True}}
+        (self.pass_dir / "push-c1.json").write_text(json.dumps({
+            "pass": "p1", "change": "c1", "result": "pushing", "head": state, "base": "b",
+            "paths": ["openclaw.quadlets"], "units": [], "restart": [], "gate": "", "lanes": lanes_}))
+        with mock.patch.object(deploy, "MARBLE_LANE", None):
+            done = self.deploy_step()
+        self.assertEqual(done.outcome, "skipped")
+        self.assertIn("the state side", done.summary)
+        self.assertEqual(self.installs, [])
+
+
+class OneRepoTest(LanesTest):
+    """Both lanes in one repository, as until ADR-0015 step 6."""
+
+    split = False
+
+    def test_the_state_side_is_rebased_onto_the_marble_push(self):
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
+        done = self.push()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        head = main_of(self.state_bare)
+        # Main holds the Marble side, then the state side on top of it.
+        self.assertEqual(run("git", "--git-dir", str(self.state_bare), "rev-parse", "main~1"), marble)
+        self.assertEqual(paths_of(self.state_bare, head), ["openclaw.quadlets"])
+        record = self.record()
+        self.assertEqual(record["lanes"]["state"]["head"], head)
+        self.assertEqual(record["lanes"]["state"]["base"], marble)
+        self.assertEqual(record["head"], head)
+        done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
+        self.assertEqual(self.installs, [(["openclaw.quadlets"], ["radicale.service"], head, None)])
+
+    def test_a_one_lane_state_change_records_and_deploys_as_before(self):
+        state = commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
+        with mock.patch.object(deploy, "MARBLE_LANE", None), \
+                mock.patch.object(deploy, "MARBLE_WORKTREE", None):
+            done = self.push()
+            self.assertEqual(done.outcome, "pass", done.summary)
+            self.assertEqual(done.summary, "Two lanes: pushed " + state[:9] +
+                             " to main; the deploy step installs it.")
+            self.assertNotIn("marble.marble_commit", done.metadata)
+            record = self.record()
+            for key in ("base", "head", "paths", "units", "restart", "gate"):
+                self.assertIn(key, record)
+            self.assertEqual(record["paths"], ["openclaw.quadlets"])
+            self.assertEqual(list(record["lanes"]), ["state"])
+            done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.installs, [(["openclaw.quadlets"], ["radicale.service"], state, None)])
+        self.assertEqual(self.applies, [])
+        self.assertNotIn("marble.marble_worktree_cleanup", done.metadata)
+
+    def test_a_marble_path_a_host_unit_reads_keeps_the_host_path(self):
+        commit(self.state_tree, {"marble/entrypoint.sh": "#!/bin/sh\n"})
+        with mock.patch.object(deploy, "MARBLE_LANE", None), \
+                mock.patch.object(deploy, "MARBLE_WORKTREE", None), \
+                mock.patch.object(deploy, "restart_units", return_value=["marble.service"]):
+            (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [
+                dict(TWO, files="marble/entrypoint.sh")]}))
+            done = self.push()
+            self.assertEqual(done.outcome, "pass", done.summary)
+            record = self.record()
+            self.assertTrue(record["lanes"]["marble"]["host"])
+            self.assertEqual(record["restart"], ["marble.service"])
+            self.deploy_step()
+        self.assertEqual(len(self.installs), 1)
+        self.assertEqual(self.installs[0][0], ["marble/entrypoint.sh"])
+
+    def test_the_watchdogs_orders_keep_the_host_path(self):
+        self.assertTrue(deploy.needs_host(["marble/city/orders/a.toml"], [], restart=[]))
+        self.assertFalse(deploy.needs_host(["marble/city/assets/x.py"], [], restart=[]))
+        self.assertTrue(deploy.needs_host(["AGENTS.md"], [], restart=[]))
+
+    def test_an_old_push_record_without_lanes_deploys_as_before(self):
+        state = commit(self.state_tree, {"marble/city/assets/x.py": "x = 9\n"})
+        (self.pass_dir / "push-c1.json").write_text(json.dumps({
+            "pass": "p1", "change": "c1", "result": "pushed", "head": state, "base": "b",
+            "paths": ["marble/city/assets/x.py"], "units": [], "restart": [], "gate": ""}))
+        with mock.patch.object(deploy, "MARBLE_LANE", None):
+            done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.installs, [(["marble/city/assets/x.py"], [], state, None)])
+
+
+class ReceiptCloneTest(unittest.TestCase):
+    def test_a_receipt_from_marbles_own_clone_is_checked_against_it(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            with mock.patch.object(deploy, "CLONE", a), mock.patch.object(deploy, "MARBLE_CLONE", b):
+                self.assertEqual(deploy.receipt_clone({"repo": b}), b)
+                self.assertEqual(deploy.receipt_clone({"repo": a}), a)
+                self.assertEqual(deploy.receipt_clone({"repo": "/elsewhere"}), a)
+            with mock.patch.object(deploy, "CLONE", a), mock.patch.object(deploy, "MARBLE_CLONE", a):
+                self.assertEqual(deploy.receipt_clone({"repo": a}), a)
+
+
+if __name__ == "__main__":
+    unittest.main()
