@@ -75,6 +75,33 @@ def _docstrings(tree):
                 yield body[0].value
 
 
+class TwoClones(unittest.TestCase):
+    """ADR-0015 step 5: the lanes' clones, one directory until step 6."""
+
+    def test_marbles_slug_defaults_to_the_state_repos(self):
+        self.assertEqual(state_repo.marble_slug({}), "kypris/openclaw-config")
+        self.assertEqual(state_repo.marble_slug({"MARBLE_SRC_SLUG": "kypris/marble"}), "kypris/marble")
+        with self.assertRaises(ValueError):
+            state_repo.marble_slug({"MARBLE_SRC_SLUG": "marble"})
+
+    def test_one_clone_holds_both_lanes_until_the_split(self):
+        self.assertEqual(state_repo.lane_clones("/srv/a", "/srv/a"), [(("state", "marble"), "/srv/a")])
+        self.assertEqual(state_repo.lane_clones("/srv/a", "/srv/a/"), [(("state", "marble"), "/srv/a")])
+        self.assertEqual(state_repo.lane_clones("/srv/a", "/srv/b"),
+                         [(("state",), "/srv/a"), (("marble",), "/srv/b")])
+
+    def test_clone_path_prints_the_locators_clones(self):
+        import subprocess
+        script = ASSETS / "clone-path.py"
+        env = {"PATH": "/usr/bin:/bin", "MARBLE_SRC_REPO": "/srv/marble/marble"}
+        out = lambda lane: subprocess.run([sys.executable, str(script), lane], env=env,
+                                          capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out("marble"), "/srv/marble/marble")
+        self.assertEqual(out("state"), "/srv/marble/openclaw-config")
+        self.assertEqual(subprocess.run([sys.executable, str(script)], env=env,
+                                        capture_output=True).returncode, 2)
+
+
 class OneLocator(unittest.TestCase):
     def test_no_step_or_check_names_the_state_repo_itself(self):
         found = []

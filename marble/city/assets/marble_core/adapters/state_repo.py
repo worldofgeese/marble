@@ -10,6 +10,8 @@ use LOCATION (or locate() in tests):
 - MARBLE_SRC_REPO: Marble's own clone, where marble/Containerfile, marble/city
   and the rest of Marble live. Unset, it is the state repo clone, because
   today one repository holds both.
+- MARBLE_SRC_SLUG: the Forgejo owner/name of Marble's own repository, for
+  commit links. Unset, it is the state repo's (MARBLE_ISSUES_REPO).
 
 An empty setting counts as unset. A bad one fails at import, so a step never
 runs against a repository it did not mean.
@@ -17,7 +19,7 @@ runs against a repository it did not mean.
 import os
 from typing import Mapping, Optional
 
-from marble_core.ports.state_repo import StateRepoLocation
+from marble_core.ports.state_repo import _SLUG, StateRepoLocation
 
 CLONE = "/srv/marble/openclaw-config"
 HOST_CHECKOUT = "~/openclaw-config"
@@ -49,5 +51,32 @@ def marble_source(env: Optional[Mapping[str, str]] = None) -> str:
     return src
 
 
+def marble_slug(env: Optional[Mapping[str, str]] = None) -> str:
+    """The Forgejo owner/name of Marble's own repository, for commit links."""
+    env = os.environ if env is None else env
+    slug = _setting(env, "MARBLE_SRC_SLUG") or locate(env).issues
+    if not _SLUG.match(slug):
+        raise ValueError(f"Marble's repository must be owner/name, not {slug!r}")
+    return slug
+
+
+def same_clone(a: str, b: str) -> bool:
+    """True when two clone paths name one directory (ADR-0015: until step 6
+    Marble's clone is the state clone)."""
+    return os.path.realpath(str(a)) == os.path.realpath(str(b))
+
+
+def lane_clones(state: Optional[str] = None, marble: Optional[str] = None):
+    """[(lanes, clone)] for each distinct clone a change can land in, the state
+    clone first. Until the split both lanes share one clone: one pair, holding
+    ("state", "marble")."""
+    state = state or LOCATION.clone
+    marble = marble or MARBLE_SRC
+    if same_clone(state, marble):
+        return [(("state", "marble"), state)]
+    return [(("state",), state), (("marble",), marble)]
+
+
 LOCATION = locate()
 MARBLE_SRC = marble_source()
+MARBLE_SLUG = marble_slug()
