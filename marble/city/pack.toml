@@ -1,4 +1,5 @@
-# Marble's city pack (spec: Forgejo issue #27). Tracked in openclaw-config and
+# Marble's city pack (spec: Forgejo issue #27). Tracked in Marble's own
+# repository, kypris/marble (in openclaw-config until ADR-0015 step 6), and
 # applied to /srv/marble/city by marble/city-apply.sh; never edit the live copy.
 # No named sessions: nothing runs between passes, and nothing waits for Tao.
 [pack]

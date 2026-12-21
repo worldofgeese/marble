@@ -1,5 +1,6 @@
 #!/usr/bin/bash
-# Apply the city config tracked in openclaw-config (marble/city/) to Marble's
+# Apply the city config tracked in Marble's own repository, kypris/marble
+# (marble/city/; in kypris/openclaw-config until ADR-0015 step 6), to Marble's
 # live city, inside the container. Nothing is edited only in the volume
 # (Forgejo issue #17): change marble/city/ in git, push it, then run this.
 #

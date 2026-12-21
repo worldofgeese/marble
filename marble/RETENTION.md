@@ -44,12 +44,16 @@ the restart below adopts nothing.
 1. Merge the branch, then in the container pull the factory clone and apply:
 
    ```bash
-   podman exec -w /srv/marble/openclaw-config marble git pull --ff-only
-   podman exec -w /srv/marble/openclaw-config marble ./marble/city-apply.sh --check
+   podman exec -w /srv/marble/marble marble git pull --ff-only
+   podman exec -w /srv/marble/marble marble ./marble/city-apply.sh --check
    #   DRIFT city/city.toml
-   podman exec -w /srv/marble/openclaw-config marble ./marble/city-apply.sh
+   podman exec -w /srv/marble/marble marble ./marble/city-apply.sh
    #   applied … ; gc reload → Config reloaded: …
    ```
+
+   `/srv/marble/marble` is Marble's own clone (kypris/marble). Before the
+   split of ADR-0015 step 6 it was `/srv/marble/openclaw-config`, the state
+   repo's clone, which then held `marble/` too.
 
    `city-apply.sh` applies the checkout it runs from, so a hand-run here uses
    the clone's HEAD. Deploy instead passes the pass's pushed worktree
