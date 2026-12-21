@@ -11,12 +11,12 @@ import time
 ORDER_TIMEOUT = 3700
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-d9a3b2f/"
+RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-6ff7d64/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
-ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-d9a3b2f/"
+ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-6ff7d64/"
               "tdarr/acquisition/recovery_search_status.py")
-OUTCOMES = {"waiting-for-idle", "active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
+OUTCOMES = {"waiting-for-storage", "waiting-for-idle", "active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
             "unknown", "blocked", "no-acceptable-release", "interactive-ready"}
 
 

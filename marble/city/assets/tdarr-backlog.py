@@ -1477,6 +1477,7 @@ def recovery_service_status(path, kind, now):
     if kind == "search":
         labels = {
             "waiting-for-idle": "waiting for playback or downloads to finish",
+            "waiting-for-storage": "recovery space is reserved, waiting before searching for more copies",
             "active-operation": "a recovery is already in progress",
             "allowance-or-active-operation": "previous run deferred the search",
             "preflight-budget-exhausted": "checked ten files and will try more next time",

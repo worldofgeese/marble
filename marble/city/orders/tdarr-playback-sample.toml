@@ -1,0 +1,6 @@
+[order]
+description = "Observe the two playback fixtures during normal Android TV use"
+trigger = "cooldown"
+interval = "1m"
+exec = "assets/tdarr-playback-sample.py"
+timeout = "90s"
