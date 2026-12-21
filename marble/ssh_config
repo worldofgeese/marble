@@ -1,7 +1,7 @@
 # Marble's shell on the host (Forgejo issue #10, "Host access"):
 # worldofgeese@loving-kypris with the factory's own key. Its entry is
 # ~/.ssh/authorized_keys.d/marble (not ~/.ssh/authorized_keys), whose forced
-# command marble/host-shell.sh records every command in the host journal under
+# command host/host-shell.sh (run from the host pin) records every command in the host journal under
 # tag marble (`journalctl -t marble -g '^ssh: '`) and runs it unchanged.
 Host loving-kypris host
     HostName host.containers.internal

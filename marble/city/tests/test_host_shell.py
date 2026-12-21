@@ -194,7 +194,7 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
             self.assertIn("Bearer <redacted>", log)
 
     def test_the_host_shim_redacts_the_same_way(self):
-        wrapper = WRAPPER.parents[2] / "host-shell.sh"
+        wrapper = WRAPPER.parents[3] / "host" / "host-shell.sh"
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
                "SSH_ORIGINAL_COMMAND": "env SWAMP_API_KEY=swamp_jaQLAhVRwQgHQLMCuMgGq true"}
         result = subprocess.run([BASH, str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
