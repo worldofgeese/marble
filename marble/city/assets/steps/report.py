@@ -82,7 +82,7 @@ CLONE = STATE_REPO.clone
 # the formulas and the ADRs (bead home-manager-832c.13.4).
 GUARD_FILES = tuple(f"marble/city/assets/steps/{name}.py"
                     for name in ("deploy", "push", "plan", "limits", "settle", "undo"))
-GUARD_DIRS = ("marble/city/tests/",)  # and everything under them
+GUARD_DIRS = ("marble/city/tests/", "marble/city/state_checks/", "tests/", "host/tests/")  # and everything under them
 GUARD_GLOBS = (("marble/city/formulas/", ".toml"), ("docs/adr/", ""))  # direct children
 
 
