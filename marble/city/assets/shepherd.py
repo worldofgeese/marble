@@ -25,6 +25,7 @@ from pathlib import Path
 import scorecard
 import unit_claims
 from marble_core.domain import owner_keep
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 import workflows as wf
 from workflows import CITY, run
 
@@ -38,7 +39,7 @@ SECRET = Path("/run/secrets/opencode_go_api_key")
 STATE = CITY.parent / "state" / "shepherd.json"
 LOG_BASELINE = CITY.parent / "state" / "shepherd-log-baseline.json"
 STATE_DIR = CITY.parent / "state"
-CLONE = Path("/srv/marble/openclaw-config")
+CLONE = Path(STATE_REPO.clone)
 QUADLETS = CLONE / "openclaw.quadlets"
 GLOBAL_OPENCODE = Path.home() / ".config" / "opencode"  # kept free of Tincan for city sessions (#1109)
 GO = "opencode-go/deepseek-v4.1-flash"  # DeepSeek V4.1 Flash 1214

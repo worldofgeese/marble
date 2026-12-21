@@ -33,7 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, HTTPError, URLError, done, github, host  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
-CLONE = Path("/srv/marble/openclaw-config")
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = Path(STATE_REPO.clone)
 WORKTREE_BEAD = f"{PASS}/upgrade"
 CONTAINERFILE = "marble/Containerfile"
 BUNDLE = "openclaw.quadlets"

@@ -22,7 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR  # noqa: E402
 
-CLONE = Path("/srv/marble/openclaw-config")
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = Path(STATE_REPO.clone)
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 GC = os.environ.get("MARBLE_GC") or "gc"
 TIMEOUT = 120

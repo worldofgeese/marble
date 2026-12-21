@@ -78,7 +78,8 @@ PLAN_WIDTH = 100
 # ADR-0006 invariant 2: a pass that edits a guard is named in its Report. The
 # guards are the files that decide what may deploy, settle and undo, the tests,
 # the formulas and the ADRs (bead home-manager-832c.13.4).
-CLONE = "/srv/marble/openclaw-config"
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = STATE_REPO.clone
 GUARD_FILES = tuple(f"marble/city/assets/steps/{name}.py"
                     for name in ("deploy", "push", "plan", "limits", "settle", "undo"))
 GUARD_DIRS = ("marble/city/tests/",)  # and everything under them

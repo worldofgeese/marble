@@ -33,6 +33,7 @@ from _common import FORGEJO_WEB, HOST_KILL_GRACE, PASS, PASS_DIR, REPO, budget, 
 import deploy  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 FILES = {"marble/Containerfile", "openclaw.quadlets"}
 TUI_FLAGS = ("--model", "--session", "--prompt")
 
@@ -567,14 +568,14 @@ def main():
     meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}
     try:
-        ff = host("cd ~/openclaw-config && git pull -q --ff-only </dev/null && git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null", timeout=120)
+        ff = host(f"cd {STATE_REPO.host_checkout} && git pull -q --ff-only </dev/null && git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null", timeout=120)
         ff_failed = ff.returncode != 0
     except subprocess.TimeoutExpired:
         ff_failed = True
     if ff_failed:
         deploy.notice("a deploy stopped: the fast-forward failed",
                       f"Pass {PASS} pushed the factory upgrade {link}, but `git pull --ff-only` in "
-                      "~/openclaw-config failed, so the factory stays on its image.")
+                      f"{STATE_REPO.host_checkout} failed, so the factory stays on its image.")
         done("fail", f"factory: image {tag} ({state['what']}): pushed as {link}, but the live checkout did not "
              "fast-forward, so the factory stays on its image.",
              {**meta, "marble.result": "failed", "gc.failure_class": "hard",

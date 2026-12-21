@@ -41,9 +41,10 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 from workflows import CITY, budget, deadline, run, workflows  # noqa: E402
 import intake  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL, enable_events, report_broken  # noqa: E402
 
-FORGEJO = "https://paphos.hound-celsius.ts.net/api/v1/repos/kypris/openclaw-config"
+FORGEJO = f"https://paphos.hound-celsius.ts.net/api/v1/repos/{STATE_REPO.issues}"
 TOKEN = Path("/run/secrets/marble_forgejo_token")
 # Only Tao's account opens issue requests: OpenClaw files them as kypris. Anyone
 # else's issue, labelled or not, is never a request. Marble's own requests are

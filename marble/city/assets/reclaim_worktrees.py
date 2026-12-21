@@ -11,6 +11,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 
 
 def _run(cmd: list[str], cwd: Path | None = None, timeout: int = 60) -> tuple[int, str, str]:
@@ -50,7 +51,7 @@ def reclaim_worktree(repo: Path, worktree: Path, *, active_passes: set[str] | No
 
 
 def main(argv: list[str]) -> int:
-    repo = Path(argv[1]) if len(argv) > 1 else Path("/srv/marble/openclaw-config")
+    repo = Path(argv[1]) if len(argv) > 1 else Path(STATE_REPO.clone)
     wt_root = Path(argv[2]) if len(argv) > 2 else Path("/srv/marble/city/.gc/worktrees")
     results = []
     if wt_root.is_dir():

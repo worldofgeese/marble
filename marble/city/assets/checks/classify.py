@@ -130,6 +130,7 @@ _ASSETS_DIR = str(Path(__file__).resolve().parents[1])
 if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import changes as _domain_changes
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain import owner_keep
 from marble_core.domain.changes import (
     clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
@@ -171,7 +172,7 @@ GATE_TIMEOUT = 35
 ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
 PASSES = Path(os.environ.get("MARBLE_PASSES") or "/srv/marble/passes")
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
-REPO = Path(os.environ.get("MARBLE_REPO") or "/srv/marble/openclaw-config")
+REPO = Path(STATE_REPO.clone)
 FEEDBACK = "classify-feedback.md"
 VERDICT = "classify-check.json"
 CONTEXT = "context.json"
@@ -219,7 +220,7 @@ HOST_ROOTS = ("/dev", "/proc", "/sys", "/run", "/tmp", "/usr", "/bin", "/sbin", 
 # checkout `openclaw-config` is known file by file, from the repository.
 HOME = re.compile(r"^(?:/var)?/home/[^/]+/(.*)$")
 HOME_DIRS = (".config/containers/systemd", ".config/systemd/user")
-CHECKOUT = "openclaw-config"
+CHECKOUT = STATE_REPO.stack_name
 # Commands whose arguments are not host paths: a container's, a URL, text.
 NOT_HOST = {"podman", "ssh", "curl", "wget", "echo", "printf", "systemctl", "journalctl"}
 # Shell keywords before a command: `if podman ...`, `do curl ...`.
@@ -1007,7 +1008,7 @@ def check_problems(label, check, repo):
                         "exist: read a container's file with `podman exec NAME cat /path`, its "
                         "logs with `podman logs --since 10m NAME`, a unit's journal with "
                         "`journalctl --user -u UNIT --since -10m`, and a repository file under "
-                        "`~/openclaw-config/`.")
+                        f"`{STATE_REPO.host_checkout}/`.")
     return problems
 
 

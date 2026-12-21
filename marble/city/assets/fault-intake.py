@@ -34,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain import owner_keep  # noqa: E402
 import unit_claims  # noqa: E402
 from workflows import CITY, deadline, run  # noqa: E402
@@ -50,7 +51,7 @@ ATTEMPT_WINDOW = timedelta(hours=1)
 LOOKBACK = "1h"
 TIME_LIMIT = timedelta(minutes=30)  # a fault agent still open then is ended
 FAILOVER = "marble.failover_session"  # the session a failover already moved off
-QUADLETS = Path("/srv/marble/openclaw-config/openclaw.quadlets")
+QUADLETS = Path(STATE_REPO.bundle)
 SSH = {"loving-kypris": "host"}  # hosts whose journal the intake can read
 JOURNAL_LINES, JOURNAL_CHARS, JOURNAL_TIMEOUT = 20, 2500, 20
 GATES = ("Gates: a config change goes through a Marble change (file a `marble-self` bead), "

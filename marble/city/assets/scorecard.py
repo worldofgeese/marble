@@ -36,13 +36,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import faults  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from workflows import CITY, deadline, run  # noqa: E402
 
 ORDER_TIMEOUT = 300  # orders/scorecard.toml timeout
 STATE_DIR = CITY.parent / "state"
 STATE = STATE_DIR / "scorecard.json"
 PASSES = CITY.parent / "passes"
-CLONE = Path("/srv/marble/openclaw-config")
+CLONE = Path(STATE_REPO.clone)
 DEN = "worldofgeese/den"
 MARBLE_EMAIL = "marble@"
 BASELINE_PATTERNS = {"2026-12-12": 423}  # spec #1104 test 3

@@ -20,6 +20,7 @@ _ASSETS = str(Path(__file__).resolve().parents[1])
 if _ASSETS not in sys.path:
     sys.path.append(_ASSETS)
 from exitcodes import failure_meta  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 
 PASS = os.environ.get("MARBLE_PASS") or "manual"
 PASS_DIR = Path(os.environ.get("MARBLE_PASS_DIR") or f"/srv/marble/passes/{PASS}")
@@ -27,7 +28,7 @@ PASS_DIR = Path(os.environ.get("MARBLE_PASS_DIR") or f"/srv/marble/passes/{PASS}
 DRY_RUN = os.environ.get("MARBLE_DRY_RUN") == "1"
 FORGEJO_API = "https://paphos.hound-celsius.ts.net/api/v1"
 FORGEJO_WEB = "https://paphos.hound-celsius.ts.net"
-REPO = "kypris/openclaw-config"
+REPO = STATE_REPO.issues
 FORGEJO_TOKEN = "/run/secrets/marble_forgejo_token"
 GITHUB_API = "https://api.github.com"
 GITHUB_TOKEN = "/run/secrets/factory_github_token"

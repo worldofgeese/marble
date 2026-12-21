@@ -48,7 +48,8 @@ WRITE_TOKEN = "/run/secrets/marble_forgejo_token"
 RELEASES = "https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=5"
 RELEASES_TIMEOUT = 15
 ARCHIVE = "kypris/marble-jsonl-archive"
-REPO = "kypris/openclaw-config"
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+REPO = STATE_REPO.issues
 EXPORT_STATE = "/srv/marble/city/.gc/runtime/packs/core/jsonl-export-state.json"
 LOCAL_ARCHIVE = "/srv/marble/city/.gc/runtime/packs/core/jsonl-archive"
 CALL_TIMEOUT = 10

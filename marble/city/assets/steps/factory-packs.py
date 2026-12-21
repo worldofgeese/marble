@@ -31,7 +31,8 @@ from _common import PASS, done  # noqa: E402
 import deploy  # noqa: E402
 
 # deploy.CLONE in assets/steps/deploy.py.
-CLONE = Path("/srv/marble/openclaw-config")
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = Path(STATE_REPO.clone)
 # marble/Containerfile installs the pinned gc release into /usr/local/bin, so
 # inside the step container PATH gc is the native binary. The host agent's PATH
 # wrapper is not there, and no /tmp gc artifact is provisioned for the step.

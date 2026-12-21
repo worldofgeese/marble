@@ -1,0 +1,87 @@
+"""One locator for the state repo (ADR-0015 step 2, Forgejo #1113).
+
+Marble found openclaw-config twelve different ways (docs/research/
+2026-12-21-marble-split-coupling.md). After the split the state repo is a
+different repository from Marble's own, so every step must name it through
+marble_core.adapters.state_repo, and nowhere else.
+"""
+import ast
+import sys
+import unittest
+from pathlib import Path
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+sys.path.insert(0, str(ASSETS))
+from marble_core.adapters import state_repo  # noqa: E402
+from marble_core.ports.state_repo import StateRepoLocation  # noqa: E402
+
+
+class Locate(unittest.TestCase):
+    def test_defaults_are_todays_paths(self):
+        loc = state_repo.locate({})
+        self.assertEqual(loc.clone, "/srv/marble/openclaw-config")
+        self.assertEqual(loc.host_checkout, "~/openclaw-config")
+        self.assertEqual(loc.stack_name, "openclaw-config")
+        self.assertEqual(loc.issues, "kypris/openclaw-config")
+        self.assertEqual(loc.bundle, "/srv/marble/openclaw-config/openclaw.quadlets")
+
+    def test_settings_override_each_part(self):
+        loc = state_repo.locate({"MARBLE_STATE_REPO": "/srv/marble/state",
+                                 "MARBLE_STATE_HOST_CHECKOUT": "~/homelab",
+                                 "MARBLE_ISSUES_REPO": "kypris/homelab"})
+        self.assertEqual((loc.clone, loc.host_checkout, loc.stack_name, loc.issues),
+                         ("/srv/marble/state", "~/homelab", "homelab", "kypris/homelab"))
+
+    def test_the_old_classify_setting_still_names_the_clone(self):
+        self.assertEqual(state_repo.locate({"MARBLE_REPO": "/tmp/x"}).clone, "/tmp/x")
+        self.assertEqual(state_repo.locate({"MARBLE_REPO": "/tmp/x", "MARBLE_STATE_REPO": "/tmp/y"}).clone,
+                         "/tmp/y")
+
+    def test_an_empty_setting_is_unset(self):
+        self.assertEqual(state_repo.locate({"MARBLE_STATE_REPO": ""}).clone, "/srv/marble/openclaw-config")
+
+    def test_a_relative_clone_is_refused(self):
+        with self.assertRaises(ValueError):
+            state_repo.locate({"MARBLE_STATE_REPO": "openclaw-config"})
+
+    def test_a_host_checkout_that_is_not_a_plain_path_is_refused(self):
+        # It goes into `cd <checkout>` on the host unquoted, so ~ still expands.
+        for bad in ("~/x; rm -rf ~", "~/a b", "$HOME/x", "x", ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                StateRepoLocation(clone="/c", host_checkout=bad, issues="kypris/x")
+
+    def test_issues_must_be_owner_slash_name(self):
+        with self.assertRaises(ValueError):
+            state_repo.locate({"MARBLE_ISSUES_REPO": "openclaw-config"})
+
+
+# Strings that name the state repo. Only the adapter may hold them.
+NAMES = ("/srv/marble/openclaw-config", "~/openclaw-config", "kypris/openclaw-config")
+ALLOWED = {ASSETS / "marble_core" / "adapters" / "state_repo.py"}
+
+
+def _docstrings(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                yield body[0].value
+
+
+class OneLocator(unittest.TestCase):
+    def test_no_step_or_check_names_the_state_repo_itself(self):
+        found = []
+        for path in sorted(ASSETS.rglob("*.py")):
+            if path in ALLOWED or "__pycache__" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(), str(path))
+            docs = set(map(id, _docstrings(tree)))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                        and id(node) not in docs and any(n in node.value for n in NAMES)):
+                    found.append(f"{path.relative_to(ASSETS)}:{node.lineno}")
+        self.assertEqual(found, [], "name the state repo through marble_core.adapters.state_repo")
+
+
+if __name__ == "__main__":
+    unittest.main()

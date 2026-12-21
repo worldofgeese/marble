@@ -34,9 +34,10 @@ from _common import PASS_DIR, REPO, HTTPError, URLError, claims, done, forgejo_a
 import tombstones  # noqa: E402
 import deploy  # noqa: E402
 
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 GATHER = r"""
 set -eu -o pipefail
-cd ~/openclaw-config || exit 3
+cd {checkout} || exit 3
 echo '== status'; git status --porcelain=v1 --untracked-files=all --ignored=matching
 echo '== ahead'; for _i in 1 2 3; do git fetch -q origin && break; [ "$_i" -eq 3 ] && exit 128; sleep $(( _i * 3 )); done; git diff --name-only origin/main...HEAD
 echo '== drift'
@@ -89,7 +90,7 @@ def write_unit_map():
 
 
 def main():
-    proc = host(GATHER, timeout=120)
+    proc = host(GATHER.replace("{checkout}", STATE_REPO.host_checkout), timeout=120)
     text = proc.stdout.decode(errors="replace")
     got = sections(text)
     if proc.returncode != 0 or not {"status", "ahead", "drift", "failed", "unhealthy", "end"} <= got.keys():

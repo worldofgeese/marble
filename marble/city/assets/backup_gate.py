@@ -120,6 +120,7 @@ _ASSETS_DIR = str(Path(__file__).resolve().parent)
 if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import backup as _domain_backup
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain.backup import age_text, flat, seconds, utc
 
 import zerobyte
@@ -141,7 +142,7 @@ QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network"
 UNIT = re.compile(r"^[\w@.-]+\.(service|timer|socket)$")
 # The checkout this file sits in (marble/city/assets/ in the repo); the city
 # copy (/srv/marble/city/assets/) reads Marble's clone instead.
-CLONE = Path("/srv/marble/openclaw-config")
+CLONE = Path(STATE_REPO.clone)
 
 
 def repo_root(here=Path(__file__).resolve(), clone=CLONE):

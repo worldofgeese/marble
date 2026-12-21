@@ -4,6 +4,8 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 
 sys.dont_write_bytecode = True
 FLEET_PATH = Path(__file__).resolve().parents[1] / "tailnet-fleet.json"
@@ -52,7 +54,7 @@ def render_atlas(fleet_data=None, generated_at=None):
                 lines.append(f"- `{ex.get('host', ex.get('name', 'unknown'))}` ({ex.get('os', '')}): {ex.get('reason', 'excluded')}")
     lines.append("")
     lines.append("## 15-Minute Rebuild Pointers")
-    lines.append("- **loving-kypris**: `worldofgeese/den` + `kypris/openclaw-config` (`./host/host-pin.sh HEAD` + `city-apply.sh`)")
+    lines.append(f"- **loving-kypris**: `worldofgeese/den` + `{STATE_REPO.issues}` (`./host/host-pin.sh HEAD` + `city-apply.sh`)")
     lines.append("- **paphos**: Forgejo backups + `kypris/marble-jsonl-archive`")
     lines.append("- **mother**: Synology DSM compose stack at `/var/services/homes/taohansen/docker/docker-compose.yml`")
     return "\n".join(lines) + "\n"

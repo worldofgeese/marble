@@ -74,13 +74,14 @@ import unit_claims  # noqa: E402
 import native_worktree as wt  # noqa: E402
 from marble_core.domain import owner_keep  # noqa: E402
 
-CLONE = "/srv/marble/openclaw-config"
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = STATE_REPO.clone
 # The directory name of the live host checkout (~/openclaw-config) that unit
 # files name in Volume=, EnvironmentFile= and ExecStart=. It is a fact about the
 # host, not about the copy being read: a pass worktree is named after its bead
 # (<worktrees>/<bead>), and a test copy may be named anything (ticket
 # home-manager-832c.11.14).
-STACK_NAME = "openclaw-config"
+STACK_NAME = STATE_REPO.stack_name
 # Host units run a pinned copy of one commit, ~/.local/share/openclaw-host/
 # current/ (a symlink to <sha>/), written by host/host-pin.sh on every deploy
 # (bead home-manager-832c.11.18). A path under it is still a stack path.
@@ -135,7 +136,7 @@ def notice(subject, body, loud=True):
 
 
 def live_claims():
-    proc = host("cd ~/openclaw-config && git status --porcelain=v1 --untracked-files=all --ignored=matching && "
+    proc = host(f"cd {STATE_REPO.host_checkout} && git status --porcelain=v1 --untracked-files=all --ignored=matching && "
                 "./quadlet-drift.py </dev/null 2>&1 | grep -E '^(DRIFT|MISSING|EXTRA)' || true", timeout=90)
     if proc.returncode != 0:
         raise RuntimeError(f"cannot read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
@@ -607,7 +608,7 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     reasons = _reading_map(paths, quadlet_dir=qdir, unit_dir=udir, stack_root=root)
     read = unit_kinds(restart, quadlet_dir=qdir, unit_dir=udir)
     kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
-    script = ["set -u", "cd ~/openclaw-config",
+    script = ["set -u", f"cd {STATE_REPO.host_checkout}",
               "drift=$(./quadlet-drift.py </dev/null 2>&1); d=$?",
               "git pull -q --ff-only || exit 10", PIN_STEP]
     fleet = fleet_files(paths)
@@ -705,7 +706,7 @@ def deploy(paths, units, sha=None):
     err = clip((proc.stdout + proc.stderr).decode(errors="replace"), 400, tail=True)
     if proc.returncode == 10:
         notice("a deploy stopped: the fast-forward failed",
-               f"Pass {PASS} pushed to main, but `git pull --ff-only` in ~/openclaw-config failed, so "
+               f"Pass {PASS} pushed to main, but `git pull --ff-only` in {STATE_REPO.host_checkout} failed, so "
                f"the deploy installed nothing. {clip(err, 300, tail=True)}")
         return "the fast-forward of the live checkout failed"
     if proc.returncode == 11:

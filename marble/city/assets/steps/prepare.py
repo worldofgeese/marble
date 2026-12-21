@@ -28,7 +28,8 @@ from _common import PASS_DIR, done  # noqa: E402
 import limits  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
-CLONE = "/srv/marble/openclaw-config"
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = STATE_REPO.clone
 BASE_REF = "origin/main"
 CITY = Path(__file__).resolve().parents[2]
 

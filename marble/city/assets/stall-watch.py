@@ -78,6 +78,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
 import unit_claims  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
 ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
@@ -108,10 +109,10 @@ PASSES = Path("/srv/marble/passes")
 def receipt_repo(pass_dir):
     """Clone identity recorded by the prepare pass, or the default clone."""
     identity = Path(pass_dir) / "worktrees" / "receipt-repo"
-    return identity.read_text().strip() if identity.exists() else "/srv/marble/openclaw-config"
+    return identity.read_text().strip() if identity.exists() else STATE_REPO.clone
 
 
-CLONE = Path("/srv/marble/openclaw-config")
+CLONE = Path(STATE_REPO.clone)
 PROBE_TITLE = "marble-probe"  # the pick's probe sessions are not the maintainer's
 NUDGE = ("The model gave no answer for {minutes} minutes. Continue the step {bead} on your hook. "
          "When you finish, close the bead as its description says.")

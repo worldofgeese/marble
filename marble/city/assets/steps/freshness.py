@@ -51,7 +51,8 @@ import _common  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds  # noqa: E402
 
-CLONE = Path("/srv/marble/openclaw-config")
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+CLONE = Path(STATE_REPO.clone)
 BLOT = ("davidmerfield/blot", "master")  # blot/build.sh builds upstream master
 GATHER = r"""
 set -u
