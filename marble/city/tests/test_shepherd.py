@@ -343,3 +343,41 @@ class LockTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class FailuresStaySeenTest(unittest.TestCase):
+    """2026-12-21: rounds took a fault agent's made-up "explained" as settled
+    while the mother checkpoint stayed failed, and nobody fixed the cause of
+    ten services failing on each auto-update restart."""
+
+    def run_failures(self, beads, week, failed):
+        def fake(*args, timeout=None):
+            if args[:2] == ("gc", "events"):
+                return week if "168h" in args else ""
+            if args[:3] == ("gc", "bd", "list"):
+                return json.dumps(beads)
+            if args[0] == "ssh":
+                return failed if (args[1], args[3]) == ("host", "--user") else ""
+            return ""
+        with mock.patch.object(sh, "run", side_effect=fake):
+            return sh.failures(NOW - timedelta(hours=1), NOW)
+
+    def test_a_unit_still_failing_after_explained_is_flagged(self):
+        beads = [{"id": "ma-old", "status": "closed", "closed_at": ago(300),
+                  "metadata": {"marble.fault_targets": "loving-kypris/mother-recovery-checkpoint",
+                               "marble.fault_outcome": "explained"}},
+                 {"id": "ma-other", "status": "closed", "closed_at": ago(200),
+                  "metadata": {"marble.fault_targets": "loving-kypris/seekarr", "marble.fault_outcome": "fixed"}}]
+        text, units = self.run_failures(beads, "", "mother-recovery-checkpoint.service loaded failed failed x\n")
+        self.assertIn("STILL FAILING after ma-old closed it as explained", text)
+        self.assertIn("loving-kypris/mother-recovery-checkpoint", text)
+        self.assertNotIn("ma-other", text)
+        self.assertIn("mother-recovery-checkpoint.service", units)
+
+    def test_three_faults_on_one_unit_in_a_week_is_recurring(self):
+        week = "\n".join(json.dumps({"payload": {"unit": u}})
+                         for u in ["spacebot.service"] * 3 + ["seekarr.service"] * 2)
+        text, _ = self.run_failures([], week, "")
+        self.assertIn("recurring this week (fix the cause, not the fault): spacebot.service x3", text)
+        self.assertNotIn("seekarr", text)

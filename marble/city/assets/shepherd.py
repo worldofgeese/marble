@@ -230,6 +230,7 @@ def failures(since, now):
         payload = event.get("payload") or {}
         units.append(payload.get("unit") or "")
         lines.append(f"- fault {payload.get('fault', '?')} ({payload.get('kind', '?')}): {event.get('message', '')}")
+    week = run("gc", "events", "--type", "homelab.fault", "--since", "168h")
     beads = json.loads(run("gc", "bd", "list", "-l", "marble-fault", "--all", "--json", "--limit", "0") or "[]")
     for bead in beads:
         closed = parse(bead.get("closed_at"))
@@ -249,7 +250,58 @@ def failures(since, now):
         units += names
         if names:
             lines.append(f"- failed now on {alias} {scope}: {' '.join(names[:12])}")
+            lines += unsettled(alias, names, beads)
+    lines += recurring(week)
     return ("\n".join(lines) or "none"), units
+
+
+HOSTS = {"host": "loving-kypris"}
+RECUR = 3  # faults on one unit in a week that make it a pattern, not bad luck
+
+
+def unsettled(alias, names, beads):
+    """A unit still failing after a fault agent closed its fault as fixed or
+    explained. On 2026-12-21 a fault agent explained the failed mother
+    checkpoint with an upstream issue it had made up, and the rounds after it
+    took "explained" as settled while the unit stayed failed for 5 hours."""
+    lines = []
+    host = HOSTS.get(alias, alias)
+    for name in names:
+        unit = name.removesuffix(".service")
+        last = None
+        for bead in beads:
+            meta = bead.get("metadata") or {}
+            targets = str(meta.get("marble.fault_targets", "")).split()
+            if bead.get("status") == "closed" and f"{host}/{unit}" in targets:
+                if last is None or str(bead.get("closed_at")) > str(last.get("closed_at")):
+                    last = bead
+        if last is None:
+            continue
+        outcome = (last.get("metadata") or {}).get("marble.fault_outcome") or "closed"
+        lines.append(f"- STILL FAILING after {last['id']} closed it as {outcome} at {last.get('closed_at', '?')}: "
+                     f"{host}/{unit}. Not settled: check the claim, then fix it, file a marble-self bead, "
+                     f"or tell Tao.")
+    return lines
+
+
+def recurring(week):
+    """Units with RECUR or more faults in the last 7 days. Restarting each one
+    fixes the fault and leaves the cause: on 2026-12-20 and 12-21 ten services
+    failed on every podman-auto-update restart until someone fixed the cause."""
+    counts = {}
+    for raw in week.splitlines():
+        try:
+            payload = json.loads(raw).get("payload") or {}
+        except (ValueError, AttributeError):
+            continue
+        unit = payload.get("unit") or ""
+        if unit:
+            counts[unit] = counts.get(unit, 0) + 1
+    hot = sorted((n, u) for u, n in counts.items() if n >= RECUR)
+    if not hot:
+        return []
+    return ["- recurring this week (fix the cause, not the fault): "
+            + " ".join(f"{u} x{n}" for n, u in reversed(hot[-12:]))]
 
 
 def error_counts(since):
