@@ -66,6 +66,15 @@ def same_clone(a: str, b: str) -> bool:
     return os.path.realpath(str(a)) == os.path.realpath(str(b))
 
 
+def lanes_split(state: Optional[str] = None, marble: Optional[str] = None) -> bool:
+    """True when Marble's clone is a different directory from the state clone
+    (after ADR-0015 step 6). The one test every step uses: only then do the two
+    lanes of step 5 run. While both are one clone, each step behaves exactly
+    as it did before the lanes: one worktree, one commit, one push, the host
+    script and its gates."""
+    return not same_clone(state or LOCATION.clone, marble or MARBLE_SRC)
+
+
 def lane_clones(state: Optional[str] = None, marble: Optional[str] = None):
     """[(lanes, clone)] for each distinct clone a change can land in, the state
     clone first. Until the split both lanes share one clone: one pair, holding

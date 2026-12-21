@@ -58,14 +58,15 @@ which the report step reads. A fast-forward that fails is a loud
 Notice. Undoing a change that fails its check is the undo step's job (ticket
 home-manager-832c.5.5), not this step's.
 
-Two lanes (ADR-0015 step 5, marble_core/domain/lanes.py): a path under
-`marble/` is the Marble lane, every other path the state lane. A change in both
-lanes has two worktrees (prepare.py) and lands as two commits, the Marble side
-first: the Marble side passes its own guards (lane, files, tests, health
-checks, its Marble-Change line, owner-keep), the state side today's gates
-too, and only then does the Marble side push, then the state side; while both
-lanes are one repository the state side is rebased onto the Marble push first.
-The push record names both lanes. The deploy applies a Marble-lane change to
+Two lanes (ADR-0015 step 5, marble_core/domain/lanes.py), dormant until step 6:
+while Marble's clone is the state clone (two_clones() is False) every change
+takes the path above, exactly as before the lanes. Once they are two clones, a
+path under `marble/` is the Marble lane, every other path the state lane. A
+change in both lanes has two worktrees (prepare.py) and lands as two commits,
+the Marble side first: the Marble side passes its own guards (lane, files,
+tests, health checks, its Marble-Change line, owner-keep), the state side
+today's gates too, and only then does the Marble side push, then the state
+side (push_lanes). The push record names both lanes. The deploy applies a Marble-lane change to
 the city from the Marble worktree with city-apply.sh and runs no host script:
 nothing on the host reads it. A Marble-lane path that a host unit still reads
 from the state checkout (the marble unit's bind mounts of marble/entrypoint.sh,
@@ -91,7 +92,7 @@ import native_worktree as wt  # noqa: E402
 from marble_core.domain import lanes, owner_keep  # noqa: E402
 
 from marble_core.adapters.state_repo import (  # noqa: E402
-    LOCATION as STATE_REPO, MARBLE_SLUG, MARBLE_SRC, same_clone)
+    LOCATION as STATE_REPO, MARBLE_SLUG, MARBLE_SRC, lanes_split, same_clone)
 CLONE = STATE_REPO.clone
 # Marble's own clone (MARBLE_SRC_REPO): the Marble lane's worktree comes from
 # it. Until ADR-0015 step 6 it is the state clone.
@@ -119,6 +120,12 @@ except Exception:
     ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
 
 
+def two_clones():
+    """True once Marble's clone is not the state clone (ADR-0015 step 6): only
+    then do the two lanes run. Until then every step behaves as before them."""
+    return lanes_split(CLONE, MARBLE_CLONE)
+
+
 def receipt_clone(receipt):
     """The clone a receipt's worktree was made from.
 
@@ -127,7 +134,7 @@ def receipt_clone(receipt):
     receipt that names any other repository fails its check as before.
     """
     named = (receipt or {}).get("repo")
-    if named and not same_clone(MARBLE_CLONE, CLONE) and same_clone(named, MARBLE_CLONE):
+    if named and two_clones() and same_clone(named, MARBLE_CLONE):
         return MARBLE_CLONE
     return CLONE
 
@@ -155,7 +162,7 @@ def marble_lane_identity():
     there but does not verify raises: the push fails closed.
     """
     bead = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
-    if not bead:
+    if not bead or not two_clones():
         return None
     lane_bead = wt.marble_lane_bead(bead)
     pass_dir = os.environ.get("MARBLE_PASS_DIR") or str(PASS_DIR)
@@ -1039,6 +1046,115 @@ def push_main(before_push=None):
     before the push; a string it returns refuses the push with that reason.
     marble-migration copies the database into its new volume there (#1114).
 
+    While Marble's clone is the state clone (until ADR-0015 step 6) this is the
+    whole push, as before the lanes; once they are two clones push_lanes
+    pushes each lane."""
+    if two_clones():
+        return push_lanes(before_push)
+    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "")
+    change = load_change(cid)
+    files = [f for f in change["files"].split(",") if f]
+    units = [u for u in change["units"].split(",") if u]
+    git("fetch", "-q", "origin")
+    if RECEIPT:
+        # Fail closed before a push if the worktree no longer matches the
+        # exact receipt published by prepare.
+        verify_worktree()
+    commits = git("rev-list", "--reverse", "origin/main..HEAD").split()
+    # The guard below must be complete before anything is pushed. If the
+    # worktree receipt is gone, deploy cannot ship a commit as this change.
+    if not RECEIPT:
+        done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
+             {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
+    if not commits:
+        push_closed("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
+    diff_range = "origin/main..HEAD"
+    paths = git("diff", "--name-only", diff_range).split()
+    try:
+        claimed_files, claimed_units = live_claims()
+    except RuntimeError as e:
+        push_closed("fail", "failed", change, f"{change['title']}: {e}")
+    hit = sorted(set(paths) & claimed_files)
+    busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
+    problems = guard_violations(diff_range, files)
+    if hit or busy or problems:
+        why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
+        push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: {why}",
+                    claims=", ".join(hit + busy))
+    # Only this change's own commits go out: authored as Marble and tagged by
+    # its apply step. A model session that outlived an earlier pass can commit
+    # into the clone too; its commits carry another tag, or none.
+    tag = f"Marble-Change: {PASS}/{cid}"
+    foreign = [sha[:9] for sha in commits
+               if git("log", "-1", "--format=%an", sha) != "Marble"
+               or tag not in [l.strip() for l in git("log", "-1", "--format=%B", sha).splitlines()]]
+    if foreign:
+        push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: the commits "
+                    f"{', '.join(foreign)} are not Marble's commits for this change (no '{tag}').")
+
+    try:
+        kept = gate_owner_keep(diff_range)
+    except RuntimeError as e:
+        kept = {"state": "refused", "reason": owner_keep.REFUSED, "problems": [],
+                "message": f"Owner-keep gate could not read the change, so it refuses it: {e}"}
+    if kept:
+        kept_path = PASS_DIR / "owner-keep.json"
+        kept_path.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
+        print(f"owner-keep: {kept['message']}", file=sys.stderr)
+        push_closed("fail", "failed", change, f"{change['title']}: not deployed: {kept['message']}",
+                    owner_keep=kept_path.name,
+                    gc={"gc.failure_class": "hard", "gc.failure_reason": kept["reason"]})
+
+    restart = restart_units(paths, units)
+    # Claim beads (ticket #1106): a fault agent that holds one of these units
+    # gets it; this change is dropped before anything is pushed.
+    try:
+        held = unit_claims.held_by_others(set(units) | set(restart), holder=PASS)
+    except unit_claims.ClaimError as e:
+        push_closed("fail", "failed", change, f"{change['title']}: cannot read the claim beads: {e}")
+    if held:
+        push_closed("skipped", "skipped", change,
+                    f"{change['title']}: not deployed: another agent's claim on {', '.join(held)}",
+                    claims=", ".join(held))
+    report = gate_backups(paths, restart)
+    if report:
+        gate_path = PASS_DIR / "backup-gate.json"
+        gate_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+        print(f"backup-gate: {report['message']}", file=sys.stderr)
+        if report["state"] != "allowed":
+            push_closed("fail", "failed", change, f"{change['title']}: {report['message']}",
+                        backup_gate=gate_path.name,
+                        gc={"gc.failure_class": "hard", "gc.failure_reason": report["reason"]})
+
+    if before_push:
+        why = before_push(paths, units, restart)
+        if why:
+            push_closed("fail", "failed", change, f"{change['title']}: not deployed: {why}",
+                        gc={"gc.failure_class": "hard", "gc.failure_reason": "before_push_refused"})
+    base = git("rev-parse", "origin/main")
+    head = git("rev-parse", "HEAD")
+    write_push_record(cid, result="pushing", base=base, head=head, paths=paths, units=units,
+                      restart=restart, gate=report["message"] if report else "")
+    push = subprocess.run(["git", "-C", WORKTREE, "push", "-q", "origin", "HEAD:main"], capture_output=True,
+                          text=True, timeout=PUSH_TIMEOUT)
+    if push.returncode != 0:
+        push_closed("fail", "failed", change, f"{change['title']}: the push failed: {push.stderr.strip()[-200:]}")
+    write_push_record(cid, result="pushed", base=base, head=head, paths=paths, units=units,
+                      restart=restart, gate=report["message"] if report else "")
+    gate = {"backup_gate": "backup-gate.json"} if report else {}
+    result("pass", "pushed", change, f"{change['title']}: pushed {head[:9]} to main; the deploy step installs it.",
+           cleanup=False, commit=head, **gate)
+
+
+def push_lanes(before_push=None):
+    """push_main once Marble's clone is not the state clone: guard the
+    change and push it to main. Installing it is the deploy step's job, in its
+    own step budget (bead home-manager-832c.5.8.1).
+
+    before_push(paths, units, restart) runs once every gate has passed, just
+    before the push; a string it returns refuses the push with that reason.
+    marble-migration copies the database into its new volume there (#1114).
+
     A change in both lanes (ADR-0015 step 5) has its Marble side in a second
     worktree. That side passes the lane rule, the guards, its Marble-Change
     line and owner-keep first; the state side then passes the same and the
@@ -1178,18 +1294,6 @@ def push_main(before_push=None):
             push_closed("fail", "failed", change, f"{change['title']}: the Marble side's push failed: "
                         f"{push.stderr.strip()[-200:]}")
     if commits:
-        if marble_commits and same_clone(RECEIPT_CLONE, MARBLE_CLONE):
-            # One repository holds both lanes until ADR-0015 step 6: main moved
-            # with the Marble side, so the state side goes on top of it.
-            try:
-                git("fetch", "-q", "origin")
-                git("rebase", "-q", "origin/main")
-                pushed[lane].update(base=git("rev-parse", "origin/main"), head=git("rev-parse", "HEAD"))
-            except RuntimeError as e:
-                git("rebase", "--abort", check=False)
-                state_failed(change, record, pushed, lane,
-                             f"the state side could not be rebased onto it: {e}")
-            record("pushing")
         push = push_worktree(WORKTREE)
         if push.returncode != 0:
             if marble_commits:
@@ -1304,15 +1408,30 @@ def deploy_lanes(change, record, state):
     verify_worktree()
     if MARBLE_LANE:
         verify_marble_worktree()
+    half = ""
     if state == "pushing":
         # The push step died during or after its push: install only commits main holds.
+        missing = []
         for name, lane in pushed.items():
             tree = lane_worktree(lane.get("worktree"))
             git_at(tree, "fetch", "-q", "origin")
             if subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", lane["head"],
                                "origin/main"], capture_output=True, timeout=60).returncode != 0:
-                result("skipped", "failed", change, f"{change['title']}: not deployed: the push step "
-                       f"stopped and the {name} side {lane['head'][:9]} is not on main.")
+                missing.append(name)
+        if missing and (len(pushed) == 1 or lanes.MARBLE in missing):
+            name = missing[0]
+            result("skipped", "failed", change, f"{change['title']}: not deployed: the push step "
+                   f"stopped and the {name} side {pushed[name]['head'][:9]} is not on main.")
+        if missing:
+            # The Marble side reached main and the state side did not: apply
+            # the Marble side (written to work with the old state) and fail,
+            # as push_lanes does when the state push fails.
+            marble_head = pushed[lanes.MARBLE]["head"]
+            half = (f"the push step stopped after the Marble side {marble_head[:9]} reached main, "
+                    f"and the state side {pushed[missing[0]]['head'][:9]} is not on main")
+            pushed = {lanes.MARBLE: pushed[lanes.MARBLE]}
+            notice("a two-lane change landed half",
+                   f"Pass {PASS}: {change['title']}: {half}. The deploy step applies the Marble side only.")
     units, restart = record["units"], record["restart"]
     marble = pushed.get(lanes.MARBLE)
     err = None
@@ -1331,6 +1450,10 @@ def deploy_lanes(change, record, state):
     links = " and ".join(commit_link(name, l["head"]) for name, l in pushed.items())
     if err:
         result("fail", "failed", change, f"{change['title']}: {err}", commit=head)
+    if half:
+        result("fail", "failed", change, f"{change['title']}: applied only the Marble side: {half}.",
+               commit=marble["head"], marble_commit=marble["head"],
+               gc={"gc.failure_class": "hard", "gc.failure_reason": "state_side_not_pushed"})
     extra = {"marble_commit": marble["head"]} if marble and len(pushed) == 2 else {}
     applied(change, record, restart if host_paths else [], links, head, **extra)
 

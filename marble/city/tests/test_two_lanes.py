@@ -314,64 +314,85 @@ class SplitReposTest(LanesTest):
         self.assertEqual(self.installs, [])
 
 
+class SplitHalfTest(LanesTest):
+    """The push step died after the Marble side reached main and before the
+    state side did (item 5 of the step-5 review)."""
+
+    def test_the_deploy_applies_the_marble_side_and_fails_with_a_notice(self):
+        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
+        base = main_of(self.state_bare)
+        self.assertEqual(self.push().outcome, "pass")
+        # As if the state push never happened: main back at its base, the
+        # record left at "pushing".
+        run("git", "--git-dir", str(self.state_bare), "update-ref", "refs/heads/main", base)
+        run("git", "-C", str(self.state_tree), "fetch", "-q", "origin")
+        record = self.record()
+        (self.pass_dir / "push-c1.json").write_text(json.dumps({**record, "result": "pushing"}))
+        done = self.deploy_step()
+        self.assertEqual(done.outcome, "fail", done.summary)
+        self.assertEqual(done.metadata["gc.failure_reason"], "state_side_not_pushed")
+        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
+        self.assertEqual(self.installs, [])
+        self.assertEqual([n[0] for n in self.notices], ["a two-lane change landed half"])
+
+
 class OneRepoTest(LanesTest):
-    """Both lanes in one repository, as until ADR-0015 step 6."""
+    """Both lanes in one repository, as until ADR-0015 step 6: the lanes are
+    dormant and every step behaves exactly as before them."""
 
     split = False
 
-    def test_the_state_side_is_rebased_onto_the_marble_push(self):
-        marble = commit(self.marble_tree, {"marble/city/assets/x.py": "x = 2\n"})
-        commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
-        done = self.push()
-        self.assertEqual(done.outcome, "pass", done.summary)
-        head = main_of(self.state_bare)
-        # Main holds the Marble side, then the state side on top of it.
-        self.assertEqual(run("git", "--git-dir", str(self.state_bare), "rev-parse", "main~1"), marble)
-        self.assertEqual(paths_of(self.state_bare, head), ["openclaw.quadlets"])
-        record = self.record()
-        self.assertEqual(record["lanes"]["state"]["head"], head)
-        self.assertEqual(record["lanes"]["state"]["base"], marble)
-        self.assertEqual(record["head"], head)
-        done = self.deploy_step()
-        self.assertEqual(done.outcome, "pass", done.summary)
-        self.assertEqual(self.applies, [(str(self.marble_tree), marble)])
-        self.assertEqual(self.installs, [(["openclaw.quadlets"], ["radicale.service"], head, None)])
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.object(deploy, "MARBLE_LANE", None),
+                  mock.patch.object(deploy, "MARBLE_WORKTREE", None)):
+            p.start()
+            self.addCleanup(p.stop)
 
-    def test_a_one_lane_state_change_records_and_deploys_as_before(self):
-        state = commit(self.state_tree, {"openclaw.quadlets": "# bundle 2\n"})
-        with mock.patch.object(deploy, "MARBLE_LANE", None), \
-                mock.patch.object(deploy, "MARBLE_WORKTREE", None):
+    def test_the_lanes_are_dormant(self):
+        self.assertFalse(deploy.two_clones())
+        self.assertIsNone(deploy.marble_lane_identity())
+
+    def test_a_change_in_both_lanes_is_one_commit_through_the_host_gates(self):
+        head = commit(self.state_tree, {"marble/city/assets/x.py": "x = 2\n",
+                                        "openclaw.quadlets": "# bundle 2\n"})
+        with mock.patch.object(deploy, "live_claims", return_value=(set(), set())) as claims, \
+                mock.patch.object(deploy.unit_claims, "held_by_others", return_value=[]) as held, \
+                mock.patch.object(deploy, "gate_backups", return_value=None) as backups, \
+                mock.patch.object(deploy, "push_lanes", side_effect=AssertionError("push_lanes ran")):
             done = self.push()
-            self.assertEqual(done.outcome, "pass", done.summary)
-            self.assertEqual(done.summary, "Two lanes: pushed " + state[:9] +
-                             " to main; the deploy step installs it.")
-            self.assertNotIn("marble.marble_commit", done.metadata)
-            record = self.record()
-            for key in ("base", "head", "paths", "units", "restart", "gate"):
-                self.assertIn(key, record)
-            self.assertEqual(record["paths"], ["openclaw.quadlets"])
-            self.assertEqual(list(record["lanes"]), ["state"])
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertTrue(claims.called and held.called and backups.called)
+        self.assertEqual(main_of(self.state_bare), head)
+        self.assertNotIn("marble.marble_commit", done.metadata)
+        record = self.record()
+        self.assertNotIn("lanes", record)
+        self.assertEqual(record["head"], head)
+        self.assertEqual(sorted(record["paths"]), ["marble/city/assets/x.py", "openclaw.quadlets"])
+        with mock.patch.object(deploy, "deploy_lanes", side_effect=AssertionError("deploy_lanes ran")):
             done = self.deploy_step()
         self.assertEqual(done.outcome, "pass", done.summary)
-        self.assertEqual(self.installs, [(["openclaw.quadlets"], ["radicale.service"], state, None)])
+        # The old path: the host script pulls, pins and installs, then applies the city.
+        self.assertEqual(len(self.installs), 1)
+        self.assertEqual(sorted(self.installs[0][0]), ["marble/city/assets/x.py", "openclaw.quadlets"])
+        self.assertEqual(self.installs[0][2:], (head, None))
         self.assertEqual(self.applies, [])
         self.assertNotIn("marble.marble_worktree_cleanup", done.metadata)
 
-    def test_a_marble_path_a_host_unit_reads_keeps_the_host_path(self):
-        commit(self.state_tree, {"marble/entrypoint.sh": "#!/bin/sh\n"})
-        with mock.patch.object(deploy, "MARBLE_LANE", None), \
-                mock.patch.object(deploy, "MARBLE_WORKTREE", None), \
-                mock.patch.object(deploy, "restart_units", return_value=["marble.service"]):
-            (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [
-                dict(TWO, files="marble/entrypoint.sh")]}))
+    def test_a_marble_only_change_still_takes_the_host_path(self):
+        head = commit(self.state_tree, {"marble/city/assets/x.py": "x = 2\n"})
+        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [
+            dict(TWO, files="marble/city/assets/x.py", units="")]}))
+        with mock.patch.object(deploy, "live_claims", return_value=(set(), set())) as claims:
             done = self.push()
-            self.assertEqual(done.outcome, "pass", done.summary)
-            record = self.record()
-            self.assertTrue(record["lanes"]["marble"]["host"])
-            self.assertEqual(record["restart"], ["marble.service"])
-            self.deploy_step()
-        self.assertEqual(len(self.installs), 1)
-        self.assertEqual(self.installs[0][0], ["marble/entrypoint.sh"])
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertTrue(claims.called)
+        self.assertNotIn("lanes", self.record())
+        done = self.deploy_step()
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(self.installs, [(["marble/city/assets/x.py"], [], head, None)])
+        self.assertEqual(self.applies, [])
 
     def test_only_state_paths_and_bind_mounts_take_the_host_path(self):
         # 03a884c: the host watchdog no longer reads marble/city/orders.
@@ -384,8 +405,7 @@ class OneRepoTest(LanesTest):
         (self.pass_dir / "push-c1.json").write_text(json.dumps({
             "pass": "p1", "change": "c1", "result": "pushed", "head": state, "base": "b",
             "paths": ["marble/city/assets/x.py"], "units": [], "restart": [], "gate": ""}))
-        with mock.patch.object(deploy, "MARBLE_LANE", None):
-            done = self.deploy_step()
+        done = self.deploy_step()
         self.assertEqual(done.outcome, "pass", done.summary)
         self.assertEqual(self.installs, [(["marble/city/assets/x.py"], [], state, None)])
 
@@ -481,7 +501,8 @@ class UndoLanesTest(unittest.TestCase):
 
     def test_one_repo_reverts_both_commits_in_one_worktree_as_before(self):
         state_bare, state, _, marble = self.lanes(split=False)
-        done = self.run_undo(state, marble)
+        with mock.patch.object(undo, "undo_lanes", side_effect=AssertionError("undo_lanes ran")):
+            done = self.run_undo(state, marble)
         self.assertEqual(done.outcome, "pass", done.summary)
         self.assertEqual(run("git", "--git-dir", str(state_bare), "show", "main:openclaw.quadlets"),
                          "# bundle")
@@ -490,7 +511,9 @@ class UndoLanesTest(unittest.TestCase):
         self.assertEqual(len(self.hosts), 1)
         self.assertEqual(self.applies, [main_of(state_bare)])
         body = json.loads((self.root / "c1-undo.json").read_text())
-        self.assertEqual(body["heads"], {str(state): main_of(state_bare)})
+        # The old undo record: one head, no per-clone heads.
+        self.assertNotIn("heads", body)
+        self.assertEqual(body["head"], main_of(state_bare))
 
 
 if __name__ == "__main__":

@@ -195,10 +195,11 @@ def restore(order, root):
 def redeploy(paths, units, kinds, root, head):
     """Put the old version back on the host, and re-apply the city when it changed.
 
-    Like the deploy (ADR-0015 step 5), a Marble-lane revert that nothing on the
-    host reads goes to the city alone, with no host script.
+    Like the deploy (ADR-0015 step 5), once Marble's clone is not the state
+    clone a Marble-lane revert that nothing on the host reads goes to the city
+    alone, with no host script.
     """
-    if not deploy.needs_host(paths, units, restart=units):
+    if deploy.two_clones() and not deploy.needs_host(paths, units, restart=units):
         return deploy.marble_city_apply(paths, root, head)
     script = deploy.host_script(paths, [], stack_root=root, quadlet_dir=root,
                                 unit_dir=Path(root) / "systemd" / "user",
@@ -349,7 +350,91 @@ def undo_side(cid, repo, order, units, kinds):
 
 
 def undo(cid, change, meta, feedback, claimed=""):
-    """Revert the change, push it, put the old version back, and ask for the check."""
+    """Revert the change, push it, put the old version back, and ask for the check.
+
+    While Marble's clone is the state clone (until ADR-0015 step 6) this is the
+    whole undo, as before the lanes; once they are two clones undo_lanes
+    reverts in each."""
+    if deploy.two_clones():
+        return undo_lanes(cid, change, meta, feedback, claimed)
+    global _HISTORY
+    units = (meta.get("marble.units") or "").split()
+    try:
+        kinds = json.loads(meta.get("marble.kinds") or "{}")
+    except ValueError:
+        kinds = {}
+
+    # Read main now, and read its history once, so the parity test and the push
+    # agree on which commits this run reverts.
+    git(deploy.CLONE, "fetch", "-q", "origin")
+    _HISTORY = None
+
+    # A later check attempt finds main still at the undo's commit: rewrite the
+    # request only, so the attempts do not restart the units each time.
+    done_before = evidence(cid)
+    head_now = git(deploy.CLONE, "rev-parse", "origin/main").strip()
+    if done_before.get("status") == "undone" and done_before.get("head") == head_now:
+        write_request(cid, change, meta, "applied", feedback)
+        return done("pass", f"{change['title']}: already undone at {head_now[:9]}, the old "
+                            f"version is being checked.",
+                    {"marble.undo": "undone", "marble.commit": head_now,
+                     "marble.revert": done_before.get("revert", "")})
+
+    order = applied_commits(cid)
+    if not order and not change_commits(cid):
+        write_request(cid, change, meta, "skipped", feedback)
+        return done("pass", f"{change['title']}: nothing to undo, no commit landed on main.",
+                    {"marble.undo": "skipped", "marble.units": ""})
+    root = checkout()
+    try:
+        if order:
+            paths, head = restore(order, root)
+            git(root, "push", "-q", "origin", "HEAD:main")
+            revert = head
+        else:
+            # The revert already landed on main; only the install is left.
+            paths = sorted({p for sha in change_commits(cid)
+                            for p in git(root, "show", "--name-only", "--format=", sha).splitlines()
+                            if p.strip()})
+            head = git(deploy.CLONE, "rev-parse", "origin/main").strip()
+            revert = ""
+            if not paths:
+                raise UndoError(f"no commit of {cid} names any file, so there is nothing to put back")
+        error = redeploy(paths, units, kinds, root, head)
+    finally:
+        drop(root)
+    if error:
+        raise UndoError(error)
+
+    write_evidence(cid, {"status": "undone", "change": cid, "pass": PASS, "head": head,
+                         "revert": revert, "reverted": order, "units": units, "kinds": kinds,
+                         "check": change.get("check", ""), "feedback": feedback,
+                         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    try:
+        if claimed:  # a handover, not a verdict on the change: no tombstone, no model penalty
+            raise OSError("handover")
+        tombstones.record_tombstone(
+            PASS, cid, change.get("title", cid),
+            tombstones._normalize_str_list(change.get("files")) or list(paths),
+            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
+        )
+        tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
+        model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
+    except OSError:
+        pass
+    # A handed-over unit is the fault agent's now: the check does not judge it.
+    write_request(cid, change, meta, "skipped" if claimed else "applied", feedback)
+    why = f" because another agent claimed {claimed}" if claimed else ""
+    extra = {"marble.undo_reason": f"claimed: {claimed}"} if claimed else {}
+    done("pass", f"{change['title']}: undone in {revert[:9] or 'main'}{why}, {len(units)} units put "
+                 f"back; the old version is being checked.",
+         {"marble.undo": "undone", "marble.commit": head, "marble.revert": revert,
+          "marble.units": " ".join(units), **extra})
+
+
+def undo_lanes(cid, change, meta, feedback, claimed=""):
+    """undo once Marble's clone is not the state clone (ADR-0015 step 6): find the
+    change's commits in both clones and revert the state side first, then Marble's."""
     global _HISTORY
     units = (meta.get("marble.units") or "").split()
     try:
