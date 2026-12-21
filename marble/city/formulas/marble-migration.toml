@@ -68,6 +68,11 @@ its check on loving-kypris: `{check}`
    Make the change there, in the files above. Update `AGENTS.md`, `docs/ARCHITECTURE.md`,
    or the matching `docs/runbooks/<service>.md` when the change alters what it says.
    Never edit the shared clone for this change.
+   Once Marble's clone is a repository of its own, a change with files under `marble/`
+   and other files too has two worktrees: when the prepare step has
+   `marble.marble_worktree_path`, the `marble/` files go there and the rest in
+   `marble.worktree_path`. Then step 3 makes one commit in each worktree, with the
+   same message and `Marble-Change` line. Without it, everything is in the one worktree.
 
    This is a migration of `{database}`: in `openclaw.quadlets` change only that
    unit's `Image=` and its data `Volume=`, and nothing else in any unit. Set
