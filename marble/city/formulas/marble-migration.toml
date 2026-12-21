@@ -59,7 +59,7 @@ write that text into the files word for word. The exact text wins over the plan.
 Files: {files}. Units: {units}. After this step, the pass deploys the change and runs
 its check on loving-kypris: `{check}`
 
-1. Read `/srv/marble/openclaw-config/AGENTS.md` (invariants + doc map) and open
+1. Read `AGENTS.md` (invariants + doc map) in the state clone (`python3 /srv/marble/city/assets/clone-path.py state`) and open
    only the relevant `docs/ARCHITECTURE.md` or `docs/runbooks/<service>.md`.
 2. Find the worktree path in the prepare step's `marble.worktree_path` metadata.
    If the prepare step did not close with `gc.outcome=pass`, or has no

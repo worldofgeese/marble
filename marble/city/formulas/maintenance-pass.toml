@@ -132,7 +132,8 @@ floating one. The check refuses the rest:
   than its last change; while the backup gate refuses, name it as a follow-up.
 - No migration or deletion starts after 23:15 UTC.
 
-For each change, find the files in `/srv/marble/openclaw-config` that hold it (check
+For each change, find the files that hold it in the state clone (`python3 /srv/marble/city/assets/clone-path.py state`) or,
+for a path under `marble/`, in Marble's clone (`python3 /srv/marble/city/assets/clone-path.py marble`) (check
 `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/runbooks/`, and `openclaw.quadlets`), and write its check: one shell command that runs on
 loving-kypris and exits 0 only when the change works, and that tests behaviour, not whether a
 unit is running (the deploy step tests that). For example

@@ -116,6 +116,15 @@ class OneLocator(unittest.TestCase):
                     found.append(f"{path.relative_to(ASSETS)}:{node.lineno}")
         self.assertEqual(found, [], "name the state repo through marble_core.adapters.state_repo")
 
+    def test_no_prompt_or_formula_names_a_clone_by_its_path(self):
+        # ADR-0015 step 5.7: after step 6 Marble's clone is not the state
+        # clone, so prompts and formulas ask clone-path.py for each.
+        city = ASSETS.parent
+        texts = [*(city / "formulas").glob("*.toml"), *(city / "agents").rglob("*.md")]
+        self.assertTrue(texts)
+        found = [str(path.relative_to(city)) for path in texts if "/srv/marble/openclaw-config" in path.read_text()]
+        self.assertEqual(found, [], "name a clone with python3 /srv/marble/city/assets/clone-path.py")
+
 
 if __name__ == "__main__":
     unittest.main()
