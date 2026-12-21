@@ -251,9 +251,35 @@ def simple_english_bump(root):
     return moved
 
 
-def bumps(text, tools):
-    """[(VAR, current, new, sha256)] for every pin with a newer allowed release; notes for the rest."""
+# gc refuses a bd whose command tree matches none of the inventories it pins
+# (internal/bdflags/inventory/bd-<version>.json at its commit): bd 1.4.1 came out
+# hours before gc vetted it, and pass gcg-515073's rehearsal failed gc doctor's
+# bd-command-inventory check. So bd moves only to a release the gc being built vets.
+GC_REPO = "gastownhall/gascity"
+BD_INVENTORY = "internal/bdflags/inventory/bd-{version}.json"
+
+
+def bd_vetted(version, gc_commit):
+    """Whether the gc build at `gc_commit` pins an inventory for bd `version`:
+    True, False, or None when it cannot be told (no commit, API down)."""
+    if not re.fullmatch(r"[0-9a-f]{40}", gc_commit or ""):
+        return None
+    try:
+        github(f"/repos/{GC_REPO}/contents/{BD_INVENTORY.format(version=version)}?ref={gc_commit}")
+        return True
+    except HTTPError as e:
+        return False if e.code == 404 else None
+    except (URLError, OSError):
+        return None
+
+
+def bumps(text, tools, gc_commit=None):
+    """[(VAR, current, new, sha256)] for every pin with a newer allowed release; notes for the rest.
+    bd only moves to a release the gc at `gc_commit` (default: the pinned GC_COMMIT) vets."""
     pins = dict(re.findall(r"^ARG (\w+)_VERSION=(\S+)$", text, re.M))
+    if gc_commit is None:
+        m = re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", text, re.M)
+        gc_commit = m.group(1) if m else ""
     holds = {t.lower(): int(n) for t, n in re.findall(r"^# marble-hold: (\S+) <(\d+)\b", text, re.M)}
     latest = {t["tool"]: t.get("skipped") or [] for t in tools}
     out, notes = [], []
@@ -265,6 +291,17 @@ def bumps(text, tools):
                    if numbers(r["tag"]) > numbers(current) and (cap is None or numbers(r["tag"])[0] < cap)]
         if cap is not None and len(allowed) < len(latest.get(tool, [])):
             notes.append(f"{tool} held below {cap} (marble-hold in {CONTAINERFILE})")
+        if tool == "bd":
+            vetted = []
+            for t in sorted(allowed, key=numbers, reverse=True):
+                ok = bd_vetted(t.lstrip("v"), gc_commit)
+                if ok:
+                    vetted.append(t)
+                    break
+                why = "has no inventory for it" if ok is False else "cannot be asked whether it vets it"
+                notes.append(f"bd {t.lstrip('v')}: gc {gc_commit[:7] or '(no commit)'} {why}, "
+                             "and gc refuses a bd it has not vetted")
+            allowed = vetted
         if not allowed:
             continue
         tag = max(allowed, key=numbers)
@@ -315,7 +352,9 @@ def main():
         changed = marble_git("log", "--format=%h", f"--since={created[:19].replace(' ', 'T')}", "origin/main", "--",
                       *IMAGE_FILES).split()
         edge = edge_bump(text)
-        raised, notes = bumps(text, tools)
+        pinned_gc = re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", text, re.M)
+        raised, notes = bumps(text, tools, gc_commit=(edge["commit"] if edge and edge["changed"]
+                                                      else (pinned_gc.group(1) if pinned_gc else "")))
         fj_b = fj_bump(text)
         if fj_b:
             raised.append(fj_b)
