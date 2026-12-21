@@ -21,6 +21,10 @@ orders, and this check fires one only while no pass or request is open:
         hold. For a short window in which no pass may start, such as the move
         of marble/ to its own repository (ADR-0015 step 6). A hold ends by
         itself at its time, so a forgotten hold cannot stop Marble for good.
+    order-check.py windows
+        print the scheduled pass windows as JSON, [[formula, from, until], ...]:
+        the host's watchdog (host/marble-watchdog.py) asks the running city
+        for them, so it needs no copy of Marble's order files (ADR-0015).
 
 A background workflow (model-rank) never holds a pass or a request back: a long
 one must not eat a scheduled window (bead home-manager-832c.11.17). It yields
@@ -199,6 +203,9 @@ def self_filed():
 
 
 def check(argv):
+    if argv == ["windows"]:
+        print(json.dumps([list(w) for w in scheduled_passes()]))
+        return EX_OK
     now = datetime.now(timezone.utc)
     if argv[:1] == ["hold"] and len(argv) >= 3:
         until = hold(now, argv[1], " ".join(argv[2:]))
@@ -233,7 +240,7 @@ def check(argv):
             return EX_OK
         return EX_REFUSED
     raise Broken("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM> | "
-                 "hold <hours> <reason> | release, "
+                 "hold <hours> <reason> | release | windows, "
                  f"not {' '.join(argv) or 'nothing'}")
 
 

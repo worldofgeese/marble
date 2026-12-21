@@ -78,5 +78,14 @@ class Hold(unittest.TestCase):
         self.assertIsNone(order_check.held(NOW + order_check.HOLD_MAX))
 
 
+class Windows(unittest.TestCase):
+    def test_windows_prints_the_pass_windows_as_json(self):
+        with mock.patch("sys.stdout") as out:
+            self.assertEqual(order_check.main(["windows"]), 0)
+        printed = json.loads("".join(c.args[0] for c in out.write.call_args_list))
+        self.assertEqual(sorted(map(tuple, printed)), sorted(order_check.scheduled_passes()))
+        self.assertIn(["pre-update-pass", "22:00", "23:00"], printed)
+
+
 if __name__ == "__main__":
     unittest.main()
