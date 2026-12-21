@@ -44,6 +44,7 @@ from pathlib import Path
 _ASSETS_DIR = str(Path(__file__).resolve().parents[1])
 if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
+from marble_core.domain import lanes  # noqa: E402
 from marble_core.domain import reports as _domain_reports
 from marble_core.domain.reports import cause_key, causes, failing_notice_due
 
@@ -82,11 +83,23 @@ CLONE = STATE_REPO.clone
 MARBLE_CLONE = None if same_clone(MARBLE_SRC, CLONE) else MARBLE_SRC
 # ADR-0006 invariant 2: a pass that edits a guard is named in its Report. The
 # guards are the files that decide what may deploy, settle and undo, the tests,
-# the formulas and the ADRs (bead home-manager-832c.13.4).
-GUARD_FILES = tuple(f"marble/city/assets/steps/{name}.py"
-                    for name in ("deploy", "push", "plan", "limits", "settle", "undo"))
-GUARD_DIRS = ("marble/city/tests/", "marble/city/state_checks/", "tests/", "host/tests/")  # and everything under them
-GUARD_GLOBS = (("marble/city/formulas/", ".toml"), ("docs/adr/", ""))  # direct children
+# the formulas and the ADRs (bead home-manager-832c.13.4). They are kept per
+# lane (ADR-0015, marble_core/domain/lanes.py): Marble's own in kypris/marble,
+# the state repo's in kypris/openclaw-config. Marble's ADRs are copied to
+# marble/docs/adr/ with the split, so both ADR directories are guarded.
+MARBLE_GUARD_FILES = tuple(f"marble/city/assets/steps/{name}.py"
+                           for name in ("deploy", "push", "plan", "limits", "settle", "undo"))
+MARBLE_GUARD_DIRS = ("marble/city/tests/", "marble/city/state_checks/")  # and everything under them
+MARBLE_GUARD_GLOBS = (("marble/city/formulas/", ".toml"), ("marble/docs/adr/", ""))  # direct children
+STATE_GUARD_FILES = ()
+STATE_GUARD_DIRS = ("tests/", "host/tests/")
+STATE_GUARD_GLOBS = (("docs/adr/", ""),)
+GUARDS = {lanes.MARBLE: (MARBLE_GUARD_FILES, MARBLE_GUARD_DIRS, MARBLE_GUARD_GLOBS),
+          lanes.STATE: (STATE_GUARD_FILES, STATE_GUARD_DIRS, STATE_GUARD_GLOBS)}
+# Both lanes together, as one repository holds them until ADR-0015 step 6.
+GUARD_FILES = MARBLE_GUARD_FILES + STATE_GUARD_FILES
+GUARD_DIRS = MARBLE_GUARD_DIRS + STATE_GUARD_DIRS
+GUARD_GLOBS = MARBLE_GUARD_GLOBS + STATE_GUARD_GLOBS
 
 
 def change_plans():
@@ -446,7 +459,9 @@ def self_filed_line(pass_id, lister=None):
 
 
 def is_guard_file(path):
-    return _domain_reports.is_guard_file(path, guard_files=GUARD_FILES, guard_dirs=GUARD_DIRS, guard_globs=GUARD_GLOBS)
+    """True for a guard of the lane the path is in (a repository path)."""
+    files, dirs, globs = GUARDS[lanes.lane(path)]
+    return _domain_reports.is_guard_file(path, guard_files=files, guard_dirs=dirs, guard_globs=globs)
 
 
 def pass_paths(pass_id, repo=None):

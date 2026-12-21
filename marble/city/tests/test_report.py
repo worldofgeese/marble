@@ -821,11 +821,14 @@ class TestGuardFilesTouched(unittest.TestCase):
     def test_guard_paths(self):
         for path in ("marble/city/assets/steps/deploy.py", "marble/city/assets/steps/undo.py",
                      "marble/city/tests/test_x.py", "marble/city/tests/fixtures/a.json",
-                     "marble/city/formulas/marble-change.toml", "docs/adr/0006-self-improvement.md"):
+                     "marble/city/formulas/marble-change.toml", "docs/adr/0006-self-improvement.md",
+                     "marble/docs/adr/0015-marble-repo-governed-by-decapod.md", "tests/test_x.py",
+                     "host/tests/test_host_pin.py", "marble/city/state_checks/test_x.py"):
             with self.subTest(path=path):
                 self.assertTrue(report.is_guard_file(path))
         for path in ("marble/city/assets/steps/report.py", "marble/city/formulas/x.md",
-                     "marble/city/formulas/sub/x.toml", "docs/adr-notes.md", "calendar/Caddyfile"):
+                     "marble/city/formulas/sub/x.toml", "docs/adr-notes.md", "calendar/Caddyfile",
+                     "marble/docs/adr/sub/x.md", "marble/tests/test_x.py", "marble/docs/x.md"):
             with self.subTest(path=path):
                 self.assertFalse(report.is_guard_file(path))
 
