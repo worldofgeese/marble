@@ -31,10 +31,14 @@ not write a new hold without the fields (assets/checks/classify.py enforces it).
 """
 import json
 import re
+import sys
 import urllib.error
 import urllib.request
 from datetime import date
 from pathlib import Path
+
+if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/marble_core
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 FORGEJO_WEB = "https://paphos.hound-celsius.ts.net"
 FORGEJO_API = FORGEJO_WEB + "/api/v1"
@@ -288,7 +292,22 @@ def _known_units(units):
     return {}
 
 
-def read(units, repo, factory=True):
+class MissingContainerfile(RuntimeError):
+    """Marble's Containerfile is not where it must be: its holds cannot be read,
+    and a hold that is not read is a pin nobody watches."""
+
+
+def _factory_root(repo):
+    """The checkout that holds marble/Containerfile: Marble's own clone
+    (MARBLE_SRC_REPO) once it is not the state clone (ADR-0015 step 6), and
+    `repo` until then, when one repository holds both."""
+    from marble_core.adapters import state_repo
+    if state_repo.lanes_split():
+        return Path(state_repo.MARBLE_SRC)
+    return Path(repo)
+
+
+def read(units, repo, factory=True, factory_root=None):
     """Every hold in the checkout, mapped to the unit (or tool) it holds.
 
     `units` is the pass's units.json (a dict, or its path) so a hold names a unit
@@ -298,6 +317,9 @@ def read(units, repo, factory=True):
     from the repo root), `placed` (an Image= or ImageTag= line follows it),
     `known` (the unit is in the map) and, when the map knows it, `image` and
     `repo` for a release lift.
+
+    The Containerfile is read from `factory_root`, by default Marble's own
+    clone (_factory_root(repo)). A missing one raises MissingContainerfile.
     """
     if isinstance(units, (str, Path)):
         try:
@@ -340,10 +362,13 @@ def read(units, repo, factory=True):
                 if path.is_file() and path.suffix.lstrip(".") in SYSTEMD_SUFFIXES:
                     add(path.read_text(errors="replace"), f"{SYSTEMD_DIR}/{path.name}")
     if factory:
+        source = Path(factory_root) if factory_root is not None else _factory_root(root)
         try:
-            add((root / FACTORY).read_text(errors="replace"), FACTORY, kind="factory")
-        except OSError:
-            pass
+            text = (source / FACTORY).read_text(errors="replace")
+        except OSError as e:
+            raise MissingContainerfile(
+                f"cannot read the factory's holds: {source / FACTORY}: {e.strerror or e}") from e
+        add(text, FACTORY, kind="factory")
     return found
 
 

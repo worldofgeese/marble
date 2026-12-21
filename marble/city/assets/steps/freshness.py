@@ -931,7 +931,7 @@ def main():
     # names; the checkout carries the comment above the Image= it holds. A
     # release lift needs that image's tags, so its repository joins the list
     # below even when the unit floats.
-    held = holds.read(PASS_DIR / "units.json", CLONE)
+    held = holds.read(PASS_DIR / "units.json", CLONE, factory_root=SRC)
     if held and not (PASS_DIR / "units.json").exists():
         errors.append("holds: no units.json, so no hold's unit was checked against the map")
     repos = sorted({p["repo"] for p in exact_tags.values()}

@@ -246,7 +246,47 @@ Image=docker.io/tomsquest/radicale:3.9.2
         self.assertTrue(holds.read(path, root, factory=False)[0]["known"])
         empty = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
-        self.assertEqual(holds.read({}, empty), [])
+        self.assertEqual(holds.read({}, empty, factory=False), [])
+
+    def test_a_missing_containerfile_fails_loudly(self):
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        with self.assertRaises(holds.MissingContainerfile) as caught:
+            holds.read({}, empty)
+        self.assertIn("marble/Containerfile", str(caught.exception))
+
+    def factory_repo(self, name):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        repo = root / name
+        (repo / "marble").mkdir(parents=True)
+        (repo / holds.FACTORY).write_text(LEGACY + "\nFROM scratch\n")
+        return repo
+
+    def test_one_repo_reads_the_containerfile_from_the_checkout(self):
+        # Today: Marble's clone is the state clone, so the checkout holds it.
+        state = self.factory_repo("openclaw-config")
+        from marble_core.adapters import state_repo
+        with patch.object(state_repo, "LOCATION", state_repo.locate({"MARBLE_STATE_REPO": str(state)})), \
+                patch.object(state_repo, "MARBLE_SRC", str(state)):
+            found = holds.read({}, state)
+        self.assertEqual([h["kind"] for h in found], ["factory"])
+
+    def test_two_repos_read_the_containerfile_from_marbles_clone(self):
+        # After ADR-0015 step 6 the state clone has no marble/.
+        marble = self.factory_repo("marble")
+        state = marble.parent / "openclaw-config"
+        state.mkdir()
+        (state / "openclaw.quadlets").write_text(f"{STRUCTURED}\nImage=docker.io/tomsquest/radicale:3.9.2\n")
+        from marble_core.adapters import state_repo
+        with patch.object(state_repo, "LOCATION", state_repo.locate({"MARBLE_STATE_REPO": str(state)})), \
+                patch.object(state_repo, "MARBLE_SRC", str(marble)):
+            found = holds.read(UNITS, state)
+            self.assertEqual(sorted(h["kind"] for h in found), ["factory", "unit"])
+            self.assertEqual(holds.read({}, state, factory_root=marble)[-1]["file"], holds.FACTORY)
+            (marble / holds.FACTORY).unlink()
+            with self.assertRaises(holds.MissingContainerfile):
+                holds.read(UNITS, state)
 
     def test_standalone_quadlet_and_systemd_unit(self):
         root = Path(tempfile.mkdtemp())
@@ -368,6 +408,10 @@ class TestClassify(unittest.TestCase):
         working = repo if repo is not None else root / "repo"
         working.mkdir(parents=True, exist_ok=True)
         (working / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")
+        factory = working / holds.FACTORY
+        if not factory.exists():  # holds.read fails loudly without Marble's Containerfile
+            factory.parent.mkdir(parents=True, exist_ok=True)
+            factory.write_text("FROM scratch\n")
         publish(working, root / "upstream.git")
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, {"MARBLE_PASS_DIR": str(pass_dir)}), \

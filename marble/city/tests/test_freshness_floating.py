@@ -102,6 +102,8 @@ class FloatingFreshness(unittest.TestCase):
         self.pass_dir.mkdir(parents=True)
         self.clone = self.tmp / "clone"
         (self.clone / "marble").mkdir(parents=True)
+        # holds.read fails loudly without Marble's Containerfile.
+        (self.clone / "marble" / "Containerfile").write_text("FROM scratch\n")
         patchers = [
             mock.patch.object(freshness, "PASS_DIR", self.pass_dir),
             mock.patch.object(freshness, "CLONE", self.clone),
@@ -1039,7 +1041,7 @@ class FloatingFreshness(unittest.TestCase):
                            container("two", "docker.io/example/two:latest", "sha256:bbb")]
         self.autoupdate = [pending("one.service", "one", "docker.io/example/one:latest"),
                            pending("two.service", "two", "docker.io/example/two:latest")]
-        with mock.patch.object(freshness.holds, "read", lambda units, repo: [dict(hold)]), \
+        with mock.patch.object(freshness.holds, "read", lambda units, repo, **kw: [dict(hold)]), \
                 mock.patch.object(freshness.holds, "lookup_issues", lambda held: {}), \
                 mock.patch.object(freshness, "FLOATING_LOOKUP_MAX", 0):
             self.run_step()
