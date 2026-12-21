@@ -3,12 +3,11 @@
 
 The checker is a Cloudflare Worker off loving-kypris (`deadman/`, AGENTS.md
 "Dead-man heartbeat"). It alerts Tao on Telegram when a sender stops pinging.
-Two senders run this script:
-
-- the `deadman-heartbeat` exec order in the city (`--id marble`, the default),
-  so the ping stops when the container or Gas City's order scheduler stops;
-- `systemd/user/deadman-heartbeat.timer` on the host (`--id loving-kypris`),
-  so the ping stops when the host or its user manager stops.
+This is Marble's sender: the `deadman-heartbeat` exec order in the city
+(`--id marble`, the default), so the ping stops when the container or Gas
+City's order scheduler stops. The host has its own sender, host/deadman-ping.py
+in the state repo (`--id loving-kypris`, ADR-0015), so a broken Marble commit
+cannot silence the host. Both derive the key from the same MESSAGE.
 
 The request carries `Authorization: Bearer <hex HMAC-SHA256(bot token,
 "deadman-heartbeat")>`. The bot token is @mother6000bot's, which both senders

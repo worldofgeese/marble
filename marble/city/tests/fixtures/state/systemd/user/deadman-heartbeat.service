@@ -7,5 +7,5 @@ Type=oneshot
 # minutes (host down, user manager down, or network out). The key is derived
 # from the Podman secret factory_telegram_bot_token and never printed.
 # The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
-ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/marble/city/assets/deadman-ping.py --id loving-kypris
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/deadman-ping.py --id loving-kypris
 TimeoutStartSec=60

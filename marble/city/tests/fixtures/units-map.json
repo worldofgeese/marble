@@ -93,7 +93,7 @@
       "auto_update": null,
       "environment_files": [],
       "files": [
-        "marble/city/assets/deadman-ping.py"
+        "host/deadman-ping.py"
       ],
       "health_cmd": false,
       "image": null,
