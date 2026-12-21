@@ -21,12 +21,6 @@ spec = importlib.util.spec_from_file_location("zerobyte_receipt", ASSETS / "zero
 zerobyte = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(zerobyte)
 
-# The host dump script: the receipt's artifact set must name what it writes.
-spec = importlib.util.spec_from_file_location(
-    "db_backup_receipt", Path(__file__).resolve().parents[3] / "host" / "db-backup.py")
-db_backup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(db_backup)
-
 JOB = "ukQrVv-m"
 TASK = "task-1"
 SNAPSHOT = "abcdef12"
@@ -182,8 +176,7 @@ class ArtifactSetTest(unittest.TestCase):
         self.assertEqual(set(zerobyte.DATABASES), {
             "readeck", "miniflux", "tracearr", "joshu",
             "blot-redis", "tracearr-redis", "vaultwarden"})
-        self.assertEqual(set(zerobyte.DATABASES), set(db_backup.PGSQL) | set(db_backup.REDIS)
-                         | set(db_backup.SQLITE))
+        # host/db-backup.py writes these: marble/city/state_checks/test_zerobyte_receipt.py.
         for name in zerobyte.SQLITE_DATABASES:
             self.assertIn(f"{name}.sqlite3", zerobyte.REQUIRED_ARTIFACTS)
             self.assertIn(f"{name}.info.json", zerobyte.REQUIRED_ARTIFACTS)

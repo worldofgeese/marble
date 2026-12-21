@@ -1,0 +1,24 @@
+[Unit]
+Description=Daily cleanup of dangling container images and build cache
+
+[Timer]
+# 04:00 with a 30 min jitter, deliberately NOT the default `daily` (00:00) with a
+# 1h jitter that this timer used until 2026-09-13.
+#
+# WHY: podman-auto-update.timer is also `daily` + jitter, and an auto-update can
+# restart openclaw-gateway.service, which pulls in its Requires= build unit and
+# runs a ~30 min buildah build. When BOTH timers land in the same 00:00-01:00
+# window, `podman builder prune -f` / `podman image prune -f` here can reap the
+# intermediate layers of that in-flight build, failing it with
+# "layer not known" and leaving the gateway down (Type=oneshot, no Restart=).
+# That is what caused the 2026-09-09 outage, via the auto-update unit's own
+# ExecStartPost prune; see systemd/user/podman-auto-update.service.d/10-no-prune.conf.
+#
+# 04:00 +/- 30 min leaves a >2h gap after the auto-update window (00:00-01:00)
+# plus its worst-case ~30 min rebuild, so the two can no longer overlap.
+OnCalendar=04:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

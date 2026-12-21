@@ -193,16 +193,6 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
             self.assertIn("SWAMP_API_KEY_FILE=/home/x/.config/swamp/key", log)
             self.assertIn("Bearer <redacted>", log)
 
-    def test_the_host_shim_redacts_the_same_way(self):
-        wrapper = WRAPPER.parents[3] / "host" / "host-shell.sh"
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
-               "SSH_ORIGINAL_COMMAND": "env SWAMP_API_KEY=swamp_jaQLAhVRwQgHQLMCuMgGq true"}
-        result = subprocess.run([BASH, str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        journal = self.journal.read_text()
-        self.assertIn("ssh: env SWAMP_API_KEY=<redacted> true", journal)
-        self.assertNotIn("jaQLAhVRwQgHQLMCuMgGq", journal)
-
     def test_log_path_ignores_environment(self):
         elsewhere = Path(self.tmp.name) / "elsewhere.log"
         self.reset_log()

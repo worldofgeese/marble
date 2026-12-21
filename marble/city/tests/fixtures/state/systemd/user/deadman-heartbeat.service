@@ -1,0 +1,11 @@
+[Unit]
+Description=Dead-man heartbeat: tell kypris-deadman (off-host) that loving-kypris is up
+[Service]
+Type=oneshot
+# Bead home-manager-832c.12.6, AGENTS.md "Dead-man heartbeat". The Cloudflare
+# Worker kypris-deadman alerts Tao on Telegram when this ping stops for 30
+# minutes (host down, user manager down, or network out). The key is derived
+# from the Podman secret factory_telegram_bot_token and never printed.
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/marble/city/assets/deadman-ping.py --id loving-kypris
+TimeoutStartSec=60

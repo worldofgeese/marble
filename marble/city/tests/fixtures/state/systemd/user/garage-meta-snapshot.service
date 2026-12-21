@@ -1,0 +1,10 @@
+[Unit]
+Description=Snapshot Garage metadata before the nightly Zerobyte backup
+Requires=garage.service
+After=garage.service
+
+[Service]
+Type=oneshot
+# A consistent copy of the LMDB metadata in meta/snapshots/, which the Zerobyte
+# "Garage Metadata" job backs up at 03:00. The live LMDB file may be torn mid-copy.
+ExecStart=/usr/bin/podman exec garage /garage meta snapshot

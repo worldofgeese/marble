@@ -1,0 +1,11 @@
+[Unit]
+Description=Marble watchdog, hourly
+
+[Timer]
+# Enabled together with the pass schedule (map #4, #38), so that it doesn't
+# count the build's days without passes.
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

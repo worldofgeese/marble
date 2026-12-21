@@ -1,0 +1,23 @@
+[Unit]
+Description=Age out stale agent/test scratch in /tmp (tmpfs)
+# /tmp is RAM; see AGENTS.md "/tmp is RAM". Pulled in by the vendor user
+# systemd-tmpfiles-clean.service (daily timer) and runs after it.
+After=systemd-tmpfiles-clean.service
+
+[Service]
+Type=oneshot
+# 1. tmpfiles empties stale contents of the named scratch dirs. Exit 73 is the
+#    expected "permission denied" on container-subuid paths inside them.
+SuccessExitStatus=73
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/systemd-tmpfiles --user --clean %h/.local/share/openclaw-host/current/systemd/tmpfiles/fleet-tmp.conf
+# 2. tmpfiles cannot age a top-level file by name pattern (an `e` glob only
+#    cleans directory contents, systemd 259), so find removes loose agent files
+#    owned by this user that are neither modified nor read for 24 h ...
+ExecStart=/usr/bin/find /tmp -mindepth 1 -maxdepth 1 -user %u -type f -mmin +1440 -amin +1440 ( -name *.sh -o -name *.py -o -name *.mjs -o -name *.js -o -name *.json -o -name *.bundle -o -name *.patch -o -name *.bin -o -name *.err -o -name *.log -o -name *.out -o -name *.txt -o -name *.msg -o -name marble-drift.* -o -name fleet-* -o -name hm* ) -delete
+# 3. ... and the scratch dirs step 1 has emptied (a day later: emptying them
+#    touched their mtime).
+ExecStart=/usr/bin/find /tmp -mindepth 1 -maxdepth 1 -user %u -type d -empty -mmin +1440 ( -name tmp???????? -o -name fleet* -o -name scratch* -o -name gcscratch* -o -name gc-cache-* -o -name pyc-* -o -name land*-base -o -name copilot-* -o -name marble-copy-test-* -o -name nogon-* -o -name zb-* ) -delete
+
+[Install]
+WantedBy=systemd-tmpfiles-clean.service

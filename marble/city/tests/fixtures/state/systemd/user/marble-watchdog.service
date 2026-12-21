@@ -1,0 +1,11 @@
+[Unit]
+Description=Marble watchdog: tell Tao when the factory has gone quiet
+
+[Service]
+Type=oneshot
+# Runs on the host, outside the factory, and sends to Telegram itself, never
+# through Marble's relay (Forgejo issue #27, "Watchdog"; built in #37). State in
+# ~/.local/state/marble-watchdog. It never restarts the factory.
+StateDirectory=marble-watchdog
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/marble-watchdog.py

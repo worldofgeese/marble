@@ -1,0 +1,22 @@
+[Unit]
+Description=Restore every logical database dump into throwaway containers and write the receipt
+# Bead home-manager-832c.8.8.2. Ordering only: when both are queued the dump
+# finishes first. db-backup.py also takes the dump volume's lock, so a restore
+# test and a dump never run at the same time.
+After=db-logical-backup.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+# A full run took 109 s wall / 15 s CPU (2026-12-01). The cap keeps a stuck
+# restore out of the 05:15 UTC post-update pass window (timer: 04:20 UTC).
+TimeoutStartSec=40min
+# Restores openclaw_db_logical_backups/current/* into --network none scratch
+# containers on the live containers' images, then writes the receipt
+# openclaw_db_logical_backups/restore-proof.json (ok, error, started, created,
+# seconds, manifest, per database row counts and table counts), on a failed
+# run too. Nothing is written into current/ or into any app's volume.
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/db-backup.py restore-test

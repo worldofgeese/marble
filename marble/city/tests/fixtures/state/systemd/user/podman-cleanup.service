@@ -1,0 +1,9 @@
+[Unit]
+Description=Prune dangling container images and build cache
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c "/usr/bin/podman image prune -f || true"
+ExecStart=/usr/bin/bash -c "/usr/bin/podman builder prune -f || true"
+ExecStart=/usr/bin/bash -c "podman exec podman-in-podman podman image prune -f 2>/dev/null || true"
+ExecStart=/usr/bin/bash -c "podman exec podman-in-podman podman builder prune -f 2>/dev/null || true"

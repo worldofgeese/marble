@@ -1,0 +1,6 @@
+[Unit]
+Description=Rebuild Quadlet images on fresh base images
+[Service]
+Type=oneshot
+ExecStart=%h/openclaw-config/rebuild-local-images.sh
+TimeoutStartSec=3h

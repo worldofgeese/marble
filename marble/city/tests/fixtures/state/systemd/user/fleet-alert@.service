@@ -1,0 +1,17 @@
+[Unit]
+Description=Wake Marble, then tell Tao if it cannot fix it, that %i failed
+# The OnFailure= target of every user service (bead home-manager-832c.8.9.1,
+# ticket #1105): service.d/10-fleet-alert.conf names it for all of them, and
+# fleet-alert@.service.d/ exempts this template. host/unit-alert.py emits
+# homelab.fault so Marble hears first, waits up to 30 minutes for Marble to fix
+# or explain it, and then quotes the failed run's journal lines (the unit's
+# Environment=ALERT_JOURNAL_TAG=, when set) to Tao through Marble's relay, or
+# straight to Telegram when the factory does not answer.
+
+[Service]
+Type=oneshot
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/unit-alert.py %i
+# Marble's 30 minutes (WINDOW) plus up to three send rounds when Podman is
+# slow (SEND_BUDGET) and the journal reads and event calls around them.
+TimeoutStartSec=50min

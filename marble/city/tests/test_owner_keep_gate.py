@@ -20,7 +20,7 @@ from unittest import mock
 CITY = Path(__file__).resolve().parents[1]
 ASSETS = CITY / "assets"
 STEPS = ASSETS / "steps"
-REPO = CITY.parents[1]
+STATE = Path(__file__).resolve().parent / "fixtures" / "state"  # a copy, see fixtures/state/README.md
 sys.path.insert(0, str(ASSETS))
 sys.path.insert(0, str(STEPS))
 sys.path.insert(0, str(ASSETS / "checks"))
@@ -60,10 +60,6 @@ class ParseTest(unittest.TestCase):
 
     def test_an_indented_marker_is_an_example_not_a_marker(self):
         self.assertEqual(owner_keep.markers('  # owner-keep: <TOKEN> reason="<why>" decided=YYYY-MM-DD\n'), [])
-
-    def test_the_docs_that_show_the_syntax_carry_no_marker(self):
-        for path in ("docs/runbooks/marble.md", "AGENTS.md"):
-            self.assertEqual(owner_keep.markers((REPO / path).read_text()), [], path)
 
     def test_sections_are_named_by_file_name_and_kind(self):
         text = ("# FileName=marble\n[Container]\nImage=localhost/marble:1\n---\n"
@@ -343,22 +339,6 @@ class PushRefusalTest(unittest.TestCase):
         self.assertEqual(gate["state"], "refused")
 
 
-class CheckoutMarkersTest(unittest.TestCase):
-    """The markers the checkout carries are well formed and hold on main."""
-
-    def test_every_marker_in_the_bundle_has_a_reason_a_date_and_holds(self):
-        text = (REPO / "openclaw.quadlets").read_text()
-        keeps = owner_keep.kept(text, name="openclaw.quadlets")
-        self.assertIn(("foundryvtt.container", "CONTAINER_PRESERVE_CONFIG=true"),
-                      [(u, t) for u, t, _ in keeps])
-        sections = owner_keep.sections(text, name="openclaw.quadlets")
-        for unit, token, marker in keeps:
-            with self.subTest(unit=unit, token=token):
-                self.assertTrue(marker.reason, "a marker needs reason=\"...\"")
-                self.assertRegex(marker.decided, r"^\d{4}-\d{2}-\d{2}$")
-                self.assertTrue(owner_keep.holds(sections[unit], token))
-
-
 class ClassifyTest(unittest.TestCase):
     """The plan check refuses a plan that says it removes a kept setting."""
 
@@ -373,14 +353,14 @@ class ClassifyTest(unittest.TestCase):
 
     def test_a_plan_removing_the_kept_setting_is_refused(self):
         problems = self.classify.change_problems(
-            1, self.change("Remove CONTAINER_PRESERVE_CONFIG=true from the foundryvtt unit."), {}, REPO)
+            1, self.change("Remove CONTAINER_PRESERVE_CONFIG=true from the foundryvtt unit."), {}, STATE)
         hits = [p for p in problems if "owner-keep" in p]
         self.assertEqual(len(hits), 1, problems)
         self.assertIn("foundryvtt.container", hits[0])
 
     def test_a_plan_leaving_it_alone_is_not(self):
         problems = self.classify.change_problems(
-            1, self.change("Set FOUNDRY_WORLD to another world."), {}, REPO)
+            1, self.change("Set FOUNDRY_WORLD to another world."), {}, STATE)
         self.assertEqual([p for p in problems if "owner-keep" in p], [])
 
 

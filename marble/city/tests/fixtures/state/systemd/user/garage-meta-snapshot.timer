@@ -1,0 +1,11 @@
+[Unit]
+Description=Garage metadata snapshot before the nightly Zerobyte backup
+
+[Timer]
+# Host runs UTC; Zerobyte jobs run at 03:00 Europe/Copenhagen (02:00 UTC in winter,
+# 01:00 UTC in summer). 00:45 UTC precedes both.
+OnCalendar=*-*-* 00:45:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

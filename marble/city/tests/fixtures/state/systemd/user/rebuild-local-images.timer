@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly rebuild of locally built container images
+[Timer]
+OnCalendar=Sun 02:30
+RandomizedDelaySec=30min
+Persistent=true
+[Install]
+WantedBy=timers.target

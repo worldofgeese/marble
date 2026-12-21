@@ -1,0 +1,8 @@
+[Unit]
+Description=Dead-man heartbeat for loving-kypris, every 5 minutes
+[Timer]
+# The checker's limit is 30 minutes, so 5 missed pings in a row alert.
+OnCalendar=*:0/5
+AccuracySec=30s
+[Install]
+WantedBy=timers.target

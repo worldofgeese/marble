@@ -1,0 +1,18 @@
+[Unit]
+Description=Nightly restore test of the logical database dumps
+
+[Timer]
+# Host runs UTC (bead home-manager-832c.8.8.2). 04:20 UTC keeps clear of all
+# night work on this host: the 21:40 dump, the Zerobyte pre-update copies and
+# podman auto-update (22:00-00:15), the 00:30-00:50 checkpoint and Garage
+# snapshots, Zerobyte's daily slots (local 03:00-05:00 Europe/Copenhagen =
+# 01:00-04:00 UTC across both seasons, which read this same volume), the 04:00
+# image prune, and the 05:15-07:00 post-update pass. It tests the dump the
+# auto-update was protected by (the 00:00 pre-update run or the 21:40 one).
+OnCalendar=*-*-* 04:20:00 UTC
+# No catch-up: a missed night must not fire at boot inside a backup or pass
+# window. The receipt's age shows a missed night (SLO: restore proof <= 7 d).
+Persistent=false
+
+[Install]
+WantedBy=timers.target

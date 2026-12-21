@@ -32,9 +32,11 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("deploy_characterization", STEPS / "deploy.py")
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
-# The restart map reads the checkout, so point deploy at this repository rather
-# than the host's /srv/marble/openclaw-config.
-deploy.WORKTREE = str(CITY.parents[1])
+# The restart map reads the checkout, so point deploy at a copy of the state
+# repo (fixtures/state/, see its README.md) rather than the host's
+# /srv/marble/openclaw-config. The real stack is checked in
+# marble/city/state_checks/test_deploy.py.
+deploy.WORKTREE = str(Path(__file__).resolve().parent / "fixtures" / "state")
 
 FIXTURE = json.loads((Path(__file__).with_name("fixtures") / "deploy-behaviour.json").read_text())
 
@@ -440,7 +442,7 @@ class GuardBypassTest(unittest.TestCase):
 
 class ReadingMapTest(unittest.TestCase):
     """The reverse map from a changed file to the units that read it, taken
-    from this repository's own bundle and systemd/user units."""
+    from the fixture copy of the state repo's bundle and systemd/user units."""
 
     def test_the_radicale_config_maps_to_radicale(self):
         self.assertEqual(deploy.units_reading(["calendar/radicale-config"]), ["radicale.service"])

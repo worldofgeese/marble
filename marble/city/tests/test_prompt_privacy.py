@@ -22,12 +22,14 @@ import unittest
 from pathlib import Path
 
 CITY = Path(__file__).resolve().parents[1]
+# The directory that holds marble/: file names below are relative to it.
 REPO = CITY.parents[1]
 
 RULE = "ADR-0003 line 1: prompts carry repo content only"
 
+# AGENTS.md and the docs are prompt text too; they live in the state repo and
+# marble/city/state_checks/test_prompt_privacy.py checks them.
 PROMPT_FILES = (
-    "AGENTS.md",
     "marble/city/agents/maintainer/prompt.template.md",
     "marble/city/formulas/maintenance-pass.toml",
 )
@@ -55,13 +57,10 @@ RESOLVES_SECRET = re.compile("|".join((
 
 
 def prompt_files():
-    """Every checked-in file whose text can reach a model as a prompt."""
+    """Every file in the city whose text can reach a model as a prompt."""
     files = list(CITY.glob("agents/*/prompt.template.md"))
     files += list(CITY.glob("agents/*/agent.toml"))
     files += list(CITY.glob("formulas/*.toml"))
-    files.append(REPO / "AGENTS.md")
-    files.append(REPO / "docs" / "ARCHITECTURE.md")
-    files += list((REPO / "docs" / "runbooks").glob("*.md"))
     return sorted(path for path in files if path.is_file())
 
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Host files differ from the deployed commit (systemd/user, fleet-maintenance)
+# Bead home-manager-832c.8.9.2: the checkout is the source of the host's user
+# units and the Mother checkpoint's files. Drift fails this unit, and the alert
+# quotes its DRIFT/MISSING lines. Fix it by copying the repo's file into place
+# (AGENTS.md "Host files the checkout is the source of"), never the other way round.
+OnFailure=fleet-alert@%n.service
+
+[Service]
+Type=oneshot
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/quadlet-drift.py --host
+TimeoutStartSec=2min

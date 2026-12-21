@@ -1,0 +1,21 @@
+[Unit]
+Description=Write logical dumps of every live database before the nightly Zerobyte backup
+After=readeck-db.service miniflux-db.service tracearr-db.service joshu.service blot-redis.service tracearr-redis.service
+# A missing database fails this unit; it does not silently back up the others.
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# The dump volume is created by quadlets normally; create it here so a fresh
+# host can run the timer before the first deploy.
+ExecStartPre=-/usr/bin/podman volume create openclaw_db_logical_backups
+# Writes openclaw_db_logical_backups/current/{manifest.json,catalog.sql,*};
+# the Zerobyte jobs "Database Logical Backups - Pre-update" (00:00) and
+# "- Daily" (03:18 Europe/Copenhagen) copy current/ to mother. The manifest is
+# written last. Vaultwarden's SQLite is read from its volume with SQLite's
+# online backup API; nothing is written into an app's volume.
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/db-backup.py backup

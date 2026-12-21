@@ -1,0 +1,40 @@
+# OmniRoute admin actions for Marble (bead home-manager-832c.10.23, ADR-0003).
+# The pass session mounts only factory_omniroute_api_key, the restricted
+# inference key. The gateway's dashboard password and the raw provider keys
+# mount only here, into a throwaway container that runs one action from the
+# city tree and exits: %i is apply, plan, verify, check-free-only or catalog
+# (marble/city/assets/omniroute_admin.py). Marble starts it herself over her
+# host shell, `ssh host systemctl --user start omniroute-admin@apply.service`,
+# so the model-rank formula still re-ranks the combo with no human; the answer
+# (status codes and model ids, never a credential) lands in
+# /srv/marble/state/omniroute/%i.json on the work volume. Nothing else starts it.
+#
+# A systemd template like marble-upgrade@, not a Quadlet section: Marble's
+# deploy step skips instance templates, and a oneshot that holds the admin
+# password must run only when asked. The python image is not the marble image,
+# so marble-upgrade.py's single Image=localhost/marble: line stays the only one.
+[Unit]
+Description=OmniRoute admin action %i for Marble (the combo, the key, the catalog)
+After=omniroute.service
+Wants=omniroute.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman run --rm --replace --pull=missing --name omniroute-admin-%i \
+    --network openclaw_default --user 1000:1000 --cap-drop all \
+    --security-opt no-new-privileges --env PYTHONDONTWRITEBYTECODE=1 \
+    --volume openclaw_marble_work:/srv/marble \
+    --secret omniroute_initial_password,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret factory_omniroute_api_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret nvidia_api_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret groq_api_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret omniroute_gemini_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret omniroute_cohere_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret omniroute_kilo_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret omniroute_cloudflare_key,type=mount,uid=1000,gid=1000,mode=0400 \
+    --secret omniroute_cloudflare_account,type=mount,uid=1000,gid=1000,mode=0400 \
+    docker.io/library/python:3.12-slim \
+    python3 /srv/marble/city/assets/omniroute_admin.py serve %i
+SyslogIdentifier=omniroute-admin
+# The applier's own timeouts end it first (omniroute_admin.ACTION_TIMEOUT 240s).
+TimeoutStartSec=6min

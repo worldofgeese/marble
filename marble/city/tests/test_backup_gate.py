@@ -21,7 +21,9 @@ from unittest import mock
 CITY = Path(__file__).resolve().parents[1]
 ASSETS = CITY / "assets"
 STEPS = ASSETS / "steps"
-REPO = CITY.parents[1]
+# A copy of the state repo (fixtures/state/README.md). The real tree is checked
+# in marble/city/state_checks/test_backup_gate.py.
+REPO = Path(__file__).resolve().parent / "fixtures" / "state"
 sys.path.insert(0, str(ASSETS))
 sys.path.insert(0, str(STEPS))
 sys.dont_write_bytecode = True
@@ -32,6 +34,8 @@ deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 deploy.WORKTREE = str(REPO)
 backup_gate = deploy.backup_gate
+# `check` reads the bundle from backup_gate.REPO: the fixture copy, not the host's clone.
+backup_gate.REPO = REPO
 
 SINCE = 1764_200_000  # 2025-11-26 23:33 UTC, a stand-in for main's last bundle commit
 JOB = "Database Logical Backups - Daily"
@@ -148,7 +152,7 @@ def bundle_with(**sections_text):
 
 
 def unit_text():
-    return deploy._unit_texts(CITY.parents[1], CITY.parents[1] / "systemd" / "user")["miniflux.service"]
+    return deploy._unit_texts(REPO, REPO / "systemd" / "user")["miniflux.service"]
 
 
 def evaluate(jobs, *, determination=None, text=None, previous="", since=SINCE, restore=None):
@@ -163,7 +167,8 @@ def evaluate(jobs, *, determination=None, text=None, previous="", since=SINCE, r
 
 
 class DeterminationTest(unittest.TestCase):
-    """The asset file must describe the tree it ships with, not a memory of it."""
+    """The asset file must describe the tree it ships with, not a memory of it.
+    Here the tree is the fixture copy; state_checks/test_backup_gate.py checks the real one."""
 
     def setUp(self):
         self.rows = backup_gate.load()
@@ -578,7 +583,7 @@ class CheckCommandTest(unittest.TestCase):
     def test_the_repo_is_the_checkout_or_else_marbles_clone(self):
         # In the repo the bundle is three levels up; the city copy at
         # /srv/marble/city/assets/ has none there and reads Marble's clone.
-        self.assertEqual(backup_gate.REPO, REPO)
+        # The real checkout is checked in marble/city/state_checks/test_backup_gate.py.
         with tempfile.TemporaryDirectory() as root:
             here = Path(root) / "srv" / "marble" / "city" / "assets" / "backup_gate.py"
             self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone")), Path("/clone"))

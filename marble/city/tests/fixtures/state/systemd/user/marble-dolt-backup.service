@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Marble's Dolt stores before the nightly Zerobyte backup
+Requires=marble.service
+After=marble.service
+
+[Service]
+Type=oneshot
+# bd backup sync for the city and its rig into /srv/marble/city/.dolt-backup
+# (volume openclaw_marble_work), which the Zerobyte job "Marble Dolt Backup -
+# Daily" backs up at 03:00 Europe/Copenhagen. Dolt's live files can tear mid-copy.
+ExecStart=/usr/bin/podman exec marble /srv/marble/city/assets/backup-dolt.sh

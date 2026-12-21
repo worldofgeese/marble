@@ -3,7 +3,6 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 
@@ -28,16 +27,6 @@ class WaveAFixesTests(unittest.TestCase):
             script,
         )
 
-    def test_quadlet_drift_unlisted_reports_orphaned_quadlet_not_backups(self):
-        qd = _load("quadlet_drift", "quadlet-drift.py")
-        with tempfile.TemporaryDirectory() as d:
-            p = pathlib.Path(d)
-            (p / ".openclaw.app").write_text("known.container\n")
-            (p / "known.container").write_text("[Container]\n")
-            (p / "stranded.container").write_text("[Container]\n")
-            (p / "known.container.bak-20261030").write_text("[Container]\n")
-            self.assertEqual(qd.unlisted(d), ["stranded.container"])
-
     def test_model_catalog_maps_kg_and_cf_aliases(self):
         mc = _load("model_catalog", "marble/city/assets/model_catalog.py")
         parsed = mc.parse_gateway({
@@ -50,41 +39,6 @@ class WaveAFixesTests(unittest.TestCase):
         self.assertEqual(parsed["kilo-gateway"], ["kilo/m1"])
         self.assertEqual(parsed["cloudflare-ai"], ["@cf/meta/llama-3.3"])
         self.assertEqual(parsed["nvidia"], ["nvidia/nemotron"])
-
-    def test_watchdog_quotes_latest_failure_reason(self):
-        wd = _load("marble_watchdog", "host/marble-watchdog.py")
-        now = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
-        roots = [
-            {
-                "id": f"ma-f{i}",
-                "title": "maintenance-pass",
-                "status": "closed",
-                "created_by": "controller",
-                "created_at": f"2026-12-03T1{i}:00:00Z",
-                "closed_at": f"2026-12-03T1{i}:30:00Z",
-                "metadata": {
-                    "gc.formula_name": "maintenance-pass",
-                    "gc.outcome": "fail",
-                    "marble.failing": "yes",
-                    "marble.failure_reason": f"reason-{i}",
-                },
-            }
-            for i in range(wd.FAILS_IN_A_ROW)
-        ]
-        orig_hist = wd.history
-        orig_mail = wd.unsent_mail
-        orig_win = wd.windows
-        try:
-            wd.history = lambda _now: ([], roots)
-            wd.unsent_mail = lambda: []
-            wd.windows = lambda _o=None: []
-            found = wd.check(now)
-        finally:
-            wd.history = orig_hist
-            wd.unsent_mail = orig_mail
-            wd.windows = orig_win
-        self.assertIsNotNone(found["failing"])
-        self.assertIn(f"Latest failure: reason-{wd.FAILS_IN_A_ROW - 1}.", found["failing"][0])
 
     def test_city_apply_preserves_live_suspended_true(self):
         with tempfile.TemporaryDirectory() as d:

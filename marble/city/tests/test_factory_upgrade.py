@@ -669,8 +669,8 @@ class RehearsalExclusionTest(StubRehearsal):
         # The rehearsal runs the image's own entrypoint, which reads Forgejo's
         # token at every start; without the secret fj login fails (bead
         # home-manager-832c.12.20).
-        repo = Path(__file__).resolve().parents[3]
-        entry = (repo / "marble" / "entrypoint.sh").read_text()
+        marble = Path(__file__).resolve().parents[2]
+        entry = (marble / "entrypoint.sh").read_text()
         read = set(re.findall(r"/run/secrets/([A-Za-z0-9_]+)", entry))
         self.assertIn("marble_forgejo_token", read)
         start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
@@ -679,29 +679,16 @@ class RehearsalExclusionTest(StubRehearsal):
         self.assertLessEqual(read, mounted)
         self.assertNotIn("factory_forgejo_token", REHEARSE)
 
-    def test_rehearsal_mounts_the_same_forgejo_secret_as_the_quadlet(self):
-        # The quadlet mounts marble_forgejo_admin_token at marble_forgejo_token;
-        # the old marble_forgejo_token secret is revoked and removed (bead
-        # home-manager-832c.12.25.1), so naming it would fail podman run.
-        repo = Path(__file__).resolve().parents[3]
-        quadlets = (repo / "openclaw.quadlets").read_text()
-        self.assertIn("Secret=marble_forgejo_admin_token,type=mount,target=marble_forgejo_token,",
-                      quadlets)
-        start = REHEARSE.split("start() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("--secret marble_forgejo_admin_token,target=marble_forgejo_token,", start)
-        self.assertNotRegex(start, r"--secret marble_forgejo_token,")
-
     def test_image_entrypoint_is_the_checkout_entrypoint(self):
         # The Containerfile bakes marble/entrypoint.sh at the path the quadlet
         # bind-mounts the checkout's copy over, so a factory build ships the
         # entrypoint the live factory runs (bead home-manager-832c.12.20).
-        repo = Path(__file__).resolve().parents[3]
-        containerfile = (repo / "marble" / "Containerfile").read_text()
+        # The quadlet's bind mount is checked in marble/city/state_checks/test_factory_upgrade.py.
+        marble = Path(__file__).resolve().parents[2]
+        containerfile = (marble / "Containerfile").read_text()
         entrypoint = re.search(r'^ENTRYPOINT \["([^"]+)"\]', containerfile, re.M).group(1)
         self.assertRegex(containerfile, r"(?m)^COPY entrypoint\.sh " + re.escape(entrypoint) + "$")
-        quadlets = (repo / "openclaw.quadlets").read_text()
-        self.assertIn("/openclaw-config/marble/entrypoint.sh:" + entrypoint + ":ro", quadlets)
-        self.assertNotIn("factory_forgejo_token", (repo / "marble" / "entrypoint.sh").read_text())
+        self.assertNotIn("factory_forgejo_token", (marble / "entrypoint.sh").read_text())
 
     def test_store_files_are_taken_last_manifest_index_journal(self):
         root = self.tree()

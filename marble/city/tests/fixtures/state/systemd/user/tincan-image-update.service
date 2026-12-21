@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the Agent Tincan relay and agent clients to the newest stable release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The deployed commit, not the checkout (AGENTS.md "Host units run a pinned commit").
+ExecStart=%h/.local/share/openclaw-host/current/tincan/update-image.sh
+TimeoutStartSec=30min

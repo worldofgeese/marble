@@ -6,7 +6,6 @@ import sys
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 if str(ASSETS) not in sys.path:
     sys.path.insert(0, str(ASSETS))
@@ -135,12 +134,6 @@ class TestDoltMaintenance(unittest.TestCase):
         self.assertEqual(res.old_commits, 7188)
         self.assertEqual(len(peer.calls), 2)
         self.assertIn("--force", peer.calls[1][1])
-
-
-class TestRebuildLocalImagesGuard(unittest.TestCase):
-    def test_rebuild_script_skips_unreferenced_build_units(self):
-        script = (REPO_ROOT / "rebuild-local-images.sh").read_text()
-        self.assertIn('grep -qFx "Image=$name.build" "$D"/*.container', script)
 
 
 if __name__ == "__main__":

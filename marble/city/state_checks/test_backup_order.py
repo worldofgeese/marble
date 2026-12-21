@@ -8,7 +8,8 @@ pin the host order: the auto-update unit requires and follows the dump, and the
 dump's own timer fires before the auto-update window and outside the
 pre-update pass window.
 
-Reads the unit files only; no systemd needed.
+Reads the unit files only; no systemd needed. A state check (ADR-0015 step 4):
+Marble's Zerobyte schedule against the real units in the state checkout.
 """
 import configparser
 import importlib.util
@@ -16,11 +17,11 @@ import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-REPO = Path(__file__).resolve().parents[3]
-USER_UNITS = REPO / "systemd" / "user"
+from state_checkout import CITY, STATE
+
+USER_UNITS = STATE / "systemd" / "user"
 DROP_IN = USER_UNITS / "podman-auto-update.service.d" / "20-backup-first.conf"
 DUMP_TIMER = USER_UNITS / "db-logical-backup.timer"
 DUMP = "db-logical-backup.service"
@@ -28,7 +29,7 @@ DUMP = "db-logical-backup.service"
 AUTO_UPDATE_START_MINUTE = 0
 # marble/city/orders/pre-update-pass.toml: 22:00-23:00 UTC.
 PRE_UPDATE_PASS = (22 * 60, 23 * 60)
-ASSETS = REPO / "marble" / "city" / "assets"
+ASSETS = CITY / "assets"
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("zerobyte_order", ASSETS / "zerobyte.py")
 zerobyte = importlib.util.module_from_spec(_spec)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Marble Dolt backup before the nightly Zerobyte backup
+
+[Timer]
+# Host runs UTC; Zerobyte jobs run at 03:00 Europe/Copenhagen (02:00 UTC in winter,
+# 01:00 UTC in summer). 00:50 UTC precedes both and follows Garage's 00:45 snapshot.
+OnCalendar=*-*-* 00:50:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

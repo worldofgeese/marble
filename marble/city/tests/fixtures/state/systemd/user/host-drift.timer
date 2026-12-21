@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily host-file drift check (12:15 UTC, outside the pass and backup windows)
+
+[Timer]
+OnCalendar=*-*-* 12:15:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

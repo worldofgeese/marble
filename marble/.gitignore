@@ -1,0 +1,4 @@
+# Python bytecode (the city sets sys.dont_write_bytecode; py_compile still writes it).
+# Marble keeps its own rules so a marble/-only repo (ADR-0015) ignores it too.
+__pycache__/
+*.pyc

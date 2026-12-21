@@ -1,0 +1,19 @@
+[Unit]
+Description=Logical database dumps before the nightly Zerobyte backup
+
+[Timer]
+# Host runs UTC. 21:40 UTC is before the Zerobyte pre-update slots (local
+# 00:00-00:20 Europe/Copenhagen: 23:00 UTC in winter, 22:00 UTC in summer;
+# marble/city/assets/zerobyte-schedules.json `preUpdate`), so the offsite copy
+# taken before podman-auto-update.timer (00:00-00:15 UTC) is of this evening's
+# dump in both seasons (bead 832c.11.28.2.1.1; it was 23:30, which in summer
+# fell after the local-midnight slots). The update also runs this service
+# first (podman-auto-update.service.d/20-backup-first.conf, bead 832c.8.8), so
+# the local copy is always a pre-update one. The dump used to run at 00:30,
+# after the update, and then overwrote the only pre-update copy with the
+# post-migration state.
+OnCalendar=*-*-* 21:40:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

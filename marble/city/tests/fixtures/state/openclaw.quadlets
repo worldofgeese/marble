@@ -1,0 +1,2483 @@
+# FileName=cloudflared
+[Unit]
+# Keep the shared tunnel running when an origin stops or fails.
+# Requires= propagated a Foundry stop on 2026-09-23 and left the tunnel down.
+# Restart=always does not override a systemd stop job.
+Wants=copyparty.service foundryvtt.service clay-grants.service vaultwarden.service logseq-selfhost-sync.service
+After=copyparty.service foundryvtt.service clay-grants.service vaultwarden.service logseq-selfhost-sync.service
+
+[Container]
+AutoUpdate=registry
+Secret=cloudflared_token,type=env,target=TUNNEL_TOKEN
+ContainerName=cloudflared
+HealthCmd=["cloudflared","--version"]
+HealthInterval=30s
+HealthRetries=3
+Exec=tunnel --no-autoupdate --loglevel=error run
+Image=docker.io/cloudflare/cloudflared:latest
+Network=default.network
+# Namespaced sysctl: lets cloudflared open ICMP sockets for its ICMP proxy.
+Sysctl="net.ipv4.ping_group_range=0 65535"
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=logseq-selfhost-publish
+[Container]
+AutoUpdate=registry
+ContainerName=logseq-selfhost-publish
+Environment=COGNITO_ISSUER=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_dtagLnju8
+Environment=COGNITO_CLIENT_ID=69cs1lgme7p8kbgld8n5kseii6
+Environment=COGNITO_JWKS_URL=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_dtagLnju8/.well-known/jwks.json
+# Placeholders for local storage emulation, not external R2 credentials.
+Environment=R2_ACCOUNT_ID=local R2_BUCKET=logseq-publish-local R2_ACCESS_KEY_ID=local R2_SECRET_ACCESS_KEY=local
+Environment=CLOUDFLARE_INCLUDE_PROCESS_ENV=true WRANGLER_LOG=info WRANGLER_SEND_METRICS=false
+Image=ghcr.io/yshalsager/logseq-selfhost-publish:latest
+Network=default.network
+ReadOnly=true
+Tmpfs=/tmp
+Tmpfs=/app/worker/.wrangler/tmp:mode=1777
+Tmpfs=/app/worker/node_modules/.mf:mode=1777
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=openclaw_logseq_publish_data:/data:Z
+
+[Service]
+# Exit 143 is the clean SIGTERM stop this program makes itself; podman-auto-update's
+# restart on 2026-12-21 00:13 UTC failed the unit with it.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=logseq-selfhost-sync
+[Container]
+AutoUpdate=registry
+ContainerName=logseq-selfhost-sync
+Environment=DB_SYNC_PORT=8787 DB_SYNC_BASE_URL=https://logseq-sync.geese.party DB_SYNC_DATA_DIR=/app/data DB_SYNC_STORAGE_DRIVER=sqlite DB_SYNC_ASSETS_DRIVER=filesystem DB_SYNC_LOG_LEVEL=info
+Environment=COGNITO_ISSUER=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_dtagLnju8
+Environment=COGNITO_CLIENT_ID=69cs1lgme7p8kbgld8n5kseii6
+Environment=COGNITO_JWKS_URL=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_dtagLnju8/.well-known/jwks.json
+Secret=logseq_sync_admin_token,type=env,target=DB_SYNC_ADMIN_TOKEN
+Image=ghcr.io/yshalsager/logseq-selfhost-sync:latest
+Network=default.network
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=openclaw_logseq_sync_data:/app/data:Z
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as
+# podman-auto-update did on 2026-12-21 00:13 UTC. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=garage
+# Garage S3 (https://garagehq.deuxfleurs.fr), the storage bucket of Blot. Private:
+# no PublishPort, no docktail label; Blot reaches it as http://garage:3900.
+# The image updater selects stable releases and refuses major-version migrations;
+# unattended updates stay disabled until rollback is implemented.
+[Container]
+ContainerName=garage
+Image=localhost/garage:latest
+Network=default.network
+NetworkAlias=garage
+# Garage logs to stderr, which the journal files at priority err. At INFO the
+# HealthCmd below alone wrote 4 lines every 5 minutes (connection accepted and
+# closed, GetClusterStatus, GetClusterLayout), and the S3 layer logs every 4xx
+# (Blot's routine HEAD 404s) as "error". WARN keeps real faults in
+# journalctl -p err (bead home-manager-832c.11.19).
+Environment=RUST_LOG=garage=warn
+Secret=garage_rpc_secret,type=env,target=GARAGE_RPC_SECRET
+Secret=garage_admin_token,type=env,target=GARAGE_ADMIN_TOKEN
+Volume=/var/home/worldofgeese/openclaw-config/garage/garage.toml:/etc/garage.toml:ro,Z
+Volume=openclaw_garage_meta:/var/lib/garage/meta
+Volume=openclaw_garage_data:/var/lib/garage/data
+HealthCmd=["/garage","status"]
+HealthInterval=5m
+HealthStartPeriod=60s
+HealthRetries=3
+HealthTimeout=20s
+StopTimeout=60
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+# FileName=blot-redis
+# Persistent Redis upgrades need verified backups and a coordinated restore rehearsal.
+[Container]
+ContainerName=blot-redis
+Exec=redis-server --appendonly yes
+Image=docker.io/library/redis:latest
+Network=default.network
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_blot_redis_data:/data:Z
+HealthCmd=/bin/sh -c "redis-cli ping | grep -q PONG"
+HealthInterval=30s
+HealthRetries=3
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=blot
+# Blot (https://github.com/davidmerfield/blot), upstream master, built locally as
+# upstream's "unit" image without OpenResty: blot/build.sh (weekly, from
+# rebuild-local-images.sh). Cloudflare Tunnel reaches Node at http://blot:8080.
+# Storage: Garage bucket "blot" (garage.service). Sandbox: upstream's nsjail broker,
+# run by blot/supervisor.sh, in cgroup subtrees of this unit that
+# blot/sandbox-cgroup.sh prepares. The image retired the egress proxy jail. See
+# AGENTS.md "Blot".
+# Secrets required before start: blot_host, blot_session_secret, blot_dropbox_*,
+# blot_s3_key_id, blot_s3_secret (Garage key "blot-app").
+[Unit]
+Requires=blot-redis.service garage.service
+After=blot-redis.service garage.service
+
+[Container]
+AutoUpdate=local
+ContainerName=blot
+Image=localhost/blot-unit:latest
+Exec=/usr/local/bin/blot-supervisor
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+Environment=NODE_ENV=production BLOT_PROTOCOL=https BLOT_PORT=8080 BLOT_REDIS_HOST=blot-redis CONTAINER_NAME=blot-container-green BLOT_REDIS_CACHE_STATS_INTERVAL=0
+# No caching proxy sits in front of Blot, so cache purges are a no-op: Blot appends
+# /purge?host=... to each URL, and the '#' turns that into a fragment, so the request
+# is GET /health (200). Unset, production Blot purges http://127.0.0.1:80 and fails.
+Environment=BLOT_REVERSE_PROXY_URLS=http://localhost:8080/health#
+Environment=BLOT_STORAGE_BUCKET=blot BLOT_STORAGE_ENDPOINT=http://garage:3900 BLOT_STORAGE_REGION=garage
+Secret=blot_s3_key_id,type=env,target=BLOT_AWS_KEY
+Secret=blot_s3_secret,type=env,target=BLOT_AWS_SECRET
+# Sandbox (upstream proxy/deploy/common.sh run_args with BLOT_SANDBOX=1). The image
+# retired the egress proxy jail on 127.0.0.1:18989; each job now loads its egress
+# filter with enter-network.sh and egress.nft. BLOT_EGRESS_PROXY_URL is unused.
+Environment=BLOT_UNIT=green BLOT_SANDBOX_SOCKET=/run/blot-sandbox/broker.sock BLOT_EGRESS_PROXY_URL=http://127.0.0.1:18989
+# Upstream app code still calls url.parse() in many places (models/template, dashboard,
+# build plugins); Node prints DEP0169 once per process. Silence only that one.
+Environment=NODE_OPTIONS=--disable-warning=DEP0169
+PodmanArgs=--cgroupns=host
+SeccompProfile=/var/home/worldofgeese/openclaw-config/blot/sandbox-seccomp.json
+AddDevice=/dev/net/tun
+Mount=type=bind,source=/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/blot.service/sandbox,target=/sandbox-cgroup
+Mount=type=bind,source=/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/blot.service/sandbox-browser,target=/sandbox-browser-cgroup
+Volume=/var/home/worldofgeese/openclaw-config/blot/supervisor.sh:/usr/local/bin/blot-supervisor:ro,Z
+Volume=/var/home/worldofgeese/openclaw-config/blot/tinyproxy.conf:/usr/local/lib/blot-sandbox/tinyproxy.conf:ro,Z
+# This instance has no blot.im showcase: an empty seed stops the daily check of
+# blot.im's featured customer domains (62 errors a day and outbound pings).
+Volume=/var/home/worldofgeese/openclaw-config/blot/featured.json:/usr/src/app/app/documentation/featured/featured.json:ro,Z
+ShmSize=1073741824b
+# Podman runs the first check as the container starts; Node listens a few seconds
+# later (the supervisor waits for the sandbox), so retry refused connections for 30s.
+HealthCmd=curl --fail --silent --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 30 http://localhost:8080/health
+HealthInterval=10m
+HealthRetries=5
+HealthStartPeriod=180s
+HealthTimeout=45s
+Network=default.network
+Secret=blot_host,type=env,target=BLOT_HOST
+Secret=blot_session_secret,type=env,target=BLOT_SESSION_SECRET
+Secret=blot_dropbox_app_key,type=env,target=BLOT_DROPBOX_APP_KEY
+Secret=blot_dropbox_app_secret,type=env,target=BLOT_DROPBOX_APP_SECRET
+Secret=blot_dropbox_full_key,type=env,target=BLOT_DROPBOX_FULL_KEY
+Secret=blot_dropbox_full_secret,type=env,target=BLOT_DROPBOX_FULL_SECRET
+Volume=openclaw_blot_data:/usr/src/app/data
+StopTimeout=60
+
+[Service]
+ExecStartPre=/var/home/worldofgeese/openclaw-config/blot/sandbox-cgroup.sh pre blot.service
+ExecStartPost=/var/home/worldofgeese/openclaw-config/blot/sandbox-cgroup.sh post blot.service
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=copyparty
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+ContainerName=copyparty
+HealthCmd=["wget","--no-verbose","--tries=1","--spider","http://localhost:3923/"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=5s
+HealthTimeout=3s
+Image=docker.io/copyparty/ac:latest
+Label=docktail.service.enable=true docktail.service.name=copyparty docktail.service.port=3923 docktail.service.service-protocol=https
+Network=default.network
+Secret=copyparty_tao_password,type=env,target=COPYPARTY_TAO_PASS
+Volume=openclaw_copyparty_data:/w
+Volume=openclaw_copyparty_private:/private:Z
+Volume=openclaw_copyparty_cfg:/cfg
+# openclaw.conf trusts the docktail proxy for the client IP. Restart the unit to load a new file.
+Volume=/var/home/worldofgeese/openclaw-config/copyparty/openclaw.conf:/cfg/openclaw.conf:ro,Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=dashboard
+[Unit]
+Requires=hermes.service
+After=hermes.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=hermes-dashboard
+Environment=GATEWAY_HEALTH_URL=http://hermes:8642
+Environment=HERMES_DASHBOARD=false
+Secret=hermes_dashboard_username,type=env,target=HERMES_DASHBOARD_BASIC_AUTH_USERNAME
+Secret=hermes_dashboard_password,type=env,target=HERMES_DASHBOARD_BASIC_AUTH_PASSWORD
+Exec=dashboard --host 0.0.0.0 --port 9119
+Image=docker.io/nousresearch/hermes-agent:latest
+Memory=536870912b
+Network=default.network
+PodmanArgs=--cpus 0.5
+PublishPort=9119:9119/tcp
+Volume=openclaw_hermes_data:/opt/data:z
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as
+# podman-auto-update did on 2026-12-21 00:13 UTC. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=docktail
+[Unit]
+Requires=tailscale.service
+After=tailscale.service
+
+[Container]
+AutoUpdate=registry
+Secret=tailscale_oauth_id,type=env,target=TAILSCALE_OAUTH_CLIENT_ID
+Secret=tailscale_oauth_secret,type=env,target=TAILSCALE_OAUTH_CLIENT_SECRET
+ContainerName=docktail
+Environment=DOCKER_HOST=tcp://host.containers.internal:2377 LOG_LEVEL=warn RECONCILE_INTERVAL=5m
+Image=ghcr.io/marvinvr/docktail:latest
+Network=default.network
+Volume=openclaw-docker_tailscale-socket:/var/run/tailscale:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=forgejo-runner
+[Unit]
+Requires=podman-in-podman.service
+After=podman-in-podman.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=forgejo_runner
+HealthCmd=sh -c 'pgrep -f forgejo-runner >/dev/null || test -f /data/config.yml'
+HealthInterval=30s
+HealthRetries=3
+Environment=DOCKER_HOST=tcp://podman-in-podman:2375
+Exec=/bin/sh -c 'sleep 5; forgejo-runner daemon --config /data/config.yml'
+Image=data.forgejo.org/forgejo/runner:13
+Network=default.network
+Network=podman-api.network
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw-docker_runner_data:/data:Z
+WorkingDir=/data
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=foundryvtt
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+Secret=foundry_admin_key,type=env,target=FOUNDRY_ADMIN_KEY
+Secret=foundry_password,type=env,target=FOUNDRY_PASSWORD
+Secret=foundry_username,type=env,target=FOUNDRY_USERNAME
+ContainerName=foundry
+# Without CONTAINER_PRESERVE_CONFIG=true the launcher rewrites Config/options.json and
+# admin.txt from these variables on every start, and the owner's hand-kept Foundry settings
+# are lost (commit f65ed2b did this on 2026-12-16). The entrypoint's warnings are expected.
+# owner-keep: CONTAINER_PRESERVE_CONFIG=true reason="the launcher regenerates Foundry's config without it and the owner's hand-kept settings are lost" decided=2026-12-19
+Environment=CONTAINER_PRESERVE_CONFIG=true FOUNDRY_HOSTNAME=adventures.geese.party FOUNDRY_PROXY_PORT=443 FOUNDRY_PROXY_SSL=true FOUNDRY_WORLD=savage-rifts
+Group=421
+HostName=foundry
+Image=docker.io/felddy/foundryvtt:latest
+Label=docktail.service.enable=true docktail.service.name=adventures docktail.service.port=30000 docktail.service.service-protocol=https
+Network=default.network
+NetworkAlias=foundryvtt
+User=421
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw-docker_foundryvtt_data:/data:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=goetia-dashboard
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=local
+ContainerName=goetia-dashboard
+HealthCmd=["node","-e","fetch('http://localhost:3000/').then(r=>{process.exit(r.ok?0:1)}).catch(()=>process.exit(1))"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=5s
+HealthTimeout=3s
+Image=goetia-dashboard.build
+Label=docktail.service.enable=true docktail.service.name=goetia docktail.service.port=3000 docktail.service.service-protocol=https
+Network=default.network
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as the
+# weekly rebuild-local-images.timer run did on 2026-12-20. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=goetia-dashboard
+# BOOT-ORDER FIX (2026-09-14). SetWorkingDirectory is a git URL on the TAILNET
+# (paphos.hound-celsius.ts.net), so this build cannot run until tailscale is
+# actually routing. Without the ordering below it failed on every reboot:
+#
+#   05:39:22  tailscaled.service started
+#   05:39:26  build ran -> Error: prepping temporary context directory:
+#             cloning "https://paphos.hound-celsius.ts.net/..." failed
+#   05:40:35  tailscale finally reached BackendState=Running
+#
+# Four seconds too early. The unit is Type=oneshot with no retry, so
+# goetia-dashboard stayed DOWN until started by hand. First surfaced on the
+# 2026-09-14 reboot -- the box had been up 143 days, so it had never been tested.
+#
+# tailscale.service is the quadlet-managed openclaw-tailscale container, which is
+# what actually provides tailnet DNS + routing for this stack.
+# network-online.target alone is NOT sufficient: the LAN is up long before the
+# tailnet is, which is precisely how the 4-second race happened.
+[Unit]
+Requires=tailscale.service
+After=tailscale.service network-online.target
+
+[Build]
+Pull=newer
+File=Containerfile
+ImageTag=goetia-dashboard
+SetWorkingDirectory=https://paphos.hound-celsius.ts.net/kypris/goetia-dashboard.git#main
+
+[Service]
+# After= only waits for the tailscale CONTAINER to start, which is not the same as
+# the tailnet being usable: measured 6s from container start to
+# "peerapi: serving on ...", and ~73s to BackendState=Running. The container has no
+# healthcheck, so systemd has no readiness signal to wait on. Poll for the git host
+# to actually resolve+connect before building, rather than racing it.
+# 60 x 5s = 5 min ceiling, then give up so a genuinely dead paphos cannot hang boot.
+ExecStartPre=/usr/bin/bash -c 'for i in $(seq 1 60); do if /usr/bin/curl -sf -o /dev/null --max-time 4 https://paphos.hound-celsius.ts.net/ 2>/dev/null; then echo "paphos reachable after ${i} attempt(s)"; exit 0; fi; sleep 5; done; echo "paphos unreachable after 5 min; build will likely fail" >&2; exit 0'
+---
+
+# FileName=hermes
+[Container]
+AutoUpdate=registry
+Secret=telegram_bot_token,type=env,target=TELEGRAM_BOT_TOKEN
+# Model: opencode-go/deepseek-v4.1-flash, fallback opencode-go/glm-5.3 (config.yaml in the
+# volume). Owner choice 2026-12-11: the OpenCode Go subscription the gateway already uses
+# instead of pay-per-token OpenRouter; Copilot answered "quota exceeded" for every token here.
+Secret=opencode_api_key,type=env,target=OPENCODE_GO_API_KEY
+ContainerName=hermes
+Environment=TELEGRAM_ALLOWED_USERS=488228716
+Exec=gateway run
+Image=docker.io/nousresearch/hermes-agent:latest
+Memory=4294967296b
+Network=default.network
+PodmanArgs=--cpus 2
+PublishPort=8642:8642/tcp
+Volume=openclaw_hermes_data:/opt/data:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=ignis
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+ContainerName=ignis
+Environment=OBSIDIAN_VERSION=1.12.7 PGID=0 PUID=1001
+Image=docker.io/nobbe/ignis:latest
+Label=docktail.service.enable=true docktail.service.name=obsidian docktail.service.port=8080 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_wiki_vault:/vaults/wiki-vault:z
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_ignis_data:/app/data:Z
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_ignis_obsidian_app:/app/obsidian-app:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=meridian
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=local
+ContainerName=meridian
+Environment=IP=0.0.0.0 PORT=8080
+HealthCmd=["curl","-sf","http://localhost:8080/"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=10s
+HealthTimeout=3s
+Image=meridian.build
+Label=docktail.service.enable=true docktail.service.name=meridian docktail.service.port=8080 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_meridian_data:/data
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as the
+# weekly rebuild-local-images.timer run did on 2026-12-20. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=meridian
+# Same tailnet-clone race as goetia-dashboard above -- see that comment for the
+# measured timeline. meridian.service starts at boot, but its build unit is still
+# pulled in at boot and failed identically, so it needs the same ordering.
+[Unit]
+Requires=tailscale.service
+After=tailscale.service network-online.target
+
+[Build]
+Pull=newer
+File=Containerfile
+ImageTag=meridian
+SetWorkingDirectory=https://paphos.hound-celsius.ts.net/kypris/meridian.git#main
+
+[Service]
+# Same readiness gate as goetia-dashboard -- see that unit for the measured timings.
+ExecStartPre=/usr/bin/bash -c 'for i in $(seq 1 60); do if /usr/bin/curl -sf -o /dev/null --max-time 4 https://paphos.hound-celsius.ts.net/ 2>/dev/null; then exit 0; fi; sleep 5; done; exit 0'
+---
+
+# FileName=openclaw-gateway
+# 2026-11-28: manual restart (ma-814zx/c1) -- gateway failed
+# 2026-11-23: manual restart (ma-4mpk/c1) -- gateway and socat-proxy failed
+# 2026-10-20: the runtime image is now the thin official-image + Nix build in
+# Containerfile.nix. The source-build notes below are historical. The image
+# follows ghcr.io/openclaw/openclaw:latest, the Containerfile.nix FROM line; there
+# is no OPENCLAW_VERSION BuildArg.
+# MIGRATION CONTRACT (v2026.8.2)
+#  * ROOT CAUSE OF THIS UPGRADE, one line: the pnpm major bump rides in with the OpenClaw
+#    version bump via package.json `packageManager` (pnpm@11.2.2 -> pnpm@12.1.0), pnpm 12's
+#    pacquet linker prunes by renaming node_modules in place, and that rename cannot work on
+#    this host's rootless overlay/xfs (podman "Native Overlay Diff: false" -> EXDEV).
+#    Containerfile.nix therefore mirrors upstream's stage GRAPH: source -> {builder,
+#    production-deps, runtime-assets}, with node_modules created exactly once from a
+#    production install. Never reintroduce `pnpm prune --prod` here.
+#  * Container upgrades FAIL CLOSED *inside the gateway*: versioned state migrations and
+#    plugin convergence run BEFORE readiness, and the gateway refuses to serve half-upgraded
+#    state on its own. THAT is the guardrail. `openclaw doctor --fix` is the RECOVERY helper,
+#    not the gate. The doctor was removed from ExecStartPre on 2026-10-20: it does not run at
+#    start, so its exit code no longer affects startup. Run it manually before a
+#    schema-changing restart, per the AGENTS.md "Upgrading the gateway" procedure.
+#  * 2026.7.1 REMOVED the restart loop. A repeatedly failing gateway now stays DOWN on a
+#    stable repair path and enters control-plane-safe mode after repeated unclean boots.
+#    Restart=on-failure + [Unit] StartLimitIntervalSec/StartLimitBurst replaces the old
+#    Restart=always + RestartSec=15, which hammered a gateway upstream intends to park.
+#    HealthOnFailure is deliberately NOT `kill`: systemd must not resurrect a parked gateway.
+#  * Probe semantics (gateway-http-route-contracts.ts): /healthz = liveness,
+#    /startupz = startup + admission, /readyz = DEEP readiness. Port 18789 is loopback-only
+#    inside the container and intentionally NOT published, so probes need no PublishPort.
+#    HealthStartupCmd (360 x 10s = 1 hour) covers the migration window; HealthCmd then guards
+#    deep readiness. `curl` is present in the image; `jq` is NOT - never depend on jq here.
+#  * COLD STARTS ON THIS BOX COST ~20 EXTRA MINUTES: the entrypoint rebuilds a stale devbox
+#    util environment and runs `devbox install` against the 2.5 GB ~/.openclaw/devbox-env.
+#    That is normal, not a hang, and startup health checks must allow it to finish.
+#  * StartLimitIntervalSec MUST live in [Unit]. systemd 258 silently ignores it in [Service]
+#    ("Unknown key 'StartLimitIntervalSec' in section [Service], ignoring"), which would look
+#    like a restart cap while capping nothing.
+#  * OPENCLAW_STATE_DIR is pinned explicitly so an upstream default change cannot silently
+#    relocate 15 GB of state away from the openclaw_data mount. Nothing else pins it.
+#  * uid 1001 / gid 0 is load-bearing and MUST NOT be "fixed" toward upstream's uid 1000:
+#    openclaw_data is owned 1001:0 with g=u modes, and podman does not re-chown an already
+#    populated named volume, so uid 1000 would make the entire state tree unreadable.
+#  * Socat teardown is deliberately NOT declared here. socat-proxy already has BindsTo= +
+#    PartOf= + After=openclaw-gateway.service and shares this netns via
+#    Network=container:openclaw-gateway, so systemd stops and recreates it correctly. The two
+#    former ExecStopPre= lines were dead: ExecStopPre is not a systemd directive at all
+#    (systemd 258: "Unknown key 'ExecStopPre' in section [Service], ignoring").
+#  * After ANY `podman quadlet install --replace`, VERIFY the installed unit: exactly one
+#    [Container] body and one Image= line. Install merges instead of truncating if the
+#    .openclaw.app manifest is missing, which silently produced a doubled unit with a
+#    phantom Requires=...-build.service. NEVER delete .openclaw.app - it is quadlet's own
+#    app manifest, not a stale file.
+[Unit]
+Requires=docktail.service podman-in-podman.service
+After=docktail.service podman-in-podman.service
+# START-PROPAGATION FIX (2026-09-03).
+# The dependency is deliberately one-directional in each direction: socat-proxy
+# declares Requires=/BindsTo=/PartOf=/After=openclaw-gateway so a gateway STOP
+# propagates to socat, and this unit declares Wants=/Before= so a gateway START
+# pulls socat back up. Without this second half, stopping the gateway orphans
+# openclaw-socat and ingress never returns: socat stayed down from 18:10:04Z to
+# 21:47:24Z purely because nothing started it.
+# Wants= rather than Requires= on purpose - socat must never be able to fail the
+# gateway. socat-proxy shares this netns (Network=container:openclaw-gateway), so
+# it is recreated correctly whenever the gateway container is replaced.
+Wants=socat-proxy.service
+Before=socat-proxy.service
+StartLimitIntervalSec=600
+# 2026-11-27: burst 3 permanently parked the unit in `failed` ("start request
+# repeated too quickly") after three cold-start crashes, which is exactly how
+# the 2026-11-27 lock incident turned into a multi-hour outage. The lock/perm
+# repairs below make a crash self-healing, so the limit only needs to stop a
+# genuine infinite spin.
+StartLimitBurst=10
+
+[Container]
+AutoUpdate=local
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+ContainerName=openclaw-gateway
+Environment=DOCKER_HOST=tcp://podman-in-podman:2375 NODE_ENV=production OPENCLAW_SKIP_GMAIL_WATCHER=1 OPENCLAW_SKIP_SERVICE_CHECK=true UMASK=002 OPENCLAW_STATE_DIR=/home/node/.openclaw NODE_OPTIONS="--max-old-space-size=16384 --experimental-sqlite --no-deprecation"
+# 2026-11-17: OpenClaw 2026.11.4 refuses a temp folder below a group-writable
+# folder. /home/node and /home/node/.cache are mode 775 in the image, so the
+# bootstrap stops. /tmp is mode 1777, so the temp root check passes.
+Environment=XDG_CACHE_HOME=/tmp
+# The image grants group write on its home, which OpenClaw rejects when
+# choosing a temporary workspace. Restrict the home itself before startup.
+Exec=/bin/bash -c "chmod go-w /home/node /home/node/.openclaw && exec node /app/openclaw.mjs gateway"
+# BLAST-RADIUS FIX (2026-09-13). This was `Image=openclaw-docker-openclaw-gateway.build`,
+# i.e. a reference to the .build UNIT. That form makes quadlet hard-wire
+#   Requires=openclaw-docker-openclaw-gateway-build.service
+# into the generated unit (/run/user/1001/systemd/generator/openclaw-gateway.service).
+# A systemd drop-in CANNOT undo it: Requires= accumulates across drop-ins and the
+# generated fragment, so `Requires=` + a narrower list still leaves the build in.
+# Consequences seen on this host:
+#   * 2026-09-09: build died on a pruned cache layer; Type=oneshot, no Restart=, so
+#     it stayed failed and held the gateway DOWN FOR 4 DAYS (socat fell with it).
+#   * 2026-09-13: `quadlet install --replace` re-triggered the ~30 min build and
+#     `systemctl --user start openclaw-gateway` silently sat in state `waiting`
+#     behind it, logging nothing to the gateway journal.
+# Naming the resulting IMAGE TAG instead keeps only After= on the build (see
+# systemd/user/openclaw-gateway.service.d/10-build-not-required.conf): a queued
+# build is still awaited, a start no longer queues one, and a FAILED build no
+# longer takes the gateway with it; it starts on the last-good image.
+# TRADE-OFF: a silently failed build now means the gateway runs the PREVIOUS
+# image. Freshness traded for availability, so verifying the version after an
+# upgrade is now MANDATORY, not optional:
+#   systemctl --user is-failed openclaw-docker-openclaw-gateway-build.service
+#   podman exec openclaw-gateway openclaw --version   # must match the BuildArg
+# ImageTag= in the .build section must stay in sync with this value.
+Image=localhost/openclaw-docker-openclaw-gateway:latest
+Label=docktail.service.enable=true docktail.service.name=openclaw docktail.service.port=18790 docktail.service.service-protocol=https
+Memory=25769803776b
+Network=default.network
+Network=podman-api.network
+PodmanArgs=--cpus 6 --memory-swap 30064771072b
+PublishPort=2222:2222/tcp
+# 2026-11-27: the gateway ingress. socat listens on 0.0.0.0:18790 inside this
+# netns and forwards to the loopback-bound gateway on 18789; publishing from
+# here is the only place it takes effect (see socat-proxy). Bound to
+# 127.0.0.1 on the host on purpose: the sole consumer is `tailscale serve`,
+# which fronts it as https://openclaw.hound-celsius.ts.net (tailnet
+# only). OpenClaw requires an HTTPS publicOrigin -- plain http is rejected
+# for anything but localhost -- so serve is the documented ingress, not a
+# raw published port.
+PublishPort=127.0.0.1:18790:18790
+SeccompProfile=unconfined
+ShmSize=10737418240b
+# Credentials come from podman secrets; openclaw.json references them as ${VAR}.
+Secret=openrouter_api_key,type=env,target=OPENROUTER_API_KEY
+Secret=opencode_api_key,type=env,target=OPENCODE_API_KEY
+Secret=nvidia_api_key,type=env,target=NVIDIA_API_KEY
+Secret=x_bearer_token,type=env,target=X_BEARER_TOKEN
+Secret=openclaw_gateway_token,type=env,target=OPENCLAW_GATEWAY_TOKEN
+Secret=openclaw_hooks_token,type=env,target=OPENCLAW_HOOKS_TOKEN
+Secret=voicenotes_api_key,type=env,target=VOICENOTES_API_KEY
+Secret=brave_search_api_key,type=env,target=BRAVE_API_KEY
+Secret=brave_search_api_key,type=env,target=BRAVE_SEARCH_API_KEY
+Secret=voyage_api_key,type=env,target=VOYAGE_API_KEY
+Secret=groq_api_key,type=env,target=GROQ_API_KEY
+Secret=azure_openai_api_key,type=env,target=AZURE_OPENAI_API_KEY
+# GitHub Copilot tokens referenced by the agents' auth profiles (tokenRef).
+Secret=github_copilot_token_main,type=env,target=GITHUB_COPILOT_TOKEN_MAIN
+Secret=github_copilot_token_claude,type=env,target=GITHUB_COPILOT_TOKEN_CLAUDE
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_TOKEN_COMMUNICATOR
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_TOKEN_COORDINATOR
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_TOKEN_MONITOR
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_TOKEN_ORCHESTRATOR
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_TOKEN_RESEARCHER
+# Marble requests (issue #35): OpenClaw's own Forgejo token (write:issue, read:repository,
+# read:user, as kypris) for fj, a file at /run/secrets/openclaw_forgejo_token. fj's login
+# lives in ~/.local/share/forgejo-cli; after rotating the secret, `fj auth logout <host>`
+# and `fj auth add-key` from this file.
+Secret=openclaw_forgejo_token
+Volume=openclaw_data:/home/node/.openclaw:z
+Volume=openclaw_nix:/nix:z
+Volume=openclaw-docker_openclaw_config:/home/node/.config
+Volume=openclaw-docker_openclaw_local:/home/node/.local
+Volume=openclaw-docker_openclaw_ssh:/home/node/.ssh
+Volume=openclaw_wiki_vault:/home/node/wiki-vault:z
+Volume=/usr/share/zoneinfo:/usr/share/zoneinfo:ro
+HealthStartupCmd=curl -fsS --max-time 5 http://127.0.0.1:18789/startupz
+HealthStartupInterval=10s
+HealthStartupTimeout=10s
+HealthStartupRetries=360
+HealthStartupSuccess=1
+HealthCmd=curl -fsS --max-time 10 http://127.0.0.1:18789/readyz
+HealthInterval=30s
+HealthTimeout=15s
+HealthRetries=3
+HealthStartPeriod=900s
+HealthOnFailure=none
+HealthLogDestination=local
+# StopTimeout is a [Container] key (podman), NOT a systemd [Service] key. It was
+# briefly placed in [Service] on 2026-09-13, where systemd logged
+#   "Unknown key 'StopTimeout' in section [Service], ignoring"
+# and silently dropped it -- so the exit-137 drain fix was not actually in effect.
+# See TimeoutStopSec in [Service] below, which is the systemd half of the pair.
+StopTimeout=330
+
+[Service]
+# TimeoutStartSec must cover a cold start. A cold start rebuilds the stale devbox
+# util environment and runs `devbox install` against the 2.5 GB
+# ~/.openclaw/devbox-env. That work, plus the gateway boot, counts against
+# systemd's 90s DefaultTimeoutStartSec, so without this the start job is killed
+# in start-pre and the unit fails. socat-proxy sets TimeoutStartSec=65min for
+# the same reason. Keep this >= devbox + gateway boot. (The old start-pre doctor
+# run measured 797s/13m, but it no longer runs at start.)
+# The doctor was removed from ExecStartPre on 2026-10-20: it does not run at
+# start. Run it manually before a schema-changing restart, per the AGENTS.md
+# "Upgrading the gateway" procedure.
+TimeoutStartSec=2700
+# STOP budget must mirror the START budget's reasoning. The gateway drains active
+# work on SIGTERM with its OWN 315s budget -- observed verbatim on restart:
+#   [gateway] draining active work before stop with timeout 315000ms:
+#     queueSize=2 pendingReplies=1 embeddedRuns=1 cronRuns=1 activeTasks=1
+# podman's StopTimeout defaults to 10s, so it escalated to SIGKILL mid-drain:
+#   StopSignal SIGTERM failed to stop container openclaw-gateway in 10 seconds,
+#   resorting to SIGKILL
+# -> unit died status=137 and, because Restart=on-failure does not apply to a
+# SIGKILLed stop during an explicit restart, the gateway stayed DOWN. Observed
+# 2026-09-13 during a heartbeat config reload restart.
+#
+# StopTimeout (podman, seconds) is what actually delays the SIGKILL; TimeoutStopSec
+# (systemd) must exceed it or systemd kills the unit first. 330s > the gateway's
+# 315s drain, so a clean drain always wins and 137 becomes unreachable.
+# In-flight cron runs and pending replies are no longer truncated on restart.
+TimeoutStopSec=360
+Restart=on-failure
+RestartSec=15
+# 2026-11-27: `openclaw doctor` / the journal reported "Agent exec isolation
+# unavailable: requires Delegate=yes and DelegateSubgroup=gateway". Granting
+# the delegation lets the gateway manage its own cgroup subtree for agent
+# processes instead of falling back to shared sampled memory protection.
+Delegate=yes
+DelegateSubgroup=gateway
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=openclaw-docker-openclaw-gateway
+# MIGRATION CONTRACT (v2026.10.5 thin image, 2026-10-20)
+#  * RETARGETED to v2026.10.5 (latest stable, published 2026-10-18).
+#  * The runtime image is no longer built from source. Containerfile.nix starts
+#    from ghcr.io/openclaw/openclaw:2026.10.5 and adds Nix + Devbox inside the
+#    image. The host does not run Nix.
+#  * /nix is the persistent openclaw_nix volume. The entrypoint seeds an empty
+#    volume from /opt/nix-seed once; later starts reuse the store and Devbox
+#    closures. A base-image change may rebuild the Devbox project profile.
+#  * The image user is UID 1001, GID 0. openclaw_data is owned 1001:0 and Podman
+#    does not re-chown populated volumes; do not change this.
+#  * There is no Target= and no OPENCLAW_VERSION/USER_UID BuildArg. FROM names
+#    :latest (since 1bb1a28, 2026-10-30). Verify the running version after every
+#    upgrade:
+#      podman exec openclaw-gateway openclaw --version
+#  * The build must never be a Requires= of the gateway, so a failed build cannot
+#    take the gateway down; a failed build leaves the previous :latest image
+#    running, so version verification is mandatory.
+#  * The gateway still waits for a queued build (After=).
+#  * 2026-12-11 (bead home-manager-832c.19): the image floats on :latest (owner
+#    policy: floating tags, no pins; docs/runbooks/marble.md). The build runs
+#    each night before podman auto-update, after the database dumps
+#    (systemd/user/podman-auto-update.service.d/30-gateway-build-first.conf),
+#    while the gateway keeps serving; AutoUpdate=local then restarts the gateway
+#    onto the new image. A gateway start no longer queues the build: each
+#    restart used to pull a new :latest and rebuild from scratch while the
+#    gateway waited, down for 22 min, with Podman stalled while the 565 MB
+#    layers committed (deadman and alert failures at 00:30 and 00:35).
+[Unit]
+After=db-logical-backup.service
+
+[Build]
+Pull=newer
+File=./Containerfile.nix
+ImageTag=openclaw-docker-openclaw-gateway
+SetWorkingDirectory=/var/home/worldofgeese/openclaw-config
+---
+
+# FileName=podman-in-podman
+[Container]
+AutoUpdate=registry
+ContainerName=podman-in-podman
+Environment=_CONTAINERS_USERNS_CONFIGURED=""
+Exec=podman system service -t 0 tcp:0.0.0.0:2375
+Image=quay.io/podman/stable
+Network=podman-api.network
+PodmanArgs=--privileged
+SecurityLabelDisable=true
+Volume=openclaw-docker_podman_data:/var/lib/containers
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=readeck
+[Unit]
+Requires=docktail.service readeck-db.service
+After=docktail.service readeck-db.service
+
+[Container]
+AutoUpdate=registry
+Secret=readeck_db_url,type=env,target=READECK_DATABASE_SOURCE
+ContainerName=readeck
+Environment=READECK_LOG_FORMAT=text READECK_LOG_LEVEL=error READECK_SERVER_HOST=0.0.0.0 READECK_SERVER_PORT=8000
+HealthCmd=["/bin/readeck","healthcheck","-config","config.toml"]
+HealthInterval=10m
+HealthRetries=3
+HealthTimeout=2s
+Image=codeberg.org/readeck/readeck:latest
+Label=docktail.service.enable=true docktail.service.name=readeck docktail.service.port=8000 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw-docker_readeck_data:/readeck:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=readeck-db
+# PostgreSQL major upgrades require a backup and data migration; do not let
+# Podman replace the image without a coordinated migration.
+[Container]
+Secret=postgres_password,type=env,target=POSTGRES_PASSWORD
+ContainerName=readeck-db
+Environment=POSTGRES_DB=readeck POSTGRES_USER=readeck
+HealthCmd=["pg_isready","-U","readeck","-d","readeck"]
+HealthInterval=10m
+HealthRetries=5
+HealthStartPeriod=1m20s
+HealthTimeout=1m
+Image=docker.io/library/postgres:latest
+Network=default.network
+Volume=openclaw_readeck_db_data_pg19:/var/lib/postgresql:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=socat-proxy
+[Unit]
+Requires=openclaw-gateway.service
+After=openclaw-gateway.service
+
+BindsTo=openclaw-gateway.service
+PartOf=openclaw-gateway.service
+[Container]
+AutoUpdate=registry
+ContainerName=openclaw-socat
+Exec='TCP-LISTEN:18790,fork,bind=0.0.0.0,reuseaddr' TCP:127.0.0.1:18789
+Image=docker.io/alpine/socat:latest
+Network=container:openclaw-gateway
+# 2026-11-27: the ProxyJump/Control-UI ingress. Without a publish the sidecar is
+# unreachable from any other host, so the loopback-bound gateway had no remote
+# path at all. Host-side firewalld grants 18790 ONLY to the tailnet
+# (see AGENTS.md, "Cross-host reachability"); the bind stays 0.0.0.0 because a
+# published port has to bind somewhere and firewalld is the trust boundary,
+# 2026-11-27: the 18790 publish lives on openclaw-gateway, not here.
+# A `Network=container:<other>` container cannot publish ports -- podman
+# discards the mapping with "Port mappings have been discarded because
+# 'container' network namespace mode does not support them" (verified in
+# the socat-proxy journal). socat still owns the listener inside the shared
+# netns; the publish is declared by the netns owner.
+
+[Service]
+# socat exits with status 143 when Podman stops it with SIGTERM, for example
+# when podman-auto-update restarts it. That is a clean stop, not a failure.
+SuccessExitStatus=143
+Restart=always
+TimeoutStartSec=65min
+ExecStartPre=/usr/bin/podman exec openclaw-gateway /bin/bash -lc "for i in $(seq 1 3600); do (echo > /dev/tcp/127.0.0.1/18789) >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=spacebot
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+# CREDENTIALS (2026-09-13): spacebot ran on openai-chatgpt OAuth whose token
+# expired 2026-08-28 (/data/openai_chatgpt_oauth.json, expires_at epoch-ms
+# 1787875914356) -> 401 "Could not parse your authentication token" on every
+# cortex synthesis, failure_count climbing past 9. The ANTHROPIC_AUTH_TOKEN below
+# ALSO 401s: ANTHROPIC_BASE_URL in shared.env is a Lego corporate proxy
+# (models.assistant.legogroup.io) that this host cannot authenticate against.
+# Both credential paths were dead simultaneously.
+#
+# FIX: routed spacebot onto the SAME OpenRouter key openclaw already uses
+# (verified live: GET /models -> 200). Key is mirrored from openclaw's
+# models.providers.openrouter into podman secret `openrouter_api_key`.
+# /data/config.toml gained `[llm] openrouter_key = "env:OPENROUTER_API_KEY"` and
+# all five routing lanes moved openai-chatgpt/gpt-5.4 ->
+# openrouter/anthropic/claude-sonnet-4.6 (model existence verified against the
+# live OpenRouter catalogue; gpt-5.4 is NOT in it, claude-sonnet-4.6 is).
+#
+# anthropic_token/BRAVE are retained: Brave is live, and ANTHROPIC_AUTH_TOKEN is
+# left wired so restoring corporate-proxy access is a one-line routing revert.
+# If the key rotates, update the secret in ONE place (openclaw) then re-mirror.
+Secret=anthropic_token,type=env,target=ANTHROPIC_AUTH_TOKEN
+Secret=brave_search_api_key,type=env,target=BRAVE_SEARCH_API_KEY
+Secret=discord_bot_token,type=env,target=DISCORD_BOT_TOKEN
+Secret=openrouter_api_key,type=env,target=OPENROUTER_API_KEY
+Secret=nvidia_api_key,type=env,target=NVIDIA_API_KEY
+Secret=github_copilot_token_agents,type=env,target=GITHUB_COPILOT_API_KEY
+ContainerName=spacebot
+Environment=RUST_LOG=info,serenity=warn
+HealthCmd=["curl","-f","http://localhost:19898/api/health"]
+HealthInterval=10m
+HealthRetries=3
+HealthTimeout=5s
+Image=ghcr.io/spacedriveapp/spacebot
+Label=docktail.service.enable=true docktail.service.name=spacebot docktail.service.port=19898 docktail.service.service-protocol=https
+Network=default.network
+SeccompProfile=unconfined
+ShmSize=1073741824b
+Sysctl=net.ipv6.conf.all.disable_ipv6=1
+Volume=openclaw-docker_spacebot_data:/data
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as
+# podman-auto-update did on 2026-12-21 00:13 UTC. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=tailscale
+[Container]
+AutoUpdate=registry
+Secret=ts_authkey,type=env,target=TS_AUTHKEY
+ContainerName=openclaw-tailscale
+HealthCmd=tailscale status --json
+HealthInterval=30s
+HealthRetries=3
+# tailscaled has no log level and writes every line (DERP and magicsock chatter,
+# ~9,700 a day) to stderr, which the journal files at priority err. containerboot
+# stays PID 1 through exec; its log goes to stdout, priority info, and
+# `podman logs` still shows it (bead home-manager-832c.11.19).
+Entrypoint=/bin/sh
+Exec=-c "exec /usr/local/bin/containerboot 2>&1"
+Environment=TS_AUTH_ONCE=true TS_EXTRA_ARGS=--advertise-tags=tag:server TS_SOCKET=/var/run/tailscale/tailscaled.sock TS_STATE_DIR=/var/lib/tailscale TS_USERSPACE=true
+HostName=docktail-host
+Image=docker.io/tailscale/tailscale:latest
+Network=default.network
+Volume=/var/home/worldofgeese/.openclaw-tailscale-state:/var/lib/tailscale:Z
+Volume=openclaw-docker_tailscale-socket:/var/run/tailscale:z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=wiki-git-sync
+[Container]
+AutoUpdate=registry
+Secret=git_repo_url,type=env,target=GIT_REPO_URL
+ContainerName=wiki-git-sync
+Environment="GIT_AUTHOR_EMAIL=tao@linux.com"
+Environment="GIT_AUTHOR_NAME=Tao Hansen"
+Environment="GIT_COMMITTER_EMAIL=tao@linux.com"
+Environment="GIT_COMMITTER_NAME=Tao Hansen"
+Environment=HOME=/tmp
+Entrypoint=/bin/sh
+Exec=/sync.sh
+Group=0
+Image=docker.io/alpine/git:latest
+Network=default.network
+User=1001
+Volume=openclaw_wiki_vault:/vault:z
+Volume=/var/home/worldofgeese/openclaw-config/wiki-sync.sh:/sync.sh:ro
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as
+# podman-auto-update did on 2026-12-21 00:13 UTC. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+---
+
+# FileName=default
+[Network]
+NetworkName=openclaw_default
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=podman-api
+# The nested Podman API (tcp://podman-in-podman:2375) has no authentication.
+# Only podman-in-podman, openclaw-gateway and forgejo-runner join this network.
+[Network]
+NetworkName=openclaw_podman_api
+# strict: no traffic to or from any other container network, openclaw_default included.
+Options=isolate=strict
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=miniflux-db
+# PostgreSQL major upgrades require a backup and data migration; do not let
+# Podman replace the image without a coordinated migration.
+[Container]
+ContainerName=miniflux-db
+Secret=miniflux_db_password,type=env,target=POSTGRES_PASSWORD
+Environment=POSTGRES_USER=miniflux POSTGRES_DB=miniflux
+HealthCmd=pg_isready -U miniflux -d miniflux
+HealthInterval=10m
+HealthRetries=5
+HealthStartPeriod=30s
+HealthTimeout=5s
+Image=docker.io/library/postgres:latest
+Network=default.network
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_miniflux_db_data_pg19:/var/lib/postgresql:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=miniflux
+[Unit]
+Requires=docktail.service miniflux-db.service
+After=docktail.service miniflux-db.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=miniflux
+Secret=miniflux_database_url,type=env,target=DATABASE_URL
+Secret=miniflux_admin_password,type=env,target=ADMIN_PASSWORD
+Environment=RUN_MIGRATIONS=1 CREATE_ADMIN=1 ADMIN_USERNAME=taohansen
+HealthCmd=wget -q -O- http://localhost:8080/healthcheck
+HealthInterval=10m
+HealthRetries=3
+HealthTimeout=5s
+Image=docker.io/miniflux/miniflux:latest
+Label=docktail.service.enable=true docktail.service.name=feeds docktail.service.port=8080 docktail.service.service-protocol=https
+Network=default.network
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=prowlarr
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=prowlarr
+PublishPort=9696:9696
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+Environment=PUID=1001 PGID=1001
+Image=lscr.io/linuxserver/prowlarr:latest
+Label=docktail.service.enable=true docktail.service.name=prowlarr docktail.service.port=9696 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_prowlarr_config:/config
+HealthCmd=bash -c '</dev/tcp/127.0.0.1/9696'
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=vaultwarden
+[Container]
+AutoUpdate=registry
+ContainerName=vaultwarden
+HealthCmd=curl -fsS http://127.0.0.1:80/alive
+HealthInterval=30s
+HealthRetries=3
+Secret=vaultwarden_admin_token,type=env,target=ADMIN_TOKEN
+Secret=vaultwarden_smtp_user,type=env,target=SMTP_USERNAME
+Secret=vaultwarden_smtp_pass,type=env,target=SMTP_PASSWORD
+Environment=SMTP_HOST=email-smtp.us-east-1.amazonaws.com
+Environment=SMTP_PORT=587
+Environment=SMTP_SECURITY=starttls
+Environment=SMTP_FROM=tao@hansen.agency
+Environment=SMTP_FROM_NAME=Vaultwarden
+Environment=SMTP_AUTH_MECHANISM=Login
+Environment=DOMAIN=https://vaultwarden.geese.party SIGNUPS_ALLOWED=false INVITATIONS_ALLOWED=true ORG_CREATION_USERS=all
+Image=docker.io/vaultwarden/server:latest
+Network=default.network
+NetworkAlias=vaultwarden
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_vaultwarden_data:/data:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=clay-grants
+[Container]
+AutoUpdate=registry
+Secret=clay_grants_bot_token,type=env,target=BOT_TOKEN
+ContainerName=clay-grants
+Environment=WEBAPP_URL=https://clay.geese.party BOT_USERNAME=ClayGrantsBot PORT=8787 NODE_ENV=production
+HealthCmd=["node","-e","fetch('http://localhost:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=10s
+HealthTimeout=3s
+Image=ghcr.io/worldofgeese/clay-grants-europe:latest
+Network=default.network
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=cataphract
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=local
+ContainerName=cataphract
+Image=localhost/cataphract:latest
+Label=docktail.service.enable=true docktail.service.name=cataphract docktail.service.port=8080 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw-docker_cataphract_data:/data
+Environment=PORT=8080 CATAPHRACT_DATA_DIR=/data
+HealthCmd=bash -c '</dev/tcp/127.0.0.1/8080'
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=tracearr
+[Unit]
+Requires=docktail.service tracearr-db.service tracearr-redis.service
+After=docktail.service tracearr-db.service tracearr-redis.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=tracearr
+PublishPort=3021:3000
+Secret=tracearr_database_url,type=env,target=DATABASE_URL
+Secret=tracearr_jwt_secret,type=env,target=JWT_SECRET
+Secret=tracearr_cookie_secret,type=env,target=COOKIE_SECRET
+Secret=tracearr_claim_code,type=env,target=CLAIM_CODE
+Secret=tracearr_redis_url,type=env,target=REDIS_URL
+Environment=NODE_ENV=production PORT=3000 HOST=0.0.0.0 TZ=Europe/Copenhagen CORS_ORIGIN=* LOG_LEVEL=info
+HealthCmd=["node","-e","fetch('http://localhost:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+HealthInterval=10m
+HealthRetries=5
+HealthStartPeriod=1m
+HealthTimeout=10s
+Image=ghcr.io/connorgallopo/tracearr:latest
+Label=docktail.service.enable=true docktail.service.name=tracearr docktail.service.port=3021 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_tracearr_backups:/data/backup:Z
+# Persist the poster cache across container restarts. Without this volume,
+# the log warns "poster cache is not persisting".
+Volume=openclaw_tracearr_image_cache:/app/data/image-cache:Z,U
+Volume=/var/home/worldofgeese/openclaw-config/tracearr-entrypoint.sh:/usr/local/bin/tracearr-entrypoint.sh:ro,Z
+Exec=/bin/sh /usr/local/bin/tracearr-entrypoint.sh
+
+[Service]
+Restart=always
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=tracearr-db
+# TimescaleDB extension upgrades require backups, rehearsal and SQL migration.
+# Do not auto-update the image until the factory can coordinate them.
+[Container]
+Secret=tracearr_db_password,type=env,target=POSTGRES_PASSWORD
+ContainerName=tracearr-db
+Environment=POSTGRES_USER=tracearr POSTGRES_DB=tracearr
+Exec=postgres -c timescaledb.license=timescale -c timescaledb.max_tuples_decompressed_per_dml_transaction=0 -c max_locks_per_transaction=4096 -c timescaledb.telemetry_level=off
+HealthCmd=["pg_isready","-U","tracearr","-d","tracearr"]
+HealthInterval=10m
+HealthRetries=10
+HealthStartPeriod=1m20s
+HealthTimeout=10s
+Image=docker.io/timescale/timescaledb-ha:pg18
+Network=default.network
+PodmanArgs=--shm-size=512m --ulimit nofile=65536:65536
+Volume=openclaw_tracearr_timescale_data:/home/postgres/pgdata/data:Z
+
+[Service]
+Restart=always
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=tracearr-redis
+# Persistent Redis upgrades need verified backups and a coordinated restore rehearsal.
+[Container]
+ContainerName=tracearr-redis
+Secret=tracearr_redis_password,type=env,target=REDIS_PASSWORD
+Exec=/bin/sh -c 'redis-server --appendonly yes --requirepass "$REDIS_PASSWORD"'
+HealthCmd=["sh","-c","REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping"]
+HealthInterval=10m
+HealthRetries=5
+HealthTimeout=5s
+Image=docker.io/library/redis:latest
+Network=default.network
+Volume=openclaw_tracearr_redis_data:/data:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=seekarr
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=seekarr
+# The image ships no curl or wget, so the check uses its own Python. A curl
+# check (38cd7d1) failed every probe and was reverted in 91f1945 (bead
+# home-manager-832c.17). urlopen raises on an HTTP error or no answer.
+HealthCmd=["python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8788/health', timeout=5)"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=30s
+HealthTimeout=10s
+PublishPort=8788:8788
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+Environment=PUID=1001 PGID=1001
+Image=docker.io/tumeden/seekarr:latest
+# seekarr hardcodes log_level=INFO and its StreamHandler writes every line to
+# stderr, which the journal files at priority err (~680 a day). The image
+# entrypoint (PUID chown, gosu) still runs; this Exec restates the image Cmd
+# with stderr sent to stdout, so check it when AutoUpdate pulls a new Cmd
+# (bead home-manager-832c.11.19.1).
+Exec=sh -c "exec python webui_main.py --db-path /data/seekarr.db --host 0.0.0.0 --port 8788 2>&1"
+Label=docktail.service.enable=true docktail.service.name=seekarr docktail.service.port=8788 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_seekarr_data:/data:Z
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as
+# podman-auto-update did on 2026-12-21 00:13 UTC. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=tdarr-node
+[Unit]
+# /var/mnt/video is mounted by system unit var-mnt-video.mount.
+# Do not depend on it by unit name here: this is a user Quadlet and
+# cannot require a system mount unit directly.
+
+[Container]
+AutoUpdate=registry
+ContainerName=tdarr-node
+Environment=TZ=Europe/Copenhagen
+Environment=serverIP=192.168.99.200
+Environment=serverPort=8266
+Environment=inContainer=true
+Environment=nodeName=LovingKypris
+Environment=DEBIAN_FRONTEND=noninteractive
+Environment=PUID=1038
+Environment=UMASK=002
+Environment=nodeType=mapped
+Image=ghcr.io/haveagitgat/tdarr_node:latest
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_tdarr_node_configs:/app/configs:Z
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_tdarr_node_logs:/app/logs:Z
+# The plugin dir holds node_modules (import-fresh@3.3.1, which the node checks
+# before every Classic plugin job) and pnpm's store. In the container layer both
+# were lost on each recreation, so the next job reinstalled them; on a volume
+# they survive. Plugin syncs overwrite files in place and never delete the dir.
+# Half the fix: the server's package.json still declares import-fresh ^4.0.0,
+# and each sync copies it here, so the first job after a sync still runs
+# pnpm add (bead home-manager-zv28.9; docs/runbooks/media-and-home.md).
+# :Z: private to this unit, like the two volumes above.
+Volume=openclaw_tdarr_node_plugins:/app/Tdarr_Node/assets/app/plugins:Z
+Volume=/var/mnt/video:/media
+AddDevice=/dev/dri:/dev/dri
+GroupAdd=video
+
+[Service]
+Restart=always
+# Transcoding is batch work. On 2026-12-10/11 its workers held the host's 12
+# CPUs for hours (load about 21), which stretched a gateway build from 9 to 22
+# min and pushed Podman calls past their timeouts (bead home-manager-832c.19).
+# An idle weight gives it only the CPU that nothing else wants.
+CPUWeight=idle
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=zerobyte
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=zerobyte
+HealthCmd=sh -c 'curl -fsS http://127.0.0.1:4096/api/v1/health || wget -qO- http://127.0.0.1:4096/ >/dev/null'
+HealthInterval=30s
+HealthRetries=3
+Environment=TZ=Europe/Copenhagen BASE_URL=https://zerobyte.hound-celsius.ts.net GOMAXPROCS=2
+Secret=zerobyte_app_secret,type=env,target=APP_SECRET
+# Mother NAS SFTP key; zerobyte-provisioning.json reads it as file://zerobyte_mother_ssh_key.
+# It is the only SSH key here: no host ~/.ssh mount (home-manager-832c.8.10).
+Secret=zerobyte_mother_ssh_key,type=mount,mode=0400
+Environment=PROVISIONING_PATH=/provisioning.json
+Image=ghcr.io/nicotsx/zerobyte:latest
+Label=docktail.service.enable=true docktail.service.name=zerobyte docktail.service.port=4096 docktail.service.service-protocol=https
+Network=default.network
+PublishPort=4096:4096
+Volume=openclaw_zerobyte_data:/var/lib/zerobyte
+# The backup reader reads every volume, whatever its label: no SELinux
+# separation instead of relabelling them all (home-manager-832c.11.19.3.1).
+SecurityLabelDisable=true
+Volume=/var/mnt/data/containers/storage/volumes:/podman-volumes:ro
+Volume=/var/home/worldofgeese/openclaw-config/zerobyte-provisioning.json:/provisioning.json:ro
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=suggestarr
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=suggestarr
+Environment=TZ=Europe/Copenhagen LOG_LEVEL=info SUGGESTARR_PORT=5000
+HealthCmd=["python3","-c","import socket; socket.create_connection(('127.0.0.1', 5000), 3).close()"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=30s
+HealthTimeout=10s
+Image=docker.io/ciuse99/suggestarr:latest
+Label=docktail.service.enable=true docktail.service.name=suggestarr docktail.service.port=5000 docktail.service.service-protocol=https
+Network=default.network
+PublishPort=5000:5000
+Volume=openclaw_suggestarr_config:/app/config/config_files
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=beszel
+[Container]
+AutoUpdate=registry
+ContainerName=beszel
+HealthCmd=["/beszel","health","--url","http://127.0.0.1:8090"]
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=30s
+HealthTimeout=10s
+Image=docker.io/henrygd/beszel:latest
+Network=host
+Volume=openclaw_beszel_data:/beszel_data
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=joshu
+# Single-container mode: https://github.com/db-aeon/joshu-oss/blob/main/docs/self-host.md
+# The bridge isolates Joshu's internal ports from the host's seekarr and Hermes.
+# Internal Caddy listens on 8080, published on loopback; docktail retains the
+# existing desktop and workspace routes. The named volume persists /data.
+# Derive JOSHU_RELEASE_VERSION from the image provenance at startup.
+#
+# HINDSIGHT: keep failures non-fatal so a memory outage does not stop the box.
+#
+# LLM: OPENROUTER_API_KEY is the one credential vps-start.sh actually warns about
+# (line ~210). Sourced from the SAME podman secret spacebot now uses, which is
+# mirrored from openclaw's verified-working openrouter provider key.
+[Unit]
+Requires=docktail.service
+After=docktail.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=joshu
+Image=ghcr.io/db-aeon/joshu-oss:latest
+Pull=newer
+Exec=/bin/bash -c "JOSHU_RELEASE_VERSION=$$(node -p 'let v = require(\"/opt/joshu/dist/.release-provenance.json\").version; if (!v) throw Error(\"missing release version\"); v') && export JOSHU_RELEASE_VERSION && exec bash /opt/joshu/.image/scripts/vps-start.sh"
+Network=default.network
+
+# Outer HTTP surface only. Internal 127.0.0.1 wiring (hermes 8642, dashboard 9119,
+# hindsight 8888, gbrain-mcp 8794, camofox 9377, novnc 6080, postgres 5432) stays
+# inside the container namespace and is NOT published.
+PublishPort=18788:8788
+PublishPort=18787:8787
+PublishPort=127.0.0.1:18080:8080
+
+Environment=JOSHU_DATA_ROOT=/data
+Environment=PUBLIC_BASE_PATH=/joshu
+# 0.0.0.0 permits the existing published workspace route to reach the API.
+Environment=HOST=0.0.0.0
+Environment=PORT=8788
+Environment=PUBLIC_AROZ_PORT=8787
+Environment=AROZOS_ENABLED=true
+# JOSHU_AROZ_USER is the owner email that seeds the ArozOS account. It is REQUIRED
+# despite being absent from deploy/.env.vps.example (upstream doc gap -- the example
+# only mentions it in a Composio comment). Without it, vps-start.sh takes the
+# bootstrap-joshu-files.sh branch instead of rebind-gbrain-owner.sh and every file
+# operation logs "JOSHU_AROZ_USER is required on VPS ... gbrain/Hermes file paths
+# unavailable" on repeat, leaving gbrain and Hermes without a file root.
+# This value becomes a FILESYSTEM PATH, not just a login name:
+#   HERMES_WRITE_SAFE_ROOT=/var/lib/arozos/files/users/<JOSHU_AROZ_USER>/Desktop
+#   terminal.cwd=/var/lib/arozos/files/users/<JOSHU_AROZ_USER>/Desktop
+# Changing it re-roots gbrain and Hermes, so after any change verify gbrain MCP,
+# Hermes, and chat -- a broken file root kills chat via the gbrain->Hermes chain.
+# Derived keys (JOSHU_DESKTOP_ROOT, JOSHU_FILES_ROOT, HERMES_WRITE_SAFE_ROOT) are
+# cached in ~/.hermes/.env and /root/.gbrain/joshu-files-paths.env; stale copies
+# must be cleared or they are re-exported before the new owner is read.
+Environment=AROZ_HOSTNAME=Joshu
+Environment=JOSHU_HINDSIGHT_ENABLED=true
+Environment=JOSHU_HINDSIGHT_OPTIONAL=true
+Environment=HINDSIGHT_API_URL=http://127.0.0.1:8888
+Environment=HINDSIGHT_API_DATABASE_URL=postgresql://hindsight:hindsight@127.0.0.1:5432/hindsight
+Environment=HINDSIGHT_API_LLM_PROVIDER=openrouter
+# LLM_MODEL must be set explicitly. Hindsight's openrouter default is
+# qwen/qwen3.5-9b (config.py:534) and that model is BROKEN for this use on this key:
+# it returns HTTP 200 with EMPTY message content and finish_reason=length -- it
+# spends its whole token budget on reasoning tokens before emitting any answer.
+# Reproduced directly: 3/3 attempts empty. Hindsight then logs
+#   "LLM connection verification failed ... Server will start but LLM-dependent
+#    operations may fail"
+# so the API comes up ok=true while memory consolidation silently cannot work --
+# a green health check hiding a broken feature. deepseek-v4-flash-0731 returns
+# finish_reason=stop with real content on the same key, and is already what
+# JOSHU_HERMES_MODEL uses, so this keeps one model across the box.
+Environment=HINDSIGHT_API_LLM_MODEL=openrouter/free
+# HINDSIGHT WIRED FULLY TO OPENROUTER (2026-09-13). It was ok=false, and the cause
+# was NOT missing credentials as first assumed -- hindsight-api.log showed:
+#   ModuleNotFoundError: No module named 'sentence_transformers'
+#   ImportError: sentence-transformers is required for LocalSTCrossEncoder
+# With no reranker provider set it defaults to a LOCAL cross-encoder whose ML deps
+# are not in this image, so the API exits during startup lifespan every boot.
+# hindsight_api/config.py:1594 prescribes the remedy itself: "Use a remote provider
+# instead: HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai ... RERANKER_PROVIDER=none (or tei)".
+# Rather than disable reranking, both are pointed at OpenRouter, which hindsight
+# supports natively (config.py has embeddings_openrouter_* AND reranker_openrouter_*).
+# REQUIRE_EXTERNAL_ML stays false so a provider hiccup degrades instead of refusing
+# to boot; JOSHU_HINDSIGHT_OPTIONAL=true remains the outer safety net.
+Environment=HINDSIGHT_REQUIRE_EXTERNAL_ML=false
+# Verified live against this key before wiring (all 200):
+#   POST /v1/embeddings openai/text-embedding-3-small   -> 1536 dims
+#   POST /v1/embeddings perplexity/pplx-embed-v1-0.6b   -> 1024 dims
+#   POST /v1/rerank     cohere/rerank-v3.5              -> scored the on-topic doc
+#                                                          0.738 vs 0.030 off-topic
+# NOTE: none of these appear in OpenRouter's GET /models catalogue -- it omits
+# embedding/rerank models. Absence there does NOT mean unavailable; probe the
+# endpoint directly or you will wrongly conclude the model is missing.
+Environment=HINDSIGHT_API_RERANKER_PROVIDER=openrouter
+# NOT openrouter/free. Chat-only models are REJECTED on /v1/rerank:
+#   POST /v1/rerank model=openrouter/free -> 400 "Model openrouter/free does not exist"
+# Verified 2026-09-13 alongside the chat switch. rerank is a distinct endpoint with a
+# distinct model namespace; leave this as a real rerank model.
+Environment=HINDSIGHT_API_RERANKER_OPENROUTER_MODEL=cohere/rerank-v3.5
+Environment=HINDSIGHT_API_RERANKER_OPENROUTER_TIMEOUT=60
+Environment=HERMES_API_BASE_URL=http://127.0.0.1:8642
+Environment=HERMES_API_AUTO_START=true
+Environment=HERMES_BIN=/opt/hermes-agent/venv/bin/hermes
+Environment=HERMES_DASHBOARD_HOST=127.0.0.1
+Environment=HERMES_DASHBOARD_PORT=9119
+Environment=JOSHU_HERMES_DASHBOARD_ENABLED=true
+Environment=JOSHU_HERMES_DASHBOARD_DIRECT=true
+Environment=JOSHU_HERMES_DASHBOARD_USER=admin
+Environment=JOSHU_HERMES_PROVIDER=openrouter
+Environment=JOSHU_HERMES_MODEL=openrouter/free
+Environment=JOSHU_HERMES_CRON_MAX_PARALLEL=2
+Environment=GBRAIN_HOME=/root/.gbrain
+Environment=GBRAIN_SEARCH_MODE=balanced
+# voyage-3-large: verified 200 OK / 1024 dims with the mirrored key. Dimensions
+# must match the model or the vector store and query embeddings disagree.
+Environment=GBRAIN_EMBEDDING_MODEL=voyage-3-large
+Environment=GBRAIN_EMBEDDING_DIMENSIONS=1024
+# Embeddings go to OpenRouter's OpenAI-compatible endpoint, NOT api.openai.com --
+# we hold no OpenAI key. Set both spellings: tooling in this stack reads either.
+# OpenClaw reads OPENAI_BASE_URL when resolving OpenAI model routes. Keep the
+# provider pinned in openclaw.json (models.providers.openai ->
+# https://chatgpt.com/backend-api/codex, api=openai-chatgpt-responses,
+# auth=oauth) so this embedding endpoint does not hijack ChatGPT OAuth.
+Environment=OPENAI_BASE_URL=https://openrouter.ai/api/v1
+Environment=OPENAI_API_BASE=https://openrouter.ai/api/v1
+# openrouter (not plain `openai`): keeps embeddings on the provider we hold a key
+# for, via hindsight's native openrouter embedding path.
+Environment=HINDSIGHT_API_EMBEDDINGS_PROVIDER=openrouter
+# NOT openrouter/free. Chat-only models are REJECTED on /v1/embeddings:
+#   POST /v1/embeddings model=openrouter/free -> 400 "Model openrouter/free does not exist"
+# Embeddings need a real embedding model regardless of what the chat lanes use.
+Environment=HINDSIGHT_API_EMBEDDINGS_OPENROUTER_MODEL=openai/text-embedding-3-small
+Environment=HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL=openai/text-embedding-3-small
+Environment=GBRAIN_MCP_HTTP_URL=http://127.0.0.1:8794
+Environment=GBRAIN_MCP_HTTP_PORT=8794
+Environment=CAMOFOX_URL=http://127.0.0.1:9377
+Environment=CAMOFOX_AUTO_RESTART=false
+# Camofox warm-up skipped: it launches a full browser at boot, and vps-start.sh
+# explicitly says the browser starts on first use instead.
+Environment=JOSHU_WARM_CAMOFOX=false
+Environment=VNC_RESOLUTION=1024x768
+# The browser supervisor launches headed Chromium at boot anyway, and server.js
+# opens CAMOFOX_START_URL (image default https://joshu.me/) whenever it finds no
+# tab. That animated marketing page, software-rendered on Xvfb, kept the
+# browser, GPU and renderer processes at ~80% of a core around the clock:
+# 83 h CPU in 102 h of uptime. about:blank is a supported value (server.js never
+# navigates a blank start URL) and cut joshu from 86% to 2% CPU at idle
+# (home-manager-832c.11.28.4, 2026-12-01).
+Environment=CAMOFOX_START_URL=about:blank
+Environment=BROWSER_IDLE_TIMEOUT_MS=0
+Environment=JOSHU_VOICE_MODE=legacy
+Environment=JOSHU_WEB_VOICE_ENABLED=false
+Environment=JOSHU_HTTP_BASE_URL=http://127.0.0.1:8788/joshu
+Environment=JOSHU_HEALTH_URL=http://127.0.0.1:8788/joshu/api/instance/health
+
+Secret=openrouter_api_key,type=env,target=OPENROUTER_API_KEY
+Secret=openrouter_api_key,type=env,target=HINDSIGHT_API_LLM_API_KEY
+# gbrain MCP is a REQUIRED dependency (dist/mcpDependencyHealth.js:
+# listJoshuMcpDependencies -> {label:"gbrain MCP", required:true}), and without an
+# embedding key start-gbrain.sh exits 1 at its has_embedding gate. The knock-on is
+# severe and non-obvious: waitForJoshuMcpDependencies never returns allReady, so
+# hermesApi.prepareGatewayAfterMcpBoot throws, and Joshu's supervisor (node
+# dist/server.js) SIGTERMs a Hermes gateway that had ALREADY bound :8642 fine --
+# every ~60s, forever. Symptom is "hermes: ok=false" plus a hermes-chat/status that
+# never answers, i.e. no chat at all, while gateway.log shows clean startup then
+# "Received SIGTERM as a planned gateway stop". Fixing gbrain fixes chat.
+#
+# Two DIFFERENT keys are needed and they are not interchangeable:
+#  * VOYAGE_API_KEY does the actual embedding work. gbrain treats voyage as a
+#    first-class provider (src/core/ai/gateway.ts defaults the auth env to
+#    VOYAGE_API_KEY; voyage-3-large / voyage-code-3 / voyage-multimodal-3 are all
+#    referenced), and this key is verified live: 200 OK, 1024 dims.
+#  * start-gbrain.sh's gate does NOT know about voyage -- it only accepts OPENAI /
+#    HINDSIGHT_API_EMBEDDINGS_* / ZEROENTROPY. So an OpenAI-compatible key must
+#    ALSO be present purely to pass that check. OpenRouter serves a real
+#    /embeddings endpoint (verified: openai/text-embedding-3-small -> 200, and a
+#    64-input batch -> 200 in 1.6s), so the same OpenRouter key satisfies it
+#    honestly rather than with a dummy value.
+# Both are mirrored from openclaw, which remains the single source of truth for
+# these credentials; rotate there, then re-mirror the secret.
+Secret=voyage_api_key,type=env,target=VOYAGE_API_KEY
+Secret=nvidia_api_key,type=env,target=NVIDIA_API_KEY
+Secret=github_copilot_token_agents,type=env,target=COPILOT_GITHUB_TOKEN
+Secret=openrouter_api_key,type=env,target=OPENAI_API_KEY
+Secret=openrouter_api_key,type=env,target=HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY
+# Hindsight's openrouter embedding + rerank paths read their OWN key vars
+# (config.py: ENV_EMBEDDINGS_OPENROUTER_API_KEY / ENV_RERANKER_OPENROUTER_API_KEY).
+# HINDSIGHT_API_LLM_API_KEY is accepted as a fallback for the reranker, but set both
+# explicitly so the wiring does not depend on that fallback surviving an upgrade.
+Secret=openrouter_api_key,type=env,target=HINDSIGHT_API_EMBEDDINGS_OPENROUTER_API_KEY
+Secret=openrouter_api_key,type=env,target=HINDSIGHT_API_RERANKER_OPENROUTER_API_KEY
+EnvironmentFile=/var/home/worldofgeese/openclaw-config/shared.env
+
+# :Z: private to this unit; its label did not match and SELinux denied it (home-manager-832c.11.19.3.1).
+Volume=openclaw_joshu_data:/data:Z
+Volume=/usr/share/zoneinfo:/usr/share/zoneinfo:ro
+
+# service-protocol=https to match the other 13 docktail services. This is docktail's
+# TLS termination at the tailnet edge, NOT a claim that Joshu speaks TLS on :8788 --
+# it does not, and the proxy target stays plain http to the container IP. Set to
+# `http` initially, which made joshu the only service published as http:// while
+# every sibling was https://.
+# TWO tailnet services from THIS ONE container, via docktail's numbered labels
+# (docktail.service.<N>.*). Documented at https://docktail.org/llms-full.txt
+# "Multiple Services From One Container": each indexed service needs its own
+# `name` and `port`; per-index overridable keys are name, port, service-port,
+# protocol, service-protocol, path, proxy-protocol, description. Tags and network
+# settings are inherited from the primary service. No sidecar container required.
+#
+#   svc:joshu      -> :8787  ArozOS desktop   (primary)
+#   svc:joshu-vnc  -> :8788  workspace UI + embedded Camofox VNC
+#
+# WHY ArozOS IS PRIMARY: it is the full shell and hosts 9 Joshu subservices plus
+# ~20 desktop shortcuts that exist NOWHERE else -- File Brain, Memory (Hindsight
+# viewer), Schedules, Connectors, jTerm, jMail, jNotes, jWhiteboard. Verified those
+# are ArozOS `module` shortcuts and that /joshu/memory, /joshu/file-brain and
+# /joshu/hermes-admin/ all 404 on :8788, so the workspace genuinely cannot reach
+# them. ArozOS is also the only one of the two with AUTHENTICATION.
+#
+# THE WORKSPACE (:8788) HAS NO AUTH -- anyone on the tailnet can open it, talk to
+# the agent, and drive the embedded browser. Acceptable while the tailnet is a
+# single user's own devices; revisit if that changes.
+#
+# ArozOS behind Tailscale's TLS proxy was checked before committing to this:
+# it ignores X-Forwarded-Proto, but its redirects are relative and its session
+# cookie is `ao_auth ... Path=/; SameSite=Lax` with NO Secure flag, so it survives
+# the proxy. -disable_ip_resolver=true is already set by vps-start.sh.
+#
+# svc:joshu-vnc IS A NEW TAILSCALE SERVICE: it needs approval in the admin console
+# before it resolves, and its port list must include tcp:443 -- otherwise it shows
+# as advertised on the node while the console reports "required ports missing".
+Label=docktail.service.enable=true docktail.service.name=joshu docktail.service.port=8787 docktail.service.service-protocol=https docktail.service.1.name=joshu-vnc docktail.service.1.port=8788 docktail.service.1.service-protocol=https
+
+# Upstream: 30s/10s/3 with start_period 180s. Widened to 900s because first boot
+# bootstraps ArozOS from template, initialises the Hindsight Postgres cluster, and
+# starts Hermes - all before the API answers. Same reasoning as openclaw-gateway's
+# 900s period; a short window would flap the unit during a legitimate cold start.
+HealthCmd=curl -fsS --max-time 10 http://127.0.0.1:8080/joshu/api/instance/health
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=900s
+HealthOnFailure=none
+# [Container] key, not [Service] -- see the openclaw-gateway note above.
+StopTimeout=120
+
+[Service]
+# Cold start does real work (see HealthStartPeriod). Keep the start budget well
+# above it so systemd does not kill a legitimately-slow first boot.
+TimeoutStartSec=1200
+# Multi-process container (node + arozos + hermes + postgres): give it room to
+# shut them down in order rather than SIGKILLing a live Postgres. Same class of
+# bug as openclaw-gateway's exit-137 drain truncation.
+TimeoutStopSec=180
+Restart=on-failure
+RestartSec=15
+# A podman stop sends SIGTERM and the container exits 143. That is a clean
+# stop, not a failure: systemd logged it as failed on 2026-12-09 and
+# 2026-12-11 (bead home-manager-832c.33, same fix as socat-proxy).
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=radicale
+[Unit]
+Description=Radicale CalDAV server for private calendars
+
+[Container]
+ContainerName=radicale
+HealthCmd=sh -c 'curl -fsS http://127.0.0.1:5232/.web/ >/dev/null || python3 -c "import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:5232/.web/\", timeout=3)"'
+HealthInterval=30s
+HealthRetries=3
+# `stable` floats with no manual bump. No published Radicale image
+# ships `cheroot` (the official Dockerfile installs
+# Radicale[bcrypt,h2,oauth2,rabbitmq]), so [web] stays type = internal.
+Image=ghcr.io/kozea/radicale:stable
+AutoUpdate=registry
+Network=default.network
+NetworkAlias=radicale
+Secret=calendar_htpasswd,type=mount
+# `[logging] level` in `calendar/radicale-config` is `error`. Only errors stay
+# in the journal. The INFO per-request lines do not appear.
+Volume=/var/home/worldofgeese/openclaw-config/calendar/radicale-config:/etc/radicale/config:ro,Z
+Volume=/var/home/worldofgeese/openclaw-config/calendar/radicale-rights:/etc/radicale/rights:ro,Z
+Volume=openclaw_calendar_radicale:/var/lib/radicale:Z,U
+# Radicale writes only to its data volume. Keep the image and config read-only.
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=calino
+[Unit]
+Wants=radicale.service
+After=radicale.service
+
+[Container]
+ContainerName=calino
+Image=ghcr.io/ivan-malinovski/calino:latest
+AutoUpdate=registry
+Network=default.network
+NetworkAlias=calino
+Volume=/var/home/worldofgeese/openclaw-config/calendar/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+# :z: the calendar syncs (and calino, read-only) share these volumes; :Z relabelled them away from each other (home-manager-832c.11.19.3.1).
+Volume=openclaw_calendar_feed:/feeds:ro,z
+# Caddy is the only process, and its state paths are temporary. The SPA is
+# static and the feed is read-only; neither needs a persistent writable root.
+ReadOnly=true
+Tmpfs=/tmp
+Tmpfs=/config
+Tmpfs=/data
+# Do not drop all capabilities: the Caddy binary carries cap_net_bind_service
+# as a file capability, and exec fails if the bounding set omits it.
+NoNewPrivileges=true
+# BusyBox nc scans the Caddy listener; the probe exits 0 inside the container.
+HealthCmd=nc -z -w 3 127.0.0.1 8080
+HealthInterval=10m
+HealthTimeout=5s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=calendar-ballet-sync
+[Build]
+Pull=newer
+File=Containerfile
+ImageTag=localhost/calendar-ballet-sync:latest
+SetWorkingDirectory=/var/home/worldofgeese/openclaw-config/calendar
+---
+
+# FileName=ballet-sync
+[Unit]
+Wants=radicale.service
+After=radicale.service
+
+[Container]
+ContainerName=ballet-sync
+Image=calendar-ballet-sync.build
+Network=default.network
+Secret=calendar_sync_password,type=mount
+Environment=RADICALE_URL=http://radicale:5232 STATE_DIR=/state FEED_DIR=/feeds SYNC_INTERVAL_SECONDS=28800
+Environment=PYTHONDONTWRITEBYTECODE=1
+# :z: the calendar syncs (and calino, read-only) share these volumes; :Z relabelled them away from each other (home-manager-832c.11.19.3.1).
+Volume=openclaw_calendar_feed:/feeds:z,U
+Volume=openclaw_calendar_state:/state:z,U
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as the
+# weekly rebuild-local-images.timer run did on 2026-12-20. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=ballet-sync-level-2
+[Unit]
+Wants=radicale.service
+After=radicale.service
+
+[Container]
+ContainerName=ballet-sync-level-2
+Image=calendar-ballet-sync.build
+Network=default.network
+Secret=calendar_sync_password,type=mount
+Environment=CLASS_TYPE=8079 COLLECTION_PATH=tao/ballet-level-2 FEED_NAME=ballet-level-2.ics STATUS_FILE=status-ballet-level-2.json STATE_DIR=/state/level-2 FEED_DIR=/feeds RADICALE_URL=http://radicale:5232 SYNC_INTERVAL_SECONDS=28800
+Environment="CALENDAR_NAME=Kobenhavn Danser - Ballet Level II"
+Environment="DISPLAY_NAME=Ballet Level II"
+Environment=PYTHONDONTWRITEBYTECODE=1
+# :z: the calendar syncs (and calino, read-only) share these volumes; :Z relabelled them away from each other (home-manager-832c.11.19.3.1).
+Volume=openclaw_calendar_feed:/feeds:z,U
+Volume=openclaw_calendar_state:/state:z,U
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as the
+# weekly rebuild-local-images.timer run did on 2026-12-20. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=core-elegance-sync
+[Unit]
+Wants=radicale.service
+After=radicale.service
+
+[Container]
+ContainerName=core-elegance-sync
+Image=calendar-ballet-sync.build
+Network=default.network
+Secret=calendar_sync_password,type=mount
+Environment=CLASS_TYPE=11055 COLLECTION_PATH=tao/core-elegance FEED_NAME=core-elegance.ics STATUS_FILE=status-core-elegance.json STATE_DIR=/state/core-elegance FEED_DIR=/feeds RADICALE_URL=http://radicale:5232 SYNC_INTERVAL_SECONDS=28800
+Environment="CALENDAR_NAME=Kobenhavn Danser - Core Elegance"
+Environment="DISPLAY_NAME=Core Elegance"
+Environment=PYTHONDONTWRITEBYTECODE=1
+# :z: the calendar syncs (and calino, read-only) share these volumes; :Z relabelled them away from each other (home-manager-832c.11.19.3.1).
+Volume=openclaw_calendar_feed:/feeds:z,U
+Volume=openclaw_calendar_state:/state:z,U
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+# PID 1 in a container ignores SIGTERM unless it handles it, so Podman waited
+# 10 s and killed it (status 137, a failed unit) on each restart, as the
+# weekly rebuild-local-images.timer run did on 2026-12-20. catatonit forwards it.
+RunInit=true
+[Service]
+# Exit 143 is the clean SIGTERM stop that catatonit reports.
+SuccessExitStatus=143
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=home-assistant
+[Container]
+AutoUpdate=registry
+ContainerName=home-assistant
+HealthCmd=curl -fsS http://127.0.0.1:8123/manifest.json
+HealthInterval=30s
+HealthRetries=3
+Environment=TZ=Europe/Copenhagen
+Image=ghcr.io/home-assistant/home-assistant:stable
+Label=docktail.service.enable=true docktail.service.name=home-assistant docktail.service.port=8123 docktail.service.service-protocol=https
+Network=default.network
+# dhcp discovery (default_config) opens a raw socket; without NET_RAW it logs an ERROR.
+AddCapability=NET_RAW
+# s6 in the image allows services 240 s to stop (S6_SERVICES_GRACETIME).
+# The podman default of 10 s kills Home Assistant mid-shutdown and leaves
+# the recorder database unclean.
+StopTimeout=260
+Volume=openclaw_home_assistant_config:/config:Z
+[Service]
+Restart=always
+TimeoutStopSec=300
+[Install]
+WantedBy=default.target
+---
+
+# FileName=marble
+# Marble, the Gas City maintenance factory: its image build (spec: Forgejo
+# issue #27). Nothing starts this unit at boot. A factory upgrade (the
+# post-update pass, issue #34) bumps the tag here and Image= in the container
+# section below in one commit and builds that tag itself. Never start this unit
+# without a tag bump: never rebuild into the tag the live container uses.
+[Build]
+File=Containerfile
+ImageTag=localhost/marble:edge-c51cccf-20261218
+Pull=newer
+SetWorkingDirectory=/var/home/worldofgeese/openclaw-config/marble
+---
+
+# FileName=marble
+# Marble, the Gas City maintenance factory (GLOSSARY.md; spec: Forgejo issue
+# #27). One process tree: gc supervisor run, with Gas City-owned Dolt and the
+# agent sessions in tmux. The image tag is versioned: no AutoUpdate=, and this
+# unit doesn't start the build, so only a factory upgrade changes the image.
+# Secrets are files under /run/secrets, never variables. No shared.env: its
+# ANTHROPIC_* variables stay out of factory sessions. The dashboard and API on
+# port 8372 are read-only (marble/supervisor.toml); docktail serves them on the
+# tailnet as marble.
+[Unit]
+Description=Marble, the Gas City maintenance factory
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=marble
+HostName=marble
+# OpenCode's config, applied from marble/city/. It holds no key value: Zen's
+# free models need none, and its one provider block, the OmniRoute gateway,
+# reads factory_omniroute_api_key below as a file (bead home-manager-832c.10.23).
+Environment=OPENCODE_CONFIG=/srv/marble/city/opencode.json
+Image=localhost/marble:edge-c51cccf-20261218
+RunInit=true
+# The first check runs at container start, before the supervisor listens: retry
+# inside the check, or a failed transient unit stays until the next interval.
+HealthCmd=curl -fsS -o /dev/null --max-time 5 --retry 20 --retry-connrefused --retry-delay 3 http://127.0.0.1:8372/health
+HealthInterval=5m
+HealthRetries=3
+HealthStartPeriod=2m
+HealthTimeout=90s
+Label=docktail.service.enable=true docktail.service.name=marble docktail.service.port=8372 docktail.service.service-protocol=https
+Network=default.network
+NoNewPrivileges=true
+Secret=factory_telegram_bot_token,type=mount,uid=1000,gid=1000,mode=0400
+Secret=factory_ssh_key,type=mount,uid=1000,gid=1000,mode=0400
+# Forgejo user marble, a site admin since 2026-12-01 (ADR-0007, bead
+# home-manager-832c.12.25), token marble-all-scopes-20261201 (scope all). It is
+# mounted at the path the city already reads, /run/secrets/marble_forgejo_token,
+# so no step changes. The earlier tokens marble-factory (podman secret
+# marble_forgejo_token) and marble-readonly were revoked and their secrets
+# removed on 2026-12-02 (bead home-manager-832c.12.25.1). Rollback: mint a
+# narrower token for user marble, store it in gopass and a podman secret,
+# and mount that here instead.
+Secret=marble_forgejo_admin_token,type=mount,target=marble_forgejo_token,uid=1000,gid=1000,mode=0400
+Secret=factory_github_token,type=mount,uid=1000,gid=1000,mode=0400
+# Zerobyte API key "Marble factory" (issue #155), for marble/city/assets/zerobyte.py.
+Secret=factory_zerobyte_api_key,type=mount,uid=1000,gid=1000,mode=0400
+# OpenCode Go key (ticket #1108, ADR-0003 amendment 2026-12-19), the same key
+# Hermes and OpenClaw use. Only the shepherd agent reads it: assets/shepherd.py
+# writes it into the shepherd's own OpenCode data folder, so every other agent
+# keeps free Zen with no key. Rollback: remove this line; the shepherd then
+# runs on the free deepseek-v4.1-flash-free.
+Secret=opencode_api_key,type=mount,target=opencode_go_api_key,uid=1000,gid=1000,mode=0400
+# OmniRoute gateway key (ADR-0003; ticket home-manager-832c.10.5): created in
+# OmniRoute's dashboard after the gateway is healthy, then stored here. Marble
+# reads the file; the key is never an environment variable. It is the pass's
+# only inference credential (bead home-manager-832c.10.23): every provider after
+# Zen is a gateway route, and the key is restricted to allowedCombos
+# ["combo/marble-free"] plus the allowlist models as allowedModels, so it reaches
+# only free models, never the catalog or a paid route. The provider keys and the
+# gateway's admin password are not mounted here: they mount only into
+# systemd/user/omniroute-admin@.service, the oneshot Marble starts over her host
+# shell to re-rank the combo, keep the key's models and refresh the catalog.
+Secret=factory_omniroute_api_key,type=mount,uid=1000,gid=1000,mode=0400
+Secret=factory_porkbun_api_key,type=mount,uid=1000,gid=1000,mode=0400
+Secret=factory_porkbun_secret_api_key,type=mount,uid=1000,gid=1000,mode=0400
+# The supervisor's shutdown plus Dolt's stop timeout fit in 2 minutes.
+StopTimeout=120
+Volume=openclaw_marble_home:/home/marble
+# Marble's key for mother and Paphos lives on the work volume at
+# state/ssh/id_ed25519 (0600, owned by the marble uid). It is not a Secret= yet
+# because a new secret mount cannot join a running container, and provisioning
+# the reach on 2026-11-30 was deliberately restart-free (ADR-0005, bead
+# home-manager-832c.12.1); the image's ssh_config names the same path. Since
+# ADR-0007 it logs in with the owner's reach on both hosts.
+Volume=openclaw_marble_work:/srv/marble
+Environment=MARBLE_RESTORE_PROOF=/srv/marble/state/db-backups/restore-proof.json
+Volume=openclaw_db_logical_backups:/srv/marble/state/db-backups:ro
+# Marble's ssh client config and pinned host keys come from the checkout, not
+# only the image: a Host entry added to marble/ssh_config or marble/known_hosts
+# reaches the container on the next restart, which the deploy step does for a
+# changed Volume= host path, with no factory image build. The image's COPY of
+# the same files stays as the fallback. The live 1.5.1-20261128.3 image predated
+# Host mother, so `ssh mother` hit port 22 (bead home-manager-832c.12.15).
+Volume=/var/home/worldofgeese/openclaw-config/marble/ssh_config:/etc/ssh/ssh_config.d/50-marble.conf:ro,Z
+Volume=/var/home/worldofgeese/openclaw-config/marble/known_hosts:/etc/ssh/marble_known_hosts:ro,Z
+# The entrypoint comes from the checkout the same way, so a change to the
+# identity it writes (git credential helper, fj token; bead
+# home-manager-832c.12.10.1) reaches the container on the next restart without
+# an image build. The image's COPY stays as the fallback.
+Volume=/var/home/worldofgeese/openclaw-config/marble/entrypoint.sh:/usr/local/bin/marble-entrypoint:ro,Z
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+TimeoutStopSec=150
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=omniroute-redis
+# OmniRoute's rate limiter and shared cache (DOCKER_GUIDE.md). A cache, not a
+# database of record: the SQLite state lives in openclaw_omniroute_data, so
+# this image floats like the other Redis units.
+[Container]
+AutoUpdate=registry
+ContainerName=omniroute-redis
+Exec=redis-server --save 60 1 --loglevel warning
+Image=docker.io/library/redis:latest
+Network=default.network
+NetworkAlias=omniroute-redis
+Volume=openclaw_omniroute_redis_data:/data
+HealthCmd=/bin/sh -c "redis-cli ping | grep -q PONG"
+HealthInterval=30s
+HealthRetries=3
+HealthTimeout=5s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=omniroute
+# OmniRoute, the free-inference gateway for Marble (ADR-0003; bead
+# home-manager-832c.10.2). There is no PublishPort, so the LAN cannot reach
+# either port. Marble reaches the API as http://omniroute:20129/v1; the
+# dashboard on http://omniroute:20128 is published to the tailnet only, by
+# docktail (bead home-manager-832c.10.9).
+#
+# The unit seeds no model list. The only allowlist is the data table
+# marble/city/assets/providers.json (bead home-manager-832c.10.16); ticket
+# home-manager-832c.10.3 derives the marble-free combo from it and its check rejects any member that is not
+# free, so this file cannot become a second copy. REQUIRE_API_KEY=true rejects
+# anonymous /v1 traffic, and OMNIROUTE_EMERGENCY_FALLBACK=false keeps a failed
+# request from being rerouted to a model the combo does not name.
+#
+# Secrets are Podman secrets, never variables or files in this repository:
+#   omniroute_jwt_secret          JWT_SECRET                 openssl rand -base64 48
+#   omniroute_api_key_secret      API_KEY_SECRET             openssl rand -hex 32
+#   omniroute_initial_password    INITIAL_PASSWORD           first dashboard login
+#   omniroute_ws_bridge_secret    OMNIROUTE_WS_BRIDGE_SECRET openssl rand -base64 32
+# Create them before the first start; the unit fails without the required four.
+#
+# APP_BIND_HOST=0.0.0.0 is required: the image binds every listener to
+# 127.0.0.1 by default (APP_BIND_HOST for the dashboard, API_HOST for the
+# OpenAI-compatible API on API_PORT), and a loopback socket inside a
+# container is
+# unreachable from default.network, so Marble could not resolve
+# http://omniroute:20129 at all (measured 2026-11-30: connection refused,
+# /proc/net/tcp showed only 0100007F entries).
+[Unit]
+Description=OmniRoute free-inference gateway
+Wants=network-online.target
+After=network-online.target omniroute-redis.service
+Requires=omniroute-redis.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=omniroute
+Environment=DATA_DIR=/app/data
+Environment=APP_BIND_HOST=0.0.0.0
+Environment=API_HOST=0.0.0.0
+Environment=PORT=20128
+Environment=API_PORT=20129
+Environment=NODE_ENV=production
+Environment=REQUIRE_API_KEY=true
+Environment=OMNIROUTE_NO_UPDATE_NOTIFIER=1
+Environment=REDIS_URL=redis://omniroute-redis:6379
+Environment=OMNIROUTE_EMERGENCY_FALLBACK=false
+Environment=FETCH_TIMEOUT_MS=20000
+Environment=STREAM_READINESS_TIMEOUT_MS=15000
+Image=docker.io/cheaperinference/omniroute:latest
+Network=default.network
+NetworkAlias=omniroute
+# Tailnet service https://omniroute.hound-celsius.ts.net (docktail; bead
+# home-manager-832c.10.9). The name is the container's, like copyparty or
+# joshu: `marble` already names the factory's own service (unit marble, :8372)
+# and a Tailscale service name is unique tailnet-wide. This label publishes
+# :20128 (the dashboard) only; :20129 stays inside default.network, so
+# Marble's API path is unchanged.
+Label=docktail.service.enable=true docktail.service.name=omniroute docktail.service.port=20128 docktail.service.service-protocol=https
+Secret=omniroute_jwt_secret,type=env,target=JWT_SECRET
+Secret=omniroute_api_key_secret,type=env,target=API_KEY_SECRET
+Secret=omniroute_initial_password,type=env,target=INITIAL_PASSWORD
+Secret=omniroute_ws_bridge_secret,type=env,target=OMNIROUTE_WS_BRIDGE_SECRET
+HealthCmd=node /app/healthcheck.mjs
+HealthInterval=30s
+HealthRetries=3
+HealthStartPeriod=30s
+HealthTimeout=5s
+StopTimeout=40
+Volume=openclaw_omniroute_data:/app/data:Z
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
+---
+
+# FileName=joshu-tincan-mcp-image
+[Build]
+File=Containerfile
+ImageTag=localhost/joshu-tincan-mcp:latest
+SetWorkingDirectory=/var/home/worldofgeese/openclaw-config/tincan/mcp-http
+---
+
+# FileName=joshu-tincan-mcp
+# Agent Tincan tools for joshu-hermes. Joshu strips stdio MCP servers from its Hermes
+# config.yaml and keeps extra HTTP ones, so this serves `tincan mcp` over Streamable
+# HTTP on 127.0.0.1:8799 inside Joshu's network namespace (only Joshu can reach it).
+# /data/hermes/config.yaml holds mcp_servers.agent-tincan: url http://127.0.0.1:8799/mcp.
+# The tincan binary and config come from Joshu's volume (subpath hermes);
+# tincan/update-image.sh upgrades that binary daily and restarts this unit.
+# Labels are off because Joshu mounts the volume :Z (private to its container).
+[Unit]
+Description=Agent Tincan MCP over HTTP for joshu-hermes
+BindsTo=joshu.service
+PartOf=joshu.service
+After=joshu.service
+
+[Container]
+ContainerName=joshu-tincan-mcp
+Image=joshu-tincan-mcp-image.build
+Network=container:joshu
+Exec=--host 127.0.0.1 --port 8799 --pass-environment -- /tincan/bin/tincan mcp
+Environment=HOME=/tmp TINCAN_CONFIG=/tincan/tincan.json
+Mount=type=volume,source=openclaw_joshu_data,destination=/tincan,subpath=hermes
+SecurityLabelDisable=true
+DropCapability=ALL
+NoNewPrivileges=true
+ReadOnly=true
+Tmpfs=/tmp
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=joshu.service
+---
+
+# FileName=tincan-relay-image
+[Build]
+File=Containerfile
+ImageTag=localhost/tincan-relay:latest
+SetWorkingDirectory=/var/home/worldofgeese/openclaw-config/tincan
+---
+
+# FileName=tincan-relay
+# The relay joins Tailscale as its own node using tsnet. Admin commands use
+# podman exec tincan-relay tincan agents --socket /state/admin.sock.
+[Unit]
+Description=Agent Tincan relay
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+AutoUpdate=local
+ContainerName=tincan-relay
+Image=localhost/tincan-relay:latest
+Exec=relay --state-dir /state --dist /usr/local/share/tincan-dist
+Network=default.network
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=openclaw_tincan_relay_state:/state:Z
+Volume=openclaw_tincan_relay_dist:/usr/local/share/tincan-dist:Z
+HealthCmd=["tincan","agents","--socket","/state/admin.sock"]
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+---
+
+---
+# FileName=tuwunel
+# Matrix homeserver for Basilisk Cave. The existing Tunnel reaches port 8008
+# over default.network. Account registration stays closed.
+[Container]
+AutoUpdate=registry
+ContainerName=tuwunel
+Image=ghcr.io/matrix-construct/tuwunel:latest
+Network=default.network
+Volume=/var/home/worldofgeese/openclaw-config/config/tuwunel.toml:/etc/tuwunel.toml:ro,Z
+Volume=openclaw_tuwunel_data:/var/lib/tuwunel:Z
+Environment=TUWUNEL_CONFIG=/etc/tuwunel.toml
+NoNewPrivileges=true
+HealthCmd=["tuwunel","--health-check"]
+HealthInterval=30s
+HealthStartPeriod=30s
+HealthRetries=3
+HealthTimeout=5s
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+
+---
+
+# FileName=nogon
+# Self-hosted browsing-history search (https://github.com/asciimoo/nogon).
+# The image runs as 65532:65532 and keeps its Bleve index, sqlite databases and
+# HTML archive in the data directory; without NOGON_DATA_DIR they land in the
+# ephemeral layer. Exposed as a docktail service as https://nogon.<tailnet>
+# on 443 with a real certificate and no port suffix, never as a published host
+# port; that exact URL is server.base_url in the volume's config.yml, because
+# the web UI and MCP reject any other origin. The access token is a podman
+# secret: the app has neither TLS nor basic auth.
+[Container]
+AutoUpdate=registry
+ContainerName=nogon
+Secret=nogon_access_token,type=env,target=NOGON__APP__ACCESS_TOKEN
+Environment=NOGON_DATA_DIR=/nogon/data
+# Nogon logs to stderr (priority err in the journal) and at INFO logs every
+# request, the 5-minute /health check included (bead home-manager-832c.11.19).
+Environment=NOGON__APP__LOG_LEVEL=warn
+# nogon logs the full URL of every page it fails to index, query string
+# included (checkout secrets, OAuth codes, search terms). The entrypoint pipes
+# its log stream through a filter that cuts the query string and fragment off
+# every URL; nogon has no such setting and LogFilterPatterns= does not filter
+# user units here (bead home-manager-832c.11.27.2).
+Entrypoint=/bin/sh
+Exec=/usr/local/bin/nogon-entrypoint.sh listen
+Image=ghcr.io/asciimoo/nogon:latest
+Label=docktail.service.enable=true docktail.service.name=nogon docktail.service.port=4433 docktail.service.service-protocol=https
+Network=default.network
+Volume=openclaw_nogon_data:/nogon/data:Z
+Volume=/var/home/worldofgeese/openclaw-config/nogon-entrypoint.sh:/usr/local/bin/nogon-entrypoint.sh:ro,Z
+WorkingDir=/nogon/data
+HealthCmd=wget -q -O- http://127.0.0.1:4433/health
+HealthInterval=5m
+HealthRetries=3
+HealthStartPeriod=60s
+HealthTimeout=5s
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+
+---
+
+# FileName=plmail-hydroxide-mail
+# Plaintext IMAP/SMTP is confined to this bridge. Reserve the low addresses
+# for fixed listeners so plMail can start before Hydroxide.
+[Network]
+NetworkName=openclaw_plmail_hydroxide_mail
+Internal=true
+Subnet=10.89.20.0/24
+IPRange=10.89.20.128/25
+---
+# FileName=plmail-hydroxide-egress
+# Only Hydroxide uses this bridge, for DNS and outbound Proton HTTPS.
+[Network]
+NetworkName=openclaw_plmail_hydroxide_egress
+Options=isolate=strict
+Subnet=10.89.21.0/24
+---
+# FileName=plmail-hydroxide
+# Source-built v0.2.33 artifact and private auth state: see docs/runbooks/plmail-hydroxide.md.
+[Container]
+ContainerName=plmail-hydroxide
+Image=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
+Network=plmail-hydroxide-egress.network
+Network=plmail-hydroxide-mail.network:ip=10.89.20.2,alias=plmail-hydroxide
+Volume=%h/.local/libexec/hydroxide-v0.2.33/hydroxide:/usr/local/bin/hydroxide:ro,Z
+Volume=%h/.local/share/plmail-hydroxide:/var/lib/hydroxide:Z
+Environment=XDG_CONFIG_HOME=/var/lib/hydroxide
+Entrypoint=/usr/local/bin/hydroxide
+Exec=-imap-host 10.89.20.2 -imap-port 1143 -smtp-host 10.89.20.2 -smtp-port 1025 -disable-carddav serve
+DropCapability=all
+NoNewPrivileges=true
+ReadOnly=true
+[Service]
+ExecCondition=/usr/bin/python3 %h/.local/share/openclaw-host/current/host/plmail-hydroxide-guard.py start
+Restart=always
+[Install]
+WantedBy=default.target
+---
+# FileName=plmail-secrets
+# plMail (https://github.com/karatektus/pl_mail) mints its four runtime secrets
+# on first start. Here they are podman secrets instead, so every plMail
+# container receives the same values and nothing is generated twice; the script
+# returns early for any name already present in the environment
+# (generate-secrets.sh, "a value already in the file or already in the
+# environment is left alone"). This oneshot only has to run once before
+# plmail-db initialises its cluster for the first time.
+# APP_ENCRYPTION_KEY is not recoverable: losing or changing it destroys access
+# to every stored IMAP and OAuth credential (EncryptionKeyProbe refuses to
+# start). plmail_postgres_password must never be rotated: the cluster keeps the
+# password it was initialised with and app:reset never changes it.
+[Container]
+ContainerName=plmail-secrets
+Entrypoint=/usr/local/bin/generate-secrets
+Image=ghcr.io/karatektus/pl_mail:latest
+Secret=plmail_app_encryption_key,type=env,target=APP_ENCRYPTION_KEY
+Secret=plmail_app_secret,type=env,target=APP_SECRET
+Secret=plmail_mercure_jwt_secret,type=env,target=MERCURE_JWT_SECRET
+Secret=plmail_postgres_password,type=env,target=POSTGRES_PASSWORD
+Volume=openclaw_plmail_app_secrets:/app/var/secrets:z
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
+
+---
+
+# FileName=plmail-db
+# plMail requires PostgreSQL 18 (config/packages/doctrine.yaml pins
+# server_version 18) and preloads pg_stat_statements, so the image needs that
+# contrib module and a major upgrade needs a backup and a data migration; no
+# AutoUpdate=. Built locally from plmail/Containerfile.pgvector on top of
+# postgres:18-alpine (same musl, uid 70, PGDATA — avoids glibc collation
+# corruption on the existing musl-written cluster) with pgvector v0.8.6.
+# The password arrives as POSTGRES_PASSWORD in the environment rather than
+# POSTGRES_PASSWORD_FILE: a podman secret mounts 0400 root-owned, which the
+# cluster's uid 70 cannot read.
+[Container]
+ContainerName=plmail-db
+Environment=POSTGRES_DB=app POSTGRES_USER=app
+Exec=postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top
+HealthCmd=["pg_isready","-d","app","-U","app"]
+HealthInterval=10m
+HealthRetries=5
+HealthStartPeriod=1m20s
+HealthTimeout=1m
+Image=localhost/plmail-postgres-pgvector:18-v0.8.6
+Network=default.network
+NetworkAlias=database
+Secret=plmail_postgres_password,type=env,target=POSTGRES_PASSWORD
+Volume=openclaw_plmail_db_data_pg18:/var/lib/postgresql:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+
+---
+
+# FileName=plmail-web
+# Webmail UI (FrankenPHP + Caddy) served as https://plmail.hound-celsius.ts.net.
+# No PublishPort and no firewalld rule: docktail advertises the container on
+# openclaw_default over the existing 443/tcp tailnet rule, exactly like nogon.
+# SERVER_NAME=:80 keeps Caddy HTTP-only behind that proxy; the default
+# "localhost, :443" would terminate TLS itself and redirect-loop. The image
+# entrypoint runs app:db:wait then app:db:migrate under a Postgres advisory lock
+# on every start, so the first boot is slow and no separate migrate job exists.
+# The image is `:latest` with AutoUpdate=registry, so a new plMail release
+# lands on the next podman-auto-update run; a release bump re-runs
+# app:db:migrate from the new image under the same advisory lock.
+# APP_PUBLIC_URL is set here rather than left to the /install wizard, or the
+# worker keeps deriving MERCURE_PUBLIC_URL and the __Secure- cookie name from
+# stale data until it restarts.
+[Unit]
+Requires=docktail.service plmail-db.service plmail-secrets.service
+After=docktail.service plmail-db.service plmail-secrets.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=plmail-web
+Environment=APP_ENV=prod APP_CONTAINER_NAME=web SERVER_NAME=:80 APP_PUBLIC_URL=https://plmail.hound-celsius.ts.net POSTGRES_USER=app POSTGRES_DB=app POSTGRES_VERSION=18 POSTGRES_HOST=database MESSENGER_TRANSPORT_DSN=doctrine://default?auto_setup=0 TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8
+HealthCmd=["/usr/bin/curl","-f","-o","/dev/null","http://127.0.0.1/healthz"]
+HealthInterval=10m
+HealthRetries=3
+HealthStartPeriod=5m
+HealthTimeout=10s
+Image=ghcr.io/karatektus/pl_mail:latest
+Label=docktail.service.enable=true docktail.service.name=plmail docktail.service.port=80 docktail.service.service-protocol=https docktail.service.network=openclaw_default
+Network=default.network
+Network=plmail-hydroxide-mail.network
+Secret=plmail_app_encryption_key,type=env,target=APP_ENCRYPTION_KEY
+Secret=plmail_app_secret,type=env,target=APP_SECRET
+Secret=plmail_mercure_jwt_secret,type=env,target=MERCURE_JWT_SECRET
+Secret=plmail_postgres_password,type=env,target=POSTGRES_PASSWORD
+Secret=plmail_microsoft_oauth_client_id,type=env,target=MICROSOFT_OAUTH_CLIENT_ID
+Secret=plmail_microsoft_oauth_client_secret,type=env,target=MICROSOFT_OAUTH_CLIENT_SECRET
+Secret=plmail_microsoft_oauth_tenant,type=env,target=MICROSOFT_OAUTH_TENANT
+Secret=plmail_google_oauth_client_id,type=env,target=GOOGLE_OAUTH_CLIENT_ID
+Secret=plmail_google_oauth_client_secret,type=env,target=GOOGLE_OAUTH_CLIENT_SECRET
+Volume=openclaw_plmail_app_secrets:/app/var/secrets:z
+Volume=openclaw_plmail_attachments:/app/var/attachments:z
+Volume=openclaw_plmail_raw:/app/var/raw:z
+Volume=openclaw_plmail_uploads:/app/var/uploads:z
+Volume=openclaw_plmail_caddy_data:/data:Z
+Volume=openclaw_plmail_caddy_config:/config:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+
+---
+
+# FileName=plmail-worker
+# app:work is a supervisor for 13 child processes: the Mercure SSE hub, the IMAP
+# and JMAP listeners, the Messenger consumers and the scheduler that makes every
+# periodic job happen. Only one container may run the hub, which is why this
+# unit holds it and answers to the name "mercure" on the network; plmail-web
+# proxies /.well-known/mercure to it. The hub has no published port of its own.
+# All four app volumes are shared with plmail-web with :z (lowercase): :Z would
+# relabel them away from each other.
+# StopTimeout lets the supervisor's 25-second ordered shutdown finish before
+# podman's 10-second default SIGKILLs it and orphans consumers holding queue
+# locks; TimeoutStopSec stays above it, and KillMode=mixed sends SIGTERM to the
+# supervisor alone instead of the whole cgroup.
+[Unit]
+Requires=plmail-db.service plmail-secrets.service
+After=plmail-db.service plmail-secrets.service
+
+[Container]
+AutoUpdate=registry
+ContainerName=plmail-worker
+Environment=APP_ENV=prod APP_CONTAINER_NAME=worker SERVER_NAME=:80 APP_PUBLIC_URL=https://plmail.hound-celsius.ts.net POSTGRES_USER=app POSTGRES_DB=app POSTGRES_VERSION=18 POSTGRES_HOST=database MESSENGER_TRANSPORT_DSN=doctrine://default?auto_setup=0 TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8
+Exec=php bin/console app:work
+Image=ghcr.io/karatektus/pl_mail:latest
+Network=default.network:alias=mercure
+Network=plmail-hydroxide-mail.network
+RunInit=true
+Secret=plmail_app_encryption_key,type=env,target=APP_ENCRYPTION_KEY
+Secret=plmail_app_secret,type=env,target=APP_SECRET
+Secret=plmail_mercure_jwt_secret,type=env,target=MERCURE_JWT_SECRET
+Secret=plmail_postgres_password,type=env,target=POSTGRES_PASSWORD
+Secret=plmail_microsoft_oauth_client_id,type=env,target=MICROSOFT_OAUTH_CLIENT_ID
+Secret=plmail_microsoft_oauth_client_secret,type=env,target=MICROSOFT_OAUTH_CLIENT_SECRET
+Secret=plmail_microsoft_oauth_tenant,type=env,target=MICROSOFT_OAUTH_TENANT
+Secret=plmail_google_oauth_client_id,type=env,target=GOOGLE_OAUTH_CLIENT_ID
+Secret=plmail_google_oauth_client_secret,type=env,target=GOOGLE_OAUTH_CLIENT_SECRET
+StopTimeout=30
+Volume=openclaw_plmail_app_secrets:/app/var/secrets:z
+Volume=openclaw_plmail_attachments:/app/var/attachments:z
+Volume=openclaw_plmail_raw:/app/var/raw:z
+Volume=openclaw_plmail_uploads:/app/var/uploads:z
+Volume=openclaw_plmail_mercure_data:/data:Z
+Volume=openclaw_plmail_mercure_config:/config:Z
+
+[Service]
+KillMode=mixed
+Restart=always
+TimeoutStopSec=35
+
+[Install]
+WantedBy=default.target

@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""The dead-man heartbeat: two senders and the off-host checker agree.
+"""The dead-man heartbeat: Marble's sender (marble/city/assets/deadman-ping.py).
 
 Bead home-manager-832c.12.6. loving-kypris (systemd timer) and Marble (exec
-order) each run marble/city/assets/deadman-ping.py; the Cloudflare Worker in
-deadman/ alerts when either stops. These tests pin the wiring that would
-silently break the alarm: the sender ids and cadence, the 30-minute limit, the
-key derivation both sides share, and that the bot token never goes on the wire.
-The Worker's own logic is tested with `node --test deadman/test/*.test.mjs`,
-run here when node is installed.
+order) each run deadman-ping.py; the Cloudflare Worker in deadman/ alerts when
+either stops. These tests pin the sender: its order and cadence, the key
+derivation the Worker shares, and that the bot token never goes on the wire.
+The host timer, the Worker and its own tests are state; they are tested in
+the state repo's tests/test_deadman.py.
 """
 import hashlib
 import hmac
 import importlib.util
 import os
-import re
-import shutil
 import subprocess
 import io
 import tomllib
@@ -23,7 +20,6 @@ from pathlib import Path
 from unittest import mock
 
 CITY = Path(__file__).resolve().parents[1]
-REPO = CITY.parents[1]
 SCRIPT = CITY / "assets" / "deadman-ping.py"
 spec = importlib.util.spec_from_file_location("deadman_ping", SCRIPT)
 ping = importlib.util.module_from_spec(spec)
@@ -38,36 +34,6 @@ class Senders(unittest.TestCase):
         self.assertEqual(order["interval"], "5m")
         self.assertTrue(os.access(SCRIPT, os.X_OK))
 
-    def test_the_host_pings_from_a_five_minute_timer(self):
-        unit = (REPO / "systemd" / "user" / "deadman-heartbeat.service").read_text()
-        self.assertIn("marble/city/assets/deadman-ping.py --id loving-kypris", unit)
-        timer = (REPO / "systemd" / "user" / "deadman-heartbeat.timer").read_text()
-        self.assertIn("OnCalendar=*:0/5", timer)
-
-    def test_the_checker_expects_both_senders_at_30_minutes(self):
-        config = (REPO / "deadman" / "cloudflare.config.ts").read_text()
-        self.assertIn('EXPECTED: bindings.json({ "loving-kypris": 30, marble: 30 })', config)
-        self.assertIn('schedule: "*/5 * * * *"', config)
-
-
-class SecondPath(unittest.TestCase):
-    """Bead home-manager-832c.12.6.1: e-mail when Telegram does not take a message."""
-
-    def test_the_worker_binds_email_and_deploy_supplies_the_address(self):
-        config = (REPO / "deadman" / "cloudflare.config.ts").read_text()
-        self.assertIn('EMAIL: bindings.sendEmail({ allowedSenderAddresses: ["deadman@geese.party"] })', config)
-        self.assertIn('FROM_EMAIL: bindings.text("deadman@geese.party")', config)
-        self.assertIn("EMAIL_TO: bindings.secret()", config)
-        deploy = (REPO / "deadman" / "deploy.sh").read_text()
-        self.assertIn("cf email-routing addresses list", deploy)
-        self.assertIn('"EMAIL_TO": os.environ["EMAIL_TO"]', deploy)
-        self.assertNotRegex(config + deploy, r"@(?!geese\.party)[\w-]+\.(com|org|net)")
-
-    def test_every_alert_goes_through_notify(self):
-        worker = (REPO / "deadman" / "src" / "index.js").read_text()
-        self.assertNotIn("telegram(env", worker)
-        self.assertIn("await telegramWorks(env)", worker)
-
 
 class Key(unittest.TestCase):
     def test_the_key_is_the_hmac_the_worker_computes(self):
@@ -75,8 +41,7 @@ class Key(unittest.TestCase):
             ping.ping_key("t0ken"),
             hmac.new(b"t0ken", b"deadman-heartbeat", hashlib.sha256).hexdigest(),
         )
-        worker = (REPO / "deadman" / "src" / "logic.js").read_text()
-        self.assertIn('HMAC_MESSAGE = "deadman-heartbeat"', worker)
+        # The Worker's side: the state repo's tests/test_deadman.py pins the same message.
 
     def test_the_token_never_goes_on_the_wire(self):
         seen = []
@@ -179,15 +144,6 @@ class Red(unittest.TestCase):
             note.assert_not_called()
             ping.main(["--id", "marble"])
             note.assert_called_once_with(True)
-
-
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
-class Worker(unittest.TestCase):
-    def test_the_worker_logic_tests_pass(self):
-        tests = sorted(str(p) for p in (REPO / "deadman" / "test").glob("*.test.mjs"))
-        result = subprocess.run(["node", "--test", *tests], capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stdout[-2000:])
-        self.assertTrue(re.search(r"fail 0", result.stdout))
 
 
 if __name__ == "__main__":

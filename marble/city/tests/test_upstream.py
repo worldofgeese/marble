@@ -12,7 +12,6 @@ from pathlib import Path
 from unittest import mock
 
 CITY = Path(__file__).resolve().parents[1]
-REPO = CITY.parents[1]
 sys.path.insert(0, str(CITY / "assets"))
 sys.dont_write_bytecode = True
 import upstream as up  # noqa: E402
@@ -220,11 +219,6 @@ class SecretScan(Base):
 
 
 class OnePath(unittest.TestCase):
-    def test_the_filing_token_is_mounted_into_one_unit_only(self):
-        units = (REPO / "openclaw.quadlets").read_text().split("\n---\n")
-        holders = [re.search(r"# FileName=(\S+)", u).group(1) for u in units if "factory_github_token" in u]
-        self.assertEqual(holders, ["marble"])
-
     def test_upstream_py_is_the_only_script_that_files_or_comments(self):
         writes = re.compile(r"""["']issue["']\s*,\s*["'](?:create|comment)["']|gh issue (?:create|comment)""")
         offenders = [str(p.relative_to(CITY)) for p in (CITY / "assets").rglob("*.py")

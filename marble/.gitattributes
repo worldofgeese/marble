@@ -1,0 +1,2 @@
+# Keep LF everywhere: Marble's scripts run on Linux hosts (ADR-0015: kept for the marble/-only repo).
+* text=auto eol=lf
