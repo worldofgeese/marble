@@ -3,5 +3,5 @@
 description = "Probe up to 25 historical Tdarr recovery candidates"
 trigger = "cooldown"
 interval = "15m"
-exec = "assets/tdarr-recovery-inventory.py --probe"
+exec = "assets/tdarr-observe.py --probe"
 timeout = "180s"

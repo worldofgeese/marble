@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 
+ORDER_TIMEOUT = 3700
+
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
 RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-d9a3b2f/"
           "tdarr/acquisition/recovery_runner.py")
@@ -54,7 +56,7 @@ def save(outcome):
 def accounting():
     command = f'timeout --kill-after=5 60 python3 -B "{ACCOUNTING}"'
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
-                            capture_output=True, text=True, timeout=75)
+                            capture_output=True, text=True, timeout=80)
     if result.returncode:
         raise ValueError("search accounting unavailable")
     data = json.loads(result.stdout)
@@ -92,6 +94,8 @@ def main(args):
 
 
 if __name__ == "__main__":
+    from workflows import deadline
+    deadline(ORDER_TIMEOUT)
     try:
         main(sys.argv[1:])
     except (OSError, ValueError, subprocess.SubprocessError):

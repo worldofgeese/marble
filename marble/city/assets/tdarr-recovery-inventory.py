@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+ORDER_TIMEOUT = 960
+
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
 CENSUS = '$HOME/tdarr-p2-reconcile-wvng9zg7/intake-269af5b/tdarr/acquisition/run_recovery_inventory.py'
 REMOTE = (f'timeout --kill-after=5 900 python3 -B "{CENSUS}" '
@@ -66,7 +68,7 @@ def main():
         raise ValueError("unexpected arguments")
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              "mother", PROBE if probing else INTAKE if intake else REMOTE],
-                            capture_output=True, text=True, timeout=915)
+                            capture_output=True, text=True, timeout=160 if probing or intake else 925)
     if result.returncode:
         raise ValueError("NAS census failed")
     data = json.loads(result.stdout)
@@ -106,6 +108,8 @@ def main():
 
 
 if __name__ == "__main__":
+    from workflows import deadline
+    deadline(ORDER_TIMEOUT)
     try:
         main()
     except (OSError, ValueError, subprocess.SubprocessError):

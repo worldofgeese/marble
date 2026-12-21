@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 
+ORDER_TIMEOUT = 1200
+
 STATE = Path("/srv/marble/state/tdarr-intake-evidence.json")
 ROOT = "$HOME/tdarr-p2-reconcile-wvng9zg7"
 INTAKE = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
@@ -49,6 +51,8 @@ def save(data):
 
 
 if __name__ == "__main__":
+    from workflows import deadline
+    deadline(ORDER_TIMEOUT)
     try:
         if sys.argv[1:] == ["--status"]:
             print(STATE.read_text(), end="")
