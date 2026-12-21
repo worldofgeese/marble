@@ -76,7 +76,10 @@ SELF_LABEL = intake.SELF_LABEL
 PLAN_LINES = 6
 PLAN_WIDTH = 100
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import MARBLE_SRC, lane_clones, same_clone  # noqa: E402
 CLONE = STATE_REPO.clone
+# Marble's own clone when it is not the state clone (ADR-0015 step 6), else None.
+MARBLE_CLONE = None if same_clone(MARBLE_SRC, CLONE) else MARBLE_SRC
 # ADR-0006 invariant 2: a pass that edits a guard is named in its Report. The
 # guards are the files that decide what may deploy, settle and undo, the tests,
 # the formulas and the ADRs (bead home-manager-832c.13.4).
@@ -448,8 +451,16 @@ def is_guard_file(path):
 
 def pass_paths(pass_id, repo=None):
     """The files the pass's commits on main changed: every commit tagged
-    `Marble-Change: <pass>/...` (deploy, undo, factory steps), from git."""
-    repo = repo or CLONE
+    `Marble-Change: <pass>/...` (deploy, undo, factory steps), from git.
+
+    With no repo, every clone the pass can have committed to: the state clone
+    and, once it is a repository of its own (ADR-0015), Marble's.
+    """
+    if repo is None:
+        paths = set()
+        for _, clone in lane_clones(CLONE, MARBLE_CLONE or CLONE):
+            paths |= pass_paths(pass_id, clone)
+        return paths
     subprocess.run(["git", "-C", repo, "fetch", "-q", "origin"], capture_output=True, timeout=60)
     proc = subprocess.run(["git", "-C", repo, "log", "origin/main", "--fixed-strings",
                            f"--grep=Marble-Change: {pass_id}/", "--format=", "--name-only"],

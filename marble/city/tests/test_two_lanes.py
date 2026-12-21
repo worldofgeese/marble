@@ -400,5 +400,97 @@ class ReceiptCloneTest(unittest.TestCase):
                 self.assertEqual(deploy.receipt_clone({"repo": a}), a)
 
 
+undo_spec = importlib.util.spec_from_file_location("undo_two_lanes", STEPS / "undo.py")
+undo = importlib.util.module_from_spec(undo_spec)
+undo_spec.loader.exec_module(undo)
+
+
+class UndoLanesTest(unittest.TestCase):
+    """undo finds the change's commits by trailer in each clone and reverts
+    the state side first, then Marble's (ADR-0015 step 5.5)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.hosts, self.applies, self.pushes = [], [], []
+
+    def lanes(self, split):
+        if split:
+            state_bare, state = make_remote(self.root, "state", {"openclaw.quadlets": "# 1\n"})
+            marble_bare, marble = make_remote(self.root, "marble", {"marble/city/assets/x.py": "x = 1\n"})
+        else:
+            state_bare, state = make_remote(self.root, "one", BASE)
+            marble_bare, marble = state_bare, state
+        for clone, files in ((marble, {"marble/city/assets/x.py": "x = 2\n"}),
+                             (state, {"openclaw.quadlets": "# 2\n"})):
+            tree = worktree(clone, self.root / f"wt-{len(self.pushes)}", f"b{len(self.pushes)}")
+            run("git", "-C", str(tree), "pull", "-q", "origin", "main")
+            commit(tree, files)
+            run("git", "-C", str(tree), "push", "-q", "origin", "HEAD:main")
+            self.pushes.append(tree)
+        return state_bare, state, marble_bare, marble
+
+    def run_undo(self, state, marble):
+        def host(script, timeout=None):
+            self.hosts.append(script)
+            return subprocess.CompletedProcess([], 0, b"", b"")
+
+        def apply(source, sha):
+            self.applies.append(sha)
+
+        change = {"change_id": "c1", "title": "Two lanes", "files": TWO["files"], "check": "true"}
+        with mock.patch.object(undo, "PASS", "p1"), \
+                mock.patch.object(undo, "PASS_DIR", self.root), \
+                mock.patch.object(undo.deploy, "CLONE", str(state)), \
+                mock.patch.object(undo.deploy, "MARBLE_CLONE", str(marble)), \
+                mock.patch.object(undo.deploy, "host", side_effect=host), \
+                mock.patch.object(undo.deploy, "city_apply", side_effect=apply), \
+                mock.patch.object(undo, "write_request"), \
+                mock.patch.object(undo.tombstones, "record_tombstone"), \
+                mock.patch.object(undo.tombstones, "capture_failed_pass"), \
+                mock.patch.object(undo.model_outcomes, "record_outcome"), \
+                mock.patch.object(undo, "done", side_effect=fake_done), \
+                mock.patch.dict("os.environ", GIT_ENV):
+            with self.assertRaises(Done) as caught:
+                undo.undo("c1", change, {"marble.units": "radicale.service"}, "f.md")
+        return caught.exception
+
+    def test_split_reverts_the_state_side_then_marbles_each_in_its_own_repo(self):
+        state_bare, state, marble_bare, marble = self.lanes(split=True)
+        done = self.run_undo(state, marble)
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(run("git", "--git-dir", str(state_bare), "show", "main:openclaw.quadlets"), "# 1")
+        self.assertEqual(run("git", "--git-dir", str(marble_bare), "show", "main:marble/city/assets/x.py"),
+                         "x = 1")
+        # The state side goes back through the host script, the Marble side to
+        # the city alone, after it.
+        self.assertEqual(len(self.hosts), 1)
+        self.assertEqual(self.applies, [main_of(marble_bare)])
+        body = json.loads((self.root / "c1-undo.json").read_text())
+        self.assertEqual(body["head"], main_of(state_bare))
+        self.assertEqual(body["heads"], {str(state): main_of(state_bare), str(marble): main_of(marble_bare)})
+        self.assertEqual(len(body["reverted"]), 2)
+        self.assertEqual(done.metadata["marble.commit"], main_of(state_bare))
+
+        # A second attempt finds both mains still at the undo: nothing is redone.
+        done = self.run_undo(state, marble)
+        self.assertIn("already undone", done.summary)
+        self.assertEqual(len(self.hosts), 1)
+
+    def test_one_repo_reverts_both_commits_in_one_worktree_as_before(self):
+        state_bare, state, _, marble = self.lanes(split=False)
+        done = self.run_undo(state, marble)
+        self.assertEqual(done.outcome, "pass", done.summary)
+        self.assertEqual(run("git", "--git-dir", str(state_bare), "show", "main:openclaw.quadlets"),
+                         "# bundle")
+        self.assertEqual(run("git", "--git-dir", str(state_bare), "show", "main:marble/city/assets/x.py"),
+                         "x = 1")
+        self.assertEqual(len(self.hosts), 1)
+        self.assertEqual(self.applies, [main_of(state_bare)])
+        body = json.loads((self.root / "c1-undo.json").read_text())
+        self.assertEqual(body["heads"], {str(state): main_of(state_bare)})
+
+
 if __name__ == "__main__":
     unittest.main()

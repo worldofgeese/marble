@@ -52,10 +52,12 @@ import tombstones  # noqa: E402
 import unit_claims  # noqa: E402
 import deploy  # noqa: E402
 import settle  # noqa: E402
+from marble_core.adapters.state_repo import lane_clones  # noqa: E402
 
 REQUEST = settle.REQUEST
 CITY = settle.CITY
-_HISTORY = None
+_HISTORY = None  # main's history in the state clone, newest first
+_HISTORIES = {}  # the same for any other clone, by path (ADR-0015 step 5)
 
 
 class UndoError(Exception):
@@ -71,29 +73,39 @@ def git(repo, *args):
     return proc.stdout
 
 
-def history():
-    """(sha, message lines) for every commit on origin/main, newest first."""
+def read_history(repo):
+    """(sha, message lines) for every commit on repo's origin/main, newest first."""
+    out = git(repo, "log", "--format=%H%x1f%B%x1e", "origin/main")
+    rows = []
+    for record in out.split("\x1e"):
+        record = record.strip("\n")
+        if not record:
+            continue
+        sha, _, body = record.partition("\x1f")
+        rows.append((sha.strip(), body.splitlines()))
+    return rows
+
+
+def history(repo=None):
+    """(sha, message lines) for every commit on origin/main, newest first: the
+    state clone's main, or another clone's (Marble's own, after the split)."""
     global _HISTORY
+    if repo is not None and str(repo) != str(deploy.CLONE):
+        if str(repo) not in _HISTORIES:
+            _HISTORIES[str(repo)] = read_history(repo)
+        return _HISTORIES[str(repo)]
     if _HISTORY is None:
-        out = git(deploy.CLONE, "log", "--format=%H%x1f%B%x1e", "origin/main")
-        rows = []
-        for record in out.split("\x1e"):
-            record = record.strip("\n")
-            if not record:
-                continue
-            sha, _, body = record.partition("\x1f")
-            rows.append((sha.strip(), body.splitlines()))
-        _HISTORY = rows
+        _HISTORY = read_history(deploy.CLONE)
     return _HISTORY
 
 
-def change_commits(cid):
+def change_commits(cid, repo=None):
     """This change's commits on main, newest first, by their trailer line."""
     tag = f"Marble-Change: {PASS}/{cid}"
-    return [sha for sha, lines in history() if tag in lines]
+    return [sha for sha, lines in history(repo) if tag in lines]
 
 
-def applied_commits(cid):
+def applied_commits(cid, repo=None):
     """The change's commits that main still holds, newest first.
 
     Reading main's history newest-first, a commit counts while no effective
@@ -103,17 +115,23 @@ def applied_commits(cid):
     undo sees exactly what a first run would have seen.
     """
     undone = {}
-    for sha, lines in history():
+    for sha, lines in history(repo):
         if undone.get(sha):
             continue
         for line in lines:
             if line.startswith("This reverts commit ") and line.endswith("."):
                 target = line[len("This reverts commit "):-1]
                 undone[target] = not undone.get(target, False)
-    return [sha for sha in change_commits(cid) if not undone.get(sha)]
+    return [sha for sha in change_commits(cid, repo) if not undone.get(sha)]
 
 
-def checkout():
+def clones():
+    """The clones this change can have landed in, the state clone first: one
+    until ADR-0015 step 6 (both lanes in one repository), two after it."""
+    return [clone for _, clone in lane_clones(deploy.CLONE, deploy.MARBLE_CLONE)]
+
+
+def checkout(repo=None):
     """A throwaway worktree at origin/main, where the revert commits are made.
 
     Fresh every run: a revert that was made but not pushed is simply made again,
@@ -121,14 +139,14 @@ def checkout():
     """
     base = Path(tempfile.mkdtemp(prefix="marble-undo-"))
     base.rmdir()
-    git(deploy.CLONE, "worktree", "add", "--detach", str(base), "origin/main")
+    git(repo or deploy.CLONE, "worktree", "add", "--detach", str(base), "origin/main")
     return base
 
 
-def drop(root):
+def drop(root, repo=None):
     """Remove the throwaway worktree, whatever the undo decided."""
     try:
-        git(deploy.CLONE, "worktree", "remove", "--force", str(root))
+        git(repo or deploy.CLONE, "worktree", "remove", "--force", str(root))
     except UndoError:
         pass
 
@@ -175,7 +193,13 @@ def restore(order, root):
 
 
 def redeploy(paths, units, kinds, root, head):
-    """Put the old version back on the host, and re-apply the city when it changed."""
+    """Put the old version back on the host, and re-apply the city when it changed.
+
+    Like the deploy (ADR-0015 step 5), a Marble-lane revert that nothing on the
+    host reads goes to the city alone, with no host script.
+    """
+    if not deploy.needs_host(paths, units, restart=units):
+        return deploy.marble_city_apply(paths, root, head)
     script = deploy.host_script(paths, [], stack_root=root, quadlet_dir=root,
                                 unit_dir=Path(root) / "systemd" / "user",
                                 restart=units, kinds=kinds or None)
@@ -298,6 +322,32 @@ def _fail(cid, change, meta, feedback, reason):
           "gc.failure_class": "hard"})
 
 
+def undo_side(cid, repo, order, units, kinds):
+    """Revert this change's commits in one clone, push them and put the old
+    version back: (paths restored, main's head after it, the revert commit)."""
+    root = checkout(repo)
+    try:
+        if order:
+            paths, head = restore(order, root)
+            git(root, "push", "-q", "origin", "HEAD:main")
+            revert = head
+        else:
+            # The revert already landed on main; only the install is left.
+            paths = sorted({p for sha in change_commits(cid, repo)
+                            for p in git(root, "show", "--name-only", "--format=", sha).splitlines()
+                            if p.strip()})
+            head = git(repo, "rev-parse", "origin/main").strip()
+            revert = ""
+            if not paths:
+                raise UndoError(f"no commit of {cid} names any file, so there is nothing to put back")
+        error = redeploy(paths, units, kinds, root, head)
+    finally:
+        drop(root, repo)
+    if error:
+        raise UndoError(error)
+    return paths, head, revert
+
+
 def undo(cid, change, meta, feedback, claimed=""):
     """Revert the change, push it, put the old version back, and ask for the check."""
     global _HISTORY
@@ -308,49 +358,46 @@ def undo(cid, change, meta, feedback, claimed=""):
         kinds = {}
 
     # Read main now, and read its history once, so the parity test and the push
-    # agree on which commits this run reverts.
-    git(deploy.CLONE, "fetch", "-q", "origin")
+    # agree on which commits this run reverts. Each clone the change can have
+    # landed in is read: one until ADR-0015 step 6, Marble's own after it.
+    repos = clones()
+    for repo in repos:
+        git(repo, "fetch", "-q", "origin")
     _HISTORY = None
+    _HISTORIES.clear()
 
     # A later check attempt finds main still at the undo's commit: rewrite the
     # request only, so the attempts do not restart the units each time.
     done_before = evidence(cid)
-    head_now = git(deploy.CLONE, "rev-parse", "origin/main").strip()
-    if done_before.get("status") == "undone" and done_before.get("head") == head_now:
+    heads_now = {str(repo): git(repo, "rev-parse", "origin/main").strip() for repo in repos}
+    head_now = heads_now[str(repos[0])]
+    heads_before = done_before.get("heads") or {str(repos[0]): done_before.get("head")}
+    if done_before.get("status") == "undone" and heads_before == heads_now:
         write_request(cid, change, meta, "applied", feedback)
         return done("pass", f"{change['title']}: already undone at {head_now[:9]}, the old "
                             f"version is being checked.",
                     {"marble.undo": "undone", "marble.commit": head_now,
                      "marble.revert": done_before.get("revert", "")})
 
-    order = applied_commits(cid)
-    if not order and not change_commits(cid):
+    landed = [repo for repo in repos if change_commits(cid, repo)]
+    if not landed:
         write_request(cid, change, meta, "skipped", feedback)
         return done("pass", f"{change['title']}: nothing to undo, no commit landed on main.",
                     {"marble.undo": "skipped", "marble.units": ""})
-    root = checkout()
-    try:
-        if order:
-            paths, head = restore(order, root)
-            git(root, "push", "-q", "origin", "HEAD:main")
-            revert = head
-        else:
-            # The revert already landed on main; only the install is left.
-            paths = sorted({p for sha in change_commits(cid)
-                            for p in git(root, "show", "--name-only", "--format=", sha).splitlines()
-                            if p.strip()})
-            head = git(deploy.CLONE, "rev-parse", "origin/main").strip()
-            revert = ""
-            if not paths:
-                raise UndoError(f"no commit of {cid} names any file, so there is nothing to put back")
-        error = redeploy(paths, units, kinds, root, head)
-    finally:
-        drop(root)
-    if error:
-        raise UndoError(error)
+    # The state side first, then Marble's: the reverse of the push order.
+    heads, reverts, order, paths = dict(heads_now), {}, [], []
+    for n, repo in enumerate(landed):
+        side_order = applied_commits(cid, repo)
+        side_paths, side_head, side_revert = undo_side(cid, repo, side_order, units if n == 0 else [],
+                                                       kinds)
+        heads[str(repo)], reverts[str(repo)] = side_head, side_revert
+        order += side_order
+        paths += side_paths
+    head = heads[str(landed[0])]
+    revert = next((sha for sha in reverts.values() if sha), "")
 
     write_evidence(cid, {"status": "undone", "change": cid, "pass": PASS, "head": head,
-                         "revert": revert, "reverted": order, "units": units, "kinds": kinds,
+                         "heads": heads, "revert": revert, "reverted": order, "units": units, "kinds": kinds,
                          "check": change.get("check", ""), "feedback": feedback,
                          "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     try:

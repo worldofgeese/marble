@@ -838,6 +838,23 @@ class TestGuardFilesTouched(unittest.TestCase):
                              "Guard files touched: marble/city/assets/steps/deploy.py.")
             self.assertEqual(report.guard_files_line("ma-9"), "Guard files touched: none.")
 
+    def test_marbles_own_repository_is_read_too(self):
+        """ADR-0015 step 5: once Marble's clone is its own repository, the
+        pass's commits there count as well."""
+        root = Path(self.tmp.name)
+        state_origin, state = root / "state.git", root / "state"
+        self.git(root, "init", "-q", "--bare", "-b", "main", str(state_origin))
+        self.git(root, "clone", "-q", str(state_origin), str(state))
+        (state / "AGENTS.md").write_text("a")
+        self.git(state, "add", "-A")
+        self.git(state, "commit", "-q", "-m", "docs\n\nMarble-Change: ma-1/c2")
+        self.git(state, "push", "-q", "origin", "HEAD:main")
+        self.commit("marble/city/assets/steps/deploy.py", "x", "c1\n\nMarble-Change: ma-1/c1")
+        with patch.object(report, "CLONE", str(state)), patch.object(report, "MARBLE_CLONE", str(self.clone)):
+            self.assertEqual(report.pass_paths("ma-1"), {"AGENTS.md", "marble/city/assets/steps/deploy.py"})
+        with patch.object(report, "CLONE", str(self.clone)), patch.object(report, "MARBLE_CLONE", None):
+            self.assertEqual(report.pass_paths("ma-1"), {"marble/city/assets/steps/deploy.py"})
+
     def test_an_unreadable_clone_says_so(self):
         line = report.guard_files_line("ma-1")
         self.assertTrue(line.startswith("Guard files touched: cannot derive ("), line)
