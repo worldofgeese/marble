@@ -17,12 +17,12 @@ post-update pass, after factory-build.
    restarts the factory on the new image, and goes back to the previous one
    when the new factory fails its health check (host/marble-upgrade.py).
 
-Two lanes (ADR-0015 step 5): factory-build makes commit A (the Containerfile,
-in Marble's lane) and commit B (the tag bump in openclaw.quadlets, in the state
-lane). Until step 6 both are in one worktree, B on top of A, and one push
-ships both. Once Marble's clone is a repository of its own, A is pushed to
-Marble's main first. Either way the step checks that A is on Marble's main
-(or goes there in the same push) before B, which names A's image, ships.
+Two lanes (ADR-0015 step 5), dormant while Marble's clone is the state clone:
+factory-build makes one commit and this step ships it as before. Once Marble's
+clone is a repository of its own (step 6), factory-build makes commit A (the
+Containerfile, in Marble's lane) and commit B (the tag bump in
+openclaw.quadlets, in the state lane); this step pushes A to Marble's main and
+checks it is there before B, which names A's image, ships.
 
 A failed pre-publication rehearsal no longer drops the commit or the new image:
 transient failures are left for the formula's native retry, and the next pass
@@ -41,9 +41,10 @@ import deploy  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
-# The claims that stop the ship: the state lane's tag bump. The Containerfile
-# is Marble's lane (ADR-0015 step 5); commit A is checked against Marble's main.
-FILES = {"openclaw.quadlets"}
+# The claims that stop the ship: the Containerfile (commit A) and the tag bump
+# (commit B). With two clones (ADR-0015 step 6) A is also checked against
+# Marble's main.
+FILES = {"marble/Containerfile", "openclaw.quadlets"}
 TUI_FLAGS = ("--model", "--session", "--prompt")
 
 # The rehearsal's time limits (bead home-manager-832c.28). A step attempt has

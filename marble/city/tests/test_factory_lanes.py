@@ -136,7 +136,7 @@ class FactoryLanesTest(unittest.TestCase):
                 factory_build.main()
         return caught.exception
 
-    def upgrade(self, before_push=None):
+    def upgrade(self, before_push=None, claims=(set(), set())):
         real_run = subprocess.run
 
         def run(args, **kwargs):
@@ -159,7 +159,7 @@ class FactoryLanesTest(unittest.TestCase):
                 mock.patch.object(factory_upgrade, "rehearse", return_value=([], "", 0, 100)), \
                 mock.patch.object(factory_upgrade, "verdict", return_value=None), \
                 mock.patch.object(factory_upgrade, "budget", return_value=None), \
-                mock.patch.object(factory_upgrade.deploy, "live_claims", return_value=(set(), set())), \
+                mock.patch.object(factory_upgrade.deploy, "live_claims", return_value=claims), \
                 mock.patch.object(factory_upgrade, "host", return_value=ok), \
                 mock.patch.object(factory_upgrade.subprocess, "run", side_effect=run), \
                 mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
@@ -243,35 +243,36 @@ class SplitFactoryTest(FactoryLanesTest):
 
 
 class OneRepoFactoryTest(FactoryLanesTest):
+    """While Marble's clone is the state clone, the factory behaves exactly as
+    before the lanes: one commit, the old factory.json, one push."""
     split = False
 
-    def test_b_sits_on_a_and_one_push_ships_both(self):
-        state, a, b = self.built()
-        self.assertEqual(state["marble_worktree_bead"], "")
-        self.assertEqual(list(self.receipts), ["p1/upgrade"])
-        done = self.upgrade()
+    def test_one_commit_ships_as_before(self):
+        done = self.build()
         self.assertEqual(done.outcome, "pass", done.summary)
-        self.assertEqual(self.main_of(self.state_bare), b)
-        self.assertEqual(git("--git-dir", str(self.state_bare), "rev-parse", "main~1"), a)
-        self.assertEqual(self.paths(self.state_bare, a), ["marble/Containerfile"])
-        self.assertEqual(self.paths(self.state_bare, b), ["openclaw.quadlets"])
-
-    def test_an_older_one_commit_factory_json_still_ships(self):
-        _, a, b = self.built()
-        tree = self.receipts["p1/upgrade"]["path"]
-        git("-C", tree, "reset", "-q", "--soft", "origin/main")
-        git("-C", tree, "commit", "-q", "-m", "one commit", "-m", "Marble-Change: p1/upgrade")
-        one = git("-C", tree, "rev-parse", "HEAD")
         state = json.loads((self.pass_dir / "factory.json").read_text())
         for key in ("marble_commit", "marble_commit_made", "marble_worktree_bead"):
-            state.pop(key)
-        (self.pass_dir / "factory.json").write_text(json.dumps({**state, "commit": one}))
+            self.assertNotIn(key, state)
+        self.assertNotIn("marble.marble_commit", done.metadata)
+        commit = state["commit"]
+        self.assertEqual(list(self.receipts), ["p1/upgrade"])
+        tree = self.receipts["p1/upgrade"]["path"]
+        self.assertEqual(git("-C", tree, "rev-list", "origin/main..HEAD").split(), [commit])
+        self.assertEqual(sorted(git("-C", tree, "show", "--name-only", "--format=", commit).split()),
+                         ["marble/Containerfile", "openclaw.quadlets"])
+        self.assertEqual(self.archives[0][-2:], [commit, "marble"])
         done = self.upgrade()
         self.assertEqual(done.outcome, "pass", done.summary)
-        self.assertEqual(self.main_of(self.state_bare), one)
+        self.assertEqual(self.main_of(self.state_bare), commit)
 
-    def test_files_guards_only_the_tag_bump(self):
-        self.assertEqual(factory_upgrade.FILES, {"openclaw.quadlets"})
+    def test_a_claim_on_the_containerfile_stops_the_ship(self):
+        self.assertEqual(factory_upgrade.FILES, {"marble/Containerfile", "openclaw.quadlets"})
+        self.build()
+        before = self.main_of(self.state_bare)
+        done = self.upgrade(claims=({"marble/Containerfile"}, set()))
+        self.assertEqual(done.metadata, {"marble.result": "skipped"})
+        self.assertIn("marble/Containerfile", done.summary)
+        self.assertEqual(self.main_of(self.state_bare), before)
 
 
 if __name__ == "__main__":

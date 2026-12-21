@@ -12,15 +12,15 @@ steps; factory-upgrade rehearses the image and ships it.
    to <gc version>-<build date>, with .2, .3 and so on when an image already
    has that tag: a build never writes into an existing tag, so never into the
    one the live container uses.
-3. Commits them as Marble, with `Marble-Change: <pass>/upgrade`, in two
-   commits, and doesn't push. ADR-0015 step 5 (two lanes): commit A holds the
-   Marble-lane files (the Containerfile and the skills) in a worktree of
-   Marble's clone, commit B the tag bump in openclaw.quadlets in a worktree of
-   the state clone. Until step 6 both clones are one, and B sits on top of A in
-   one worktree. With nothing to change in the Marble files, there is no A and
-   the image is built from Marble's main.
-4. Builds the image on loving-kypris from commit A (`git archive <A> marble`)
-   into the new tag.
+3. Commits both in the clone as Marble, with `Marble-Change: <pass>/upgrade`,
+   and doesn't push.
+4. Builds the image on loving-kypris from that commit into the new tag.
+Two lanes (ADR-0015 step 5), dormant until step 6: once Marble's clone is not
+the state clone, step 3 makes two commits. Commit A holds the Marble-lane files
+(the Containerfile and the skills) in a worktree of Marble's clone, commit B
+the tag bump in openclaw.quadlets in a worktree of the state clone. With
+nothing to change in the Marble files there is no A, and the image is built
+from Marble's main. Step 4 builds from `git archive <A> marble`.
 
 It skips a pre-update pass, and a pass with no newer release and no commit to
 the image's files since the live image was built. The new image is recorded in
@@ -40,7 +40,7 @@ from _common import PASS, PASS_DIR, HTTPError, URLError, done, github, host  # n
 import native_worktree as wt  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
-from marble_core.adapters.state_repo import MARBLE_SRC, same_clone  # noqa: E402
+from marble_core.adapters.state_repo import MARBLE_SRC, lanes_split, same_clone  # noqa: E402
 CLONE = Path(STATE_REPO.clone)
 # Marble's own clone when it is not the state clone (ADR-0015 step 6), else None.
 MARBLE_CLONE = None if same_clone(MARBLE_SRC, CLONE) else Path(MARBLE_SRC)
@@ -83,8 +83,9 @@ def marble_git(*args):
 
 
 def split():
-    """True when Marble's clone is a repository of its own (ADR-0015 step 6)."""
-    return MARBLE_CLONE is not None and not same_clone(CLONE, MARBLE_CLONE)
+    """True when Marble's clone is a repository of its own (ADR-0015 step 6):
+    only then are there two commits and two worktrees."""
+    return MARBLE_CLONE is not None and lanes_split(str(CLONE), str(MARBLE_CLONE))
 
 
 def commit_a(add_paths, message):
@@ -99,14 +100,16 @@ def commit_a(add_paths, message):
 
 
 def cleanup(receipts):
-    """Remove the worktrees of a build that shipped nothing: (pending, reason)."""
-    pending, reason = False, ""
+    """Remove the worktrees of a build that shipped nothing: (pending, why
+    pending, the first failure_reason native cleanup gave)."""
+    pending, why, failure = False, "", ""
     for bead, receipt, repo in receipts:
         cleaned = wt.cleanup(bead, receipt=receipt, repo=repo)
+        failure = failure or cleaned.get("failure_reason") or ""
         if cleaned.get("cleanup") != "done":
             pending = True
-            reason = reason or cleaned.get("failure_reason") or cleaned.get("cleanup_error") or "refused"
-    return pending, reason
+            why = why or cleaned.get("failure_reason") or cleaned.get("cleanup_error") or "refused"
+    return pending, why, failure
 
 
 def numbers(tag):
@@ -348,16 +351,25 @@ def main():
         if se_bump:
             what_parts.append(f"simple-english {se_bump[0][:7]} to {se_bump[1][:7]}")
         what = ", ".join(what_parts) or "its files changed"
-        add_paths = [CONTAINERFILE] + ([SIMPLE_ENGLISH_LOCK, "marble/city/.agents/skills"] if se_bump else [])
-        # Commit A (the Marble lane), then commit B (the state lane): the tag
-        # bump names an image built from A.
-        marble_commit, made_a = commit_a(
-            add_paths, f"build(marble): factory image {tag.split(':', 1)[1]}: {what}")
-        (root / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
-        git("add", "--", BUNDLE)
-        git("commit", "-q", "-m", f"build(marble): run the factory on image {tag.split(':', 1)[1]}",
-            "-m", f"Marble-Change: {PASS}/upgrade")
-        commit = git("rev-parse", "HEAD")
+        skills = [SIMPLE_ENGLISH_LOCK, "marble/city/.agents/skills"] if se_bump else []
+        if not split():
+            # One clone: one commit with the image's files and the tag bump.
+            (root / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
+            git("add", "--", CONTAINERFILE, BUNDLE, *skills)
+            git("commit", "-q", "-m", f"build(marble): factory image {tag.split(':', 1)[1]}: {what}",
+                "-m", f"Marble-Change: {PASS}/upgrade")
+            commit = git("rev-parse", "HEAD")
+            marble_commit, made_a = commit, True
+        else:
+            # Commit A (the Marble lane), then commit B (the state lane): the
+            # tag bump names an image built from A.
+            marble_commit, made_a = commit_a(
+                [CONTAINERFILE, *skills], f"build(marble): factory image {tag.split(':', 1)[1]}: {what}")
+            (root / BUNDLE).write_text(bundle.replace(f"={live_image}\n", f"={tag}\n"))
+            git("add", "--", BUNDLE)
+            git("commit", "-q", "-m", f"build(marble): run the factory on image {tag.split(':', 1)[1]}",
+                "-m", f"Marble-Change: {PASS}/upgrade")
+            commit = git("rev-parse", "HEAD")
     except (RuntimeError, subprocess.SubprocessError, OSError) as e:
         done("fail", f"Cannot commit the factory's tag bump: {e}")
 
@@ -376,23 +388,24 @@ def main():
         # Nothing shipped: the tag bump is only in this owned worktree. Native
         # cleanup removes it so the next retry gets a fresh worktree at the
         # current origin/main and cannot read its own unshipped tag as live.
-        pending, reason = cleanup(receipts)
-        detail = f"worktree cleanup is pending ({reason})" if pending else "worktree cleaned"
+        pending, why, failure = cleanup(receipts)
+        detail = f"worktree cleanup is pending ({why})" if pending else "worktree cleaned"
         done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}. "
              + detail,
              {"marble.worktree_cleanup": "pending" if pending else "done"}
-             | ({"gc.failure_reason": reason} if pending and reason != "refused" else {}))
+             | ({"gc.failure_reason": failure} if failure else {}))
     (PASS_DIR / "factory.json").write_text(json.dumps(
         {"tag": tag, "previous": live_image, "commit": commit, "gc_commit": gc_commit,
-         "what": what, "notes": notes, "worktree_bead": WORKTREE_BEAD,
-         # ADR-0015 step 5: commit A, and its own worktree once Marble's clone
-         # is a repository of its own ("" until then: A is under B in one).
-         "marble_commit": marble_commit, "marble_commit_made": made_a,
-         "marble_worktree_bead": MARBLE_WORKTREE_BEAD if split() else ""}, indent=1) + "\n")
-    done("pass", f"Built {tag} ({what}) from commit {marble_commit[:9]} in {mroot}, with the tag bump "
-         f"{commit[:9]} in {root}, not pushed. The live factory "
+         "what": what, "notes": notes, "worktree_bead": WORKTREE_BEAD}
+        # ADR-0015 step 5, two clones only: commit A and its own worktree.
+        | ({"marble_commit": marble_commit, "marble_commit_made": made_a,
+            "marble_worktree_bead": MARBLE_WORKTREE_BEAD} if split() else {}), indent=1) + "\n")
+    built = (f"from commit {marble_commit[:9]} in {mroot}, with the tag bump {commit[:9]} in {root}"
+             if split() else f"from commit {commit[:9]} in {root}")
+    done("pass", f"Built {tag} ({what}) {built}, not pushed. The live factory "
          f"stays on {live_image}." + (f" {'; '.join(notes)}." if notes else ""),
-         {"marble.image": tag, "marble.commit": commit, "marble.marble_commit": marble_commit}
+         {"marble.image": tag, "marble.commit": commit}
+         | ({"marble.marble_commit": marble_commit} if split() else {})
          | ({"marble.gascity_commit": gc_commit} if gc_commit else {}))
 
 
