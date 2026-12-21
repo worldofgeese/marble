@@ -30,9 +30,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, done  # noqa: E402
 import deploy  # noqa: E402
 
-# deploy.CLONE in assets/steps/deploy.py.
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
-CLONE = Path(STATE_REPO.clone)
+from marble_core.adapters.state_repo import MARBLE_SRC  # noqa: E402
+# Every file this step pins (pack.toml, city.toml, packs.lock, the Containerfile)
+# is Marble's own, so it works in Marble's clone. Today that is the same clone
+# as deploy.CLONE in assets/steps/deploy.py.
+CLONE = Path(MARBLE_SRC)
 # marble/Containerfile installs the pinned gc release into /usr/local/bin, so
 # inside the step container PATH gc is the native binary. The host agent's PATH
 # wrapper is not there, and no /tmp gc artifact is provisioned for the step.

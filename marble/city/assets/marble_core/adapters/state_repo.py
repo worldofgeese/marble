@@ -7,6 +7,9 @@ use LOCATION (or locate() in tests):
   name checks/classify.py read, still works.
 - MARBLE_STATE_HOST_CHECKOUT: the live checkout on loving-kypris.
 - MARBLE_ISSUES_REPO: the Forgejo repository that holds the homelab's issues.
+- MARBLE_SRC_REPO: Marble's own clone, where marble/Containerfile, marble/city
+  and the rest of Marble live. Unset, it is the state repo clone, because
+  today one repository holds both.
 
 An empty setting counts as unset. A bad one fails at import, so a step never
 runs against a repository it did not mean.
@@ -38,4 +41,13 @@ def locate(env: Optional[Mapping[str, str]] = None) -> StateRepoLocation:
     )
 
 
+def marble_source(env: Optional[Mapping[str, str]] = None) -> str:
+    env = os.environ if env is None else env
+    src = _setting(env, "MARBLE_SRC_REPO") or locate(env).clone
+    if not src.startswith("/"):
+        raise ValueError(f"Marble's clone must be an absolute path, not {src!r}")
+    return src
+
+
 LOCATION = locate()
+MARBLE_SRC = marble_source()

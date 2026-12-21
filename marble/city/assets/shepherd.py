@@ -25,7 +25,7 @@ from pathlib import Path
 import scorecard
 import unit_claims
 from marble_core.domain import owner_keep
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
 import workflows as wf
 from workflows import CITY, run
 
@@ -40,6 +40,7 @@ STATE = CITY.parent / "state" / "shepherd.json"
 LOG_BASELINE = CITY.parent / "state" / "shepherd-log-baseline.json"
 STATE_DIR = CITY.parent / "state"
 CLONE = Path(STATE_REPO.clone)
+SRC = Path(MARBLE_SRC)  # Marble's own clone, for city-apply.sh --check
 QUADLETS = CLONE / "openclaw.quadlets"
 GLOBAL_OPENCODE = Path.home() / ".config" / "opencode"  # kept free of Tincan for city sessions (#1109)
 GO = "opencode-go/deepseek-v4.1-flash"  # DeepSeek V4.1 Flash 1214
@@ -402,7 +403,7 @@ def marble_itself(since, _now):
     """What self-watch used to check (merged into the shepherd, spec #1104 §4)."""
     lines = []
     try:
-        out = run(str(CLONE / "marble" / "city-apply.sh"), "--check", str(CLONE), timeout=60)
+        out = run(str(SRC / "marble" / "city-apply.sh"), "--check", str(SRC), timeout=60)
         lines.append(f"- city config: {out.strip().splitlines()[-1] if out.strip() else 'no output'}")
     except subprocess.CalledProcessError as e:
         lines.append(f"- city config: DRIFT or error: {(e.stdout or e.stderr or '').strip()[-200:]}")

@@ -51,8 +51,9 @@ import _common  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "checks"))
 import holds  # noqa: E402
 
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
 CLONE = Path(STATE_REPO.clone)
+SRC = Path(MARBLE_SRC)  # Marble's own files: Containerfile, sources.toml, skills
 BLOT = ("davidmerfield/blot", "master")  # blot/build.sh builds upstream master
 GATHER = r"""
 set -u
@@ -398,7 +399,7 @@ def load_sources():
     """marble/sources.toml from the factory's clone: release feeds and version
     labels for images whose OCI labels do not name them. An entry that is not a
     table is a typo, not a crash: it is reported and skipped."""
-    path = CLONE / "marble" / "sources.toml"
+    path = SRC / "marble" / "sources.toml"
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
@@ -791,7 +792,7 @@ def github_commits_since(repo, branch, since):
 
 def marble_tools():
     """Newer releases of the tools that marble/Containerfile pins."""
-    text = (CLONE / "marble" / "Containerfile").read_text()
+    text = (SRC / "marble" / "Containerfile").read_text()
     pins = dict(re.findall(r"^ARG (\w+)_VERSION=(\S+)$", text, re.M))
     out = []
     for host_, repo, var in re.findall(
@@ -809,12 +810,12 @@ def marble_tools():
     # The skills vendored in marble/city/.agents/skills (skills-lock.json pins each to a
     # commit). Freshness lists their newer releases; factory-build leaves them to a hand bump.
     try:
-        lock = json.loads((CLONE / "marble" / "city" / "skills-lock.json").read_text())["skills"]
+        lock = json.loads((SRC / "marble" / "city" / "skills-lock.json").read_text())["skills"]
     except (OSError, ValueError, KeyError) as e:
         errors.append(f"marble/city/skills-lock.json: {e}")
         lock = {}
     for name, pin in sorted(lock.items()):
-        skill = CLONE / "marble" / "city" / ".agents" / "skills" / name / "SKILL.md"
+        skill = SRC / "marble" / "city" / ".agents" / "skills" / name / "SKILL.md"
         try:
             current = re.search(r'^\s+version: "?([\w.-]+)"?$', skill.read_text(), re.M).group(1)
         except (OSError, AttributeError) as e:

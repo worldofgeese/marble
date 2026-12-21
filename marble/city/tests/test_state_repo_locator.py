@@ -54,6 +54,13 @@ class Locate(unittest.TestCase):
         with self.assertRaises(ValueError):
             state_repo.locate({"MARBLE_ISSUES_REPO": "openclaw-config"})
 
+    def test_marbles_own_clone_defaults_to_the_state_clone(self):
+        self.assertEqual(state_repo.marble_source({}), "/srv/marble/openclaw-config")
+        self.assertEqual(state_repo.marble_source({"MARBLE_STATE_REPO": "/srv/s"}), "/srv/s")
+        self.assertEqual(state_repo.marble_source({"MARBLE_SRC_REPO": "/srv/marble/marble"}), "/srv/marble/marble")
+        with self.assertRaises(ValueError):
+            state_repo.marble_source({"MARBLE_SRC_REPO": "marble"})
+
 
 # Strings that name the state repo. Only the adapter may hold them.
 NAMES = ("/srv/marble/openclaw-config", "~/openclaw-config", "kypris/openclaw-config")

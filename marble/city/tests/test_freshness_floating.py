@@ -105,6 +105,7 @@ class FloatingFreshness(unittest.TestCase):
         patchers = [
             mock.patch.object(freshness, "PASS_DIR", self.pass_dir),
             mock.patch.object(freshness, "CLONE", self.clone),
+            mock.patch.object(freshness, "SRC", self.clone),
             mock.patch.object(freshness, "build_units", lambda: []),
             mock.patch.object(freshness, "marble_tools", lambda: []),
             mock.patch.object(freshness._common, "PASS", "scratch"),
