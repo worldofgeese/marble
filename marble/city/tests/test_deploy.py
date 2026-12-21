@@ -120,6 +120,22 @@ class HostScriptTest(unittest.TestCase):
                    for marker in order]
         self.assertEqual(line_of, sorted(line_of))
 
+    def test_a_fleet_maintenance_change_installs_only_its_host_files(self):
+        script = deploy.host_script(["fleet-maintenance/mother_recovery.py", "fleet-maintenance/README.md",
+                                     "fleet-maintenance/test_mother_recovery.py"], [])
+        self.assertIn("install -D -m 0500 fleet-maintenance/mother_recovery.py "
+                      "~/.local/share/fleet-maintenance/checkpoint/mother_recovery.py || exit 12", script)
+        self.assertIn("install -D -m 0400 fleet-maintenance/README.md "
+                      "~/.local/share/fleet-maintenance/checkpoint/README.md || exit 12", script)
+        self.assertNotIn("test_mother_recovery", script)
+        self.assertIn("systemctl --user start host-drift.service", script)
+        self.assertNotIn("restart", script)
+        lines = script.splitlines()
+        self.assertLess(lines.index(deploy.PIN_STEP), next(i for i, l in enumerate(lines) if "install -D" in l))
+        docs = deploy.host_script(CASES["docs-only-change"]["paths"], CASES["docs-only-change"]["units"])
+        self.assertNotIn("fleet-maintenance", docs)
+        self.assertNotIn("host-drift", docs)
+
     def test_systemd_user_change_copies_unit_and_reloads(self):
         script = deploy.host_script(CASES["systemd-user-change"]["paths"],
                                     CASES["systemd-user-change"]["units"])

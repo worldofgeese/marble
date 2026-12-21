@@ -559,6 +559,29 @@ def _why(action, unit, hits, note):
     return f"{action} {unit}: {why} ({note})" if why else f"{action} {unit} ({note})"
 
 
+# The fleet-maintenance files that live outside the checkout, with the mode
+# each is installed with (quadlet-drift.py HOST_FILES compares the same set).
+# 2026-12-20: a change to mother_recovery.py was pushed but never installed,
+# and host-drift.service failed for 10 hours until someone copied it by hand.
+FLEET_CHECKPOINT = {"mother_checkpoint.py": "0500", "mother_recovery.py": "0500",
+                    "checkpoint-heartbeat.sh": "0500", "README.md": "0400"}
+FLEET_HOME = "~/.local/share/fleet-maintenance"
+
+
+def fleet_files(paths):
+    """(path, installed path, mode) for each changed fleet-maintenance host file."""
+    found = []
+    for path in sorted(set(paths)):
+        name = path.removeprefix("fleet-maintenance/")
+        if name == path:
+            continue
+        if name in FLEET_CHECKPOINT:
+            found.append((path, f"{FLEET_HOME}/checkpoint/{name}", FLEET_CHECKPOINT[name]))
+        elif name.startswith("swamp/") and Path(WORKTREE, path).is_file():
+            found.append((path, f"{FLEET_HOME}/{name}", "0644"))
+    return found
+
+
 def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=None,
                 restart=None, kinds=None):
     """The bash script that fast-forwards the live checkout and installs what
@@ -586,15 +609,15 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
     kinds = {u: (kinds or {}).get(u) or read[u] for u in restart}
     script = ["set -u", "cd ~/openclaw-config",
               "drift=$(./quadlet-drift.py </dev/null 2>&1); d=$?",
-              "git pull -q --ff-only || exit 10", PIN_STEP,
-              "d_fleet=~/.local/share/fleet-maintenance",
-              "install -d $d_fleet/checkpoint $d_fleet/swamp/models/command/shell $d_fleet/swamp/workflows",
-              "install -m 0500 fleet-maintenance/mother_checkpoint.py fleet-maintenance/mother_recovery.py fleet-maintenance/checkpoint-heartbeat.sh $d_fleet/checkpoint/",
-              "install -m 0400 fleet-maintenance/README.md $d_fleet/checkpoint/",
-              "install -m 0644 fleet-maintenance/swamp/models/command/shell/mother-checkpoint.yaml $d_fleet/swamp/models/command/shell/",
-              "install -m 0644 fleet-maintenance/swamp/workflows/workflow-mother-recovery-checkpoint.yaml $d_fleet/swamp/workflows/",
-              "systemctl --user reset-failed host-drift.service || true",
-              "systemctl --user restart host-drift.service || true"]
+              "git pull -q --ff-only || exit 10", PIN_STEP]
+    fleet = fleet_files(paths)
+    for path, target, mode in fleet:
+        script += [f"install -D -m {mode} {path} {target} || exit 12"]
+    if fleet:
+        # host-drift.service compares these files once a day; run it now so a
+        # fixed drift clears at once. It is a read-only check, so a second run
+        # costs nothing; its own OnFailure= alert reports any drift left.
+        script += ["systemctl --user start host-drift.service || true"]
     if quadlets:
         script += ["[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }",
                    "podman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12",
