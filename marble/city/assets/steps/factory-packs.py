@@ -6,9 +6,11 @@ not to main. Explicit `sha:` pins are the way to keep Marble on the latest
 upstream commit. This step reads both upstream main heads with git ls-remote,
 writes them at the five known version lines in the tracked city files, runs
 the native gc import upgrade to rebuild packs.lock, commits those three files
-in Marble's clone, pushes HEAD:main and applies the city files from that
-commit (city-apply.sh and gc reload), with no host script: they are all
-Marble-lane files (ADR-0015 step 5), which nothing on the host reads.
+in the factory clone, pushes HEAD:main, fast-forwards the live checkout and
+applies the city files through deploy.deploy (city-apply.sh and gc reload).
+Once Marble's clone is not the state clone (ADR-0015 step 6), the commit is in
+Marble's clone and the city files are applied from it with no host script:
+they are all Marble-lane files, which nothing on the host reads.
 
 A failure after writing and before the push restores those three files and the
 clone's index, so a later pass starts from the same state. Once main has the
@@ -192,15 +194,26 @@ def cleanup_worktree(clone, wt_dir):
         pass
 
 
-def apply_city(source, sha):
-    """Apply the pinned city files from the Marble lane's worktree and commit.
+def apply_city(source, sha, wt_dir=None):
+    """Apply the pinned city files: an error string, or None.
 
-    Every pinned file is under marble/city, the Marble lane (ADR-0015 step 5):
-    the city is applied from source at sha, with no host script, so nothing
-    pulls or pins the host's state checkout. Until this step, deploy.deploy
-    applied the city from deploy.WORKTREE, the state side's worktree.
+    While Marble's clone is the state clone, as before the lanes: deploy.deploy
+    fast-forwards the live checkout and applies the city from deploy.WORKTREE,
+    which is wt_dir for the duration when the commit was made in a worktree.
+    Once they are two clones (ADR-0015 step 6), every pinned file is under
+    marble/city, the Marble lane: the city is applied from source at sha, with
+    no host script.
     """
-    return deploy.marble_city_apply(list(COMMIT_FILES), source, sha)
+    if deploy.two_clones():
+        return deploy.marble_city_apply(list(COMMIT_FILES), source, sha)
+    prev_wt = getattr(deploy, "WORKTREE", None)
+    if wt_dir is not None:
+        deploy.WORKTREE = wt_dir
+    try:
+        return deploy.deploy(list(COMMIT_FILES), [])
+    finally:
+        if wt_dir is not None and prev_wt is not None:
+            deploy.WORKTREE = prev_wt
 
 
 def main():
@@ -239,7 +252,8 @@ def main():
                 if new != text:
                     edits.append((path, new))
             if not edits:
-                err = apply_city(work, git(work, "rev-parse", "HEAD"))
+                err = (apply_city(work, git(work, "rev-parse", "HEAD")) if deploy.two_clones()
+                       else deploy.deploy(list(COMMIT_FILES), []))
                 if err:
                     done("fail", f"Factory packs: {err}", {**meta, "marble.result": "failed"})
                 done("pass", "Marble's pack pins already match upstream main. Nothing changed; "
@@ -265,7 +279,7 @@ def main():
                 recovery = rollback(original, committed) if work == CLONE else ""
                 done("fail", f"Factory packs: {e}{recovery}", {**meta, "marble.result": "failed"})
             try:
-                err = apply_city(work, commit)
+                err = apply_city(work, commit, wt_dir)
             except Exception as e:  # still after the push: report it, roll nothing back
                 err = f"{type(e).__name__}: {e}"
             if err:
@@ -282,7 +296,8 @@ def main():
 
     done("pass", "Refreshed Marble's pack pins to upstream main (gascity "
          f"{heads['gascity'][:9]}, gascity-packs {heads['gascity-packs'][:9]}). Pushed "
-         f"{commit[:9]} and applied the three city files from it "
+         f"{commit[:9]}, " + ("" if deploy.two_clones() else "fast-forwarded the live checkout and ")
+         + "applied the three city files "
          "(city-apply.sh reloaded gc).",
          {**meta, "marble.result": "applied", "marble.commit": commit})
 
