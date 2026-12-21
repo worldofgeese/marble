@@ -45,6 +45,16 @@ PROVENANCE_KEYS = (
 )
 
 
+# ADR-0015 step 5: a change in both lanes has a second worktree, for its
+# Marble side (marble/), from Marble's own clone, under this bead.
+MARBLE_LANE = ".marble"
+
+
+def marble_lane_bead(bead_id):
+    """The bead id of a two-lane change's Marble-side worktree."""
+    return f"{bead_id}{MARBLE_LANE}"
+
+
 class ReceiptError(RuntimeError):
     """A worktree result cannot be bound to the step's exact identity."""
 
@@ -338,7 +348,7 @@ def worktree_for(bead_id, base_ref=BASE_REF, repo=CLONE, root=None, path=None, b
         if cleaned["cleanup"] != "done":
             raise ReceiptError(f"stale worktree cleanup is pending: {cleaned.get('failure_reason')}")
         return ensure(bead_id, base_ref=base_ref, repo=repo, root=root, path=path, branch=branch)
-    verify_identity(receipt, bead_id=bead_id, expected_path=path, expected_branch=branch)
+    verify_identity(receipt, bead_id=bead_id, expected_path=path, expected_branch=branch, repo=repo)
     verify(bead_id=bead_id, receipt=receipt, repo=repo)
     return receipt
 

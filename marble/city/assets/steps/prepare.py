@@ -16,6 +16,15 @@ When prepare fails, it closes the change's apply step as skipped before it
 closes itself: `needs` waits for prepare to close, not to pass, and the model
 would otherwise make the change somewhere else (pass ma-e5fhd committed on top
 of a stale worktree, ticket home-manager-832c.11.30).
+
+Two lanes (ADR-0015 step 5): a path under `marble/` is the Marble lane and
+every other path the state lane. A change in one lane gets one worktree under
+its bead, as before: from Marble's clone (MARBLE_SRC_REPO) for the Marble
+lane, from the state clone for the state lane. Until the split both are one
+clone, so nothing changes. A change in both lanes gets a second worktree for
+its Marble side, from Marble's clone under the bead `<bead>.marble`, and the
+`marble.marble_worktree_*` metadata names it; the state side keeps the usual
+`marble.worktree_*` keys.
 """
 import json
 import os
@@ -28,17 +37,58 @@ from _common import PASS_DIR, done  # noqa: E402
 import limits  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC, same_clone  # noqa: E402
+from marble_core.domain import lanes  # noqa: E402
 CLONE = STATE_REPO.clone
+MARBLE_CLONE = MARBLE_SRC
 BASE_REF = "origin/main"
 CITY = Path(__file__).resolve().parents[2]
 
 
-def git(*args):
-    proc = subprocess.run(["git", "-C", CLONE, *args], capture_output=True, text=True, timeout=120)
+def git(*args, repo=None):
+    proc = subprocess.run(["git", "-C", repo or CLONE, *args], capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args[:2])} failed in the clone: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
+
+
+def change_lanes():
+    """This change's files by lane, from plan.json: {lane: [paths]}.
+
+    Empty when the change or its files are unknown (a prepare run by hand, an
+    old plan): such a change gets the one state-clone worktree it always got.
+    """
+    cid = os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE", "").strip()
+    if not cid:
+        return {}
+    try:
+        changes = json.loads((PASS_DIR / "plan.json").read_text())["changes"]
+        change = next(c for c in changes if c.get("change_id") == cid)
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return {}
+    files = change.get("files") or ""
+    if isinstance(files, str):
+        files = files.split(",")
+    return lanes.split(f for f in files if isinstance(f, str))
+
+
+def lane_clone(name):
+    """The clone a lane's worktree comes from."""
+    return MARBLE_CLONE if name == lanes.MARBLE else CLONE
+
+
+def plan_worktrees(bead, split):
+    """[(bead, lane, clone)]: the worktrees this change needs, its own bead first.
+
+    One lane: one worktree under the bead. Both lanes: the state side under the
+    bead (its metadata keys are the ones every step reads), and the Marble side
+    under `<bead>.marble`.
+    """
+    if len(split) == 2:
+        return [(bead, lanes.STATE, lane_clone(lanes.STATE)),
+                (wt.marble_lane_bead(bead), lanes.MARBLE, lane_clone(lanes.MARBLE))]
+    name = next(iter(split), lanes.STATE)
+    return [(bead, name, lane_clone(name))]
 
 
 def record_limits():
@@ -97,10 +147,18 @@ def main():
     record_limits()
     bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
             or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
+    plan = plan_worktrees(bead, change_lanes())
+    receipts = []
     try:
-        git("fetch", "-q", "origin")
-        receipt = wt.worktree_for(bead, base_ref=BASE_REF, repo=CLONE)
-        head = git("rev-parse", "--short", BASE_REF)
+        fetched = []
+        for _, _, clone in plan:
+            if not any(same_clone(clone, seen) for seen in fetched):
+                git("fetch", "-q", "origin", repo=clone)
+                fetched.append(clone)
+        for lane_bead, _, clone in plan:
+            receipts.append(wt.worktree_for(lane_bead, base_ref=BASE_REF, repo=clone))
+        receipt = receipts[0]
+        head = git("rev-parse", "--short", BASE_REF, repo=plan[0][2])
     except (wt.ReceiptError, RuntimeError, subprocess.SubprocessError, OSError) as e:
         summary = f"Cannot prepare an isolated worktree: {e}"
         try:
@@ -120,8 +178,23 @@ def main():
         "marble.worktree_attempt_id": receipt["attempt_id"],
         "marble.worktree_cleanup": receipt["cleanup"],
     }
-    done("pass", f"The change works in {receipt['path']} on {receipt['branch']} at {BASE_REF} "
-         f"({head}). The shared clone is untouched.", metadata)
+    summary = (f"The change works in {receipt['path']} on {receipt['branch']} at {BASE_REF} "
+               f"({head}). The shared clone is untouched.")
+    if len(receipts) == 2:
+        second, (second_bead, _, _) = receipts[1], plan[1]
+        metadata.update({
+            "marble.marble_worktree_bead": second_bead,
+            "marble.marble_worktree_receipt": str(wt.receipt_path(second_bead)),
+            "marble.marble_worktree_path": second["path"],
+            "marble.marble_worktree_branch": second["branch"],
+            "marble.marble_worktree_base_sha": second["base_sha"],
+            "marble.marble_worktree_attempt_id": second["attempt_id"],
+            "marble.marble_worktree_cleanup": second["cleanup"],
+        })
+        summary = (f"The change has two lanes (ADR-0015): its state side works in {receipt['path']} "
+                   f"on {receipt['branch']}, its Marble side (marble/) in {second['path']} on "
+                   f"{second['branch']}, both at {BASE_REF}. The shared clones are untouched.")
+    done("pass", summary, metadata)
 
 
 if __name__ == "__main__":

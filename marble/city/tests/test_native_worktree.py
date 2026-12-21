@@ -288,7 +288,7 @@ class PrepareTest(unittest.TestCase):
     def record(self, outcome, summary, metadata=None, root_metadata=None):
         raise Done(outcome, metadata)
 
-    def fake_git(self, *args):
+    def fake_git(self, *args, repo=None):
         self.calls.append(args)
         return "abc1234"
 
@@ -407,6 +407,94 @@ class PrepareTest(unittest.TestCase):
                 prepare.main()
         self.assertEqual(caught.exception.outcome, "fail")
         self.assertEqual(caught.exception.metadata["gc.failure_reason"], prepare.wt.FAIL_CLOSED)
+
+
+class PrepareLanesTest(unittest.TestCase):
+    """prepare gives each lane with files its own worktree (ADR-0015 step 5)."""
+
+    OLD_KEYS = {"marble.worktree_receipt", "marble.worktree_pass", "marble.worktree_path",
+                "marble.worktree_branch", "marble.worktree_base_sha",
+                "marble.worktree_attempt_id", "marble.worktree_cleanup"}
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.state, self.marble = self.root / "state", self.root / "marble"
+        self.state.mkdir()
+        self.marble.mkdir()
+        self.made, self.fetched = [], []
+        for patch in (
+            mock.patch.object(prepare, "PASS_DIR", self.root),
+            mock.patch.object(prepare, "CLONE", str(self.state)),
+            mock.patch.object(prepare.wt, "worktree_for", side_effect=self.worktree_for),
+            mock.patch.object(prepare, "git", side_effect=self.fake_git),
+            mock.patch.object(prepare, "done", side_effect=self.record),
+            mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD": "p1/c1.apply",
+                                         "GC_SCRIPT_BEAD_METADATA_MARBLE_CHANGE": "c1"}, clear=False),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def plan(self, files, marble=None):
+        (self.root / "plan.json").write_text(json.dumps({"changes": [
+            {"change_id": "c1", "files": ",".join(files)}]}))
+        return mock.patch.object(prepare, "MARBLE_CLONE", str(marble or self.state))
+
+    def worktree_for(self, bead, base_ref=None, repo=None):
+        self.made.append((bead, str(repo)))
+        return {"path": f"/wt/{bead}", "branch": f"marble/{bead}", "base_sha": "a" * 40,
+                "attempt_id": f"id-{bead}", "cleanup": "not-needed"}
+
+    def fake_git(self, *args, repo=None):
+        if args[0] == "fetch":
+            self.fetched.append(str(repo))
+        return "abc1234"
+
+    def record(self, outcome, summary, metadata=None, root_metadata=None):
+        raise Done(outcome, metadata)
+
+    def prepare(self):
+        with self.assertRaises(Done) as caught:
+            prepare.main()
+        self.assertEqual(caught.exception.outcome, "pass")
+        return caught.exception.metadata
+
+    def test_a_state_change_gets_one_worktree_and_todays_metadata(self):
+        with self.plan(["openclaw.quadlets"], marble=self.marble):
+            meta = self.prepare()
+        self.assertEqual(self.made, [("p1/c1.apply", str(self.state))])
+        self.assertEqual(set(meta), self.OLD_KEYS)
+
+    def test_a_marble_change_works_in_marbles_own_clone(self):
+        with self.plan(["marble/city/assets/x.py"], marble=self.marble):
+            meta = self.prepare()
+        self.assertEqual(self.made, [("p1/c1.apply", str(self.marble))])
+        self.assertEqual(self.fetched, [str(self.marble)])
+        self.assertEqual(set(meta), self.OLD_KEYS)
+
+    def test_a_change_in_both_lanes_gets_a_second_worktree_from_marbles_clone(self):
+        with self.plan(["marble/city/assets/x.py", "openclaw.quadlets"], marble=self.marble):
+            meta = self.prepare()
+        self.assertEqual(self.made, [("p1/c1.apply", str(self.state)),
+                                     ("p1/c1.apply.marble", str(self.marble))])
+        self.assertEqual(self.fetched, [str(self.state), str(self.marble)])
+        self.assertEqual(meta["marble.worktree_path"], "/wt/p1/c1.apply")
+        self.assertEqual(meta["marble.marble_worktree_bead"], "p1/c1.apply.marble")
+        self.assertEqual(meta["marble.marble_worktree_path"], "/wt/p1/c1.apply.marble")
+        self.assertTrue(self.OLD_KEYS < set(meta))
+
+    def test_both_lanes_in_one_clone_fetch_it_once(self):
+        with self.plan(["marble/city/assets/x.py", "openclaw.quadlets"]):
+            self.prepare()
+        self.assertEqual(self.fetched, [str(self.state)])
+        self.assertEqual([repo for _, repo in self.made], [str(self.state)] * 2)
+
+    def test_no_plan_gets_the_state_worktree_as_before(self):
+        with mock.patch.object(prepare, "MARBLE_CLONE", str(self.marble)):
+            meta = self.prepare()
+        self.assertEqual(self.made, [("p1/c1.apply", str(self.state))])
+        self.assertEqual(set(meta), self.OLD_KEYS)
 
 
 class DeployReceiptGuardTest(unittest.TestCase):
