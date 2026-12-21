@@ -580,16 +580,30 @@ class AlternativeJobsTest(unittest.TestCase):
 
 
 class CheckCommandTest(unittest.TestCase):
-    def test_the_repo_is_the_checkout_or_else_marbles_clone(self):
+    def test_the_repo_is_the_checkout_or_else_the_state_clone(self):
         # In the repo the bundle is three levels up; the city copy at
-        # /srv/marble/city/assets/ has none there and reads Marble's clone.
+        # /srv/marble/city/assets/ has none there and reads the state clone.
         # The real checkout is checked in marble/city/state_checks/test_backup_gate.py.
         with tempfile.TemporaryDirectory() as root:
             here = Path(root) / "srv" / "marble" / "city" / "assets" / "backup_gate.py"
-            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone")), Path("/clone"))
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone"), env={}), Path("/clone"))
             (Path(root) / "srv" / backup_gate.BUNDLE).parent.mkdir(parents=True)
             (Path(root) / "srv" / backup_gate.BUNDLE).write_text("")
-            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone")), Path(root) / "srv")
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone"), env={}), Path(root) / "srv")
+
+    def test_marble_state_checkout_names_the_state_checkout(self):
+        # After ADR-0015 step 6 Marble's checkout holds no bundle; the setting
+        # names the state checkout, and one without the bundle is an error.
+        with tempfile.TemporaryDirectory() as root:
+            here = Path(root) / "marble" / "marble" / "city" / "assets" / "backup_gate.py"
+            state = Path(root) / "openclaw-config"
+            state.mkdir()
+            env = {backup_gate.STATE_CHECKOUT: str(state)}
+            with self.assertRaises(ValueError):
+                backup_gate.repo_root(here, clone=Path("/clone"), env=env)
+            (state / backup_gate.BUNDLE).write_text("")
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone"), env=env), state)
+            self.assertEqual(backup_gate.repo_root(here, clone=Path("/clone"), env={}), Path("/clone"))
 
     def test_check_covers_every_migrating_unit(self):
         rows = backup_gate.load()

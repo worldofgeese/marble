@@ -110,6 +110,7 @@ or stale receipt is a refusal.
 """
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -140,13 +141,27 @@ QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network"
                  "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
                  "kube": "-kube.service", "timer": ".timer"}
 UNIT = re.compile(r"^[\w@.-]+\.(service|timer|socket)$")
-# The checkout this file sits in (marble/city/assets/ in the repo); the city
-# copy (/srv/marble/city/assets/) reads Marble's clone instead.
+# The state checkout whose bundle and history `check` reads. In the monorepo it
+# is the checkout this file sits in (the bundle three levels above assets/);
+# MARBLE_STATE_CHECKOUT names one (a checkout of kypris/openclaw-config, as the
+# state checks use it once marble/ lives in kypris/marble); the city copy at
+# /srv/marble/city/assets/ has neither and reads the state clone
+# (MARBLE_STATE_REPO, /srv/marble/openclaw-config), never Marble's own clone.
 CLONE = Path(STATE_REPO.clone)
+STATE_CHECKOUT = "MARBLE_STATE_CHECKOUT"
 
 
-def repo_root(here=Path(__file__).resolve(), clone=CLONE):
-    """The openclaw-config checkout whose bundle and history `check` reads."""
+def repo_root(here=Path(__file__).resolve(), clone=CLONE, env=None):
+    """The state checkout whose bundle and history `check` reads: the one
+    MARBLE_STATE_CHECKOUT names, else the checkout this file sits in, else the
+    state clone. A MARBLE_STATE_CHECKOUT without the bundle is an error."""
+    env = os.environ if env is None else env
+    named = (env.get(STATE_CHECKOUT) or "").strip()
+    if named:
+        root = Path(named).expanduser()
+        if not (root / BUNDLE).is_file():
+            raise ValueError(f"{STATE_CHECKOUT}={named} holds no {BUNDLE}")
+        return root
     if len(here.parents) > 3 and (here.parents[3] / BUNDLE).is_file():
         return here.parents[3]
     return clone

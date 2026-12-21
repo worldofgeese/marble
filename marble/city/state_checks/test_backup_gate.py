@@ -6,8 +6,11 @@ the state repo actually ships, not a memory of them. marble/city/tests/
 test_backup_gate.py runs the same checks on a fixture copy.
 """
 import importlib.util
+import shutil
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from state_checkout import CITY, STATE
 
@@ -44,8 +47,18 @@ class DeterminationTest(unittest.TestCase):
 class RepoRootTest(unittest.TestCase):
     def test_a_city_copy_in_the_checkout_reads_that_checkout(self):
         # The gate finds the checkout by its bundle, three levels above assets/.
-        here = STATE / "marble" / "city" / "assets" / "backup_gate.py"
-        self.assertEqual(backup_gate.repo_root(here, clone=STATE / "no-clone"), STATE)
+        # The state checkout has no marble/ after ADR-0015 step 6, so the copy
+        # is placed in a temporary checkout that holds the real bundle.
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            shutil.copy(STATE / backup_gate.BUNDLE, root / backup_gate.BUNDLE)
+            here = root / "marble" / "city" / "assets" / "backup_gate.py"
+            self.assertEqual(backup_gate.repo_root(here, clone=root / "no-clone", env={}), root)
+
+    def test_marble_state_checkout_names_the_real_checkout(self):
+        here = Path(tempfile.gettempdir()) / "marble" / "marble" / "city" / "assets" / "backup_gate.py"
+        env = {backup_gate.STATE_CHECKOUT: str(STATE)}
+        self.assertEqual(backup_gate.repo_root(here, clone=STATE / "no-clone", env=env), STATE)
 
 
 if __name__ == "__main__":

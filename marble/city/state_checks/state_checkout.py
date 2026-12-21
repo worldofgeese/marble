@@ -7,7 +7,9 @@ That state lives in the state repo (kypris/openclaw-config), not in Marble.
 The checkout is, in this order:
 - the directory that MARBLE_STATE_CHECKOUT names;
 - the monorepo root, three levels above this directory, when it holds
-  openclaw.quadlets (today, before marble/ moves out).
+  openclaw.quadlets: true only in kypris/openclaw-config before ADR-0015
+  step 6 lands `git rm -r marble/` there. In kypris/marble the root holds no
+  bundle, so MARBLE_STATE_CHECKOUT must name a checkout of the state repo.
 
 When neither holds openclaw.quadlets, importing this module fails with
 NoStateCheckout. Every check then errors with the same clear message. A check
