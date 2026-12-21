@@ -6,6 +6,7 @@
 No schedule starts passes any more; the shepherd calls this, and it runs the
 pre-update-pass or post-update-pass order by hand (both are manual orders now,
 their check lines kept as the windows the watchdog and order-check.py read). It refuses:
+- while passes are held (`order-check.py hold`, ADR-0015 step 6);
 - while a pass or request is open (background workflows such as model-rank
   do not count);
 - a pre-update pass outside 22:00-23:00 UTC, or a second one that night;
@@ -44,6 +45,9 @@ def kind_of(bead, name):
 
 def refusal(kind, now, open_now, recent):
     """Why a pass of this kind may not start now, or None."""
+    reason = order_check.held(now)
+    if reason:
+        return f"passes are held ({reason}); order-check.py release ends the hold"
     busy = order_check.foreground(open_now)
     if busy:
         return f"{', '.join(busy)} is open; wait for it"

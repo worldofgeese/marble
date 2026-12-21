@@ -15,6 +15,12 @@ orders, and this check fires one only while no pass or request is open:
         due from <from> to <until> (UTC, HH:MM) on a day when <formula> hasn't
         started since <from>: a pass that comes due during a request starts
         when the request ends, if that is before <until>.
+    order-check.py hold <hours> <reason>
+    order-check.py release
+        hold every pass and request back, for at most HOLD_MAX, and end the
+        hold. For a short window in which no pass may start, such as the move
+        of marble/ to its own repository (ADR-0015 step 6). A hold ends by
+        itself at its time, so a forgotten hold cannot stop Marble for good.
 
 A background workflow (model-rank) never holds a pass or a request back: a long
 one must not eat a scheduled window (bead home-manager-832c.11.17). It yields
@@ -30,6 +36,7 @@ since a check that is broken for good would otherwise hold its order back
 without a word.
 """
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -57,6 +64,10 @@ CHECK_TIMEOUT = 60
 FORGEJO_TIMEOUT = 20
 # A pass window opens and closes on one UTC day.
 HISTORY = timedelta(days=1)
+# The hold (`order-check.py hold`): outside the city tree, on the
+# openclaw_marble_work volume, like suspension-watch.py's state.
+HOLD = Path(os.environ.get("MARBLE_PASS_HOLD") or "/srv/marble/state/pass-hold.json")
+HOLD_MAX = timedelta(hours=12)
 
 
 def created(bead):
@@ -100,6 +111,50 @@ def recent_history(now):
     return history
 
 
+def held(now, path=None):
+    """The reason passes and requests are held back now, or None.
+
+    A hold past its time is no hold. A hold file that cannot be read holds
+    until HOLD_MAX after it was written: a broken hold must neither start a
+    pass in the middle of a move nor stop Marble for good."""
+    path = HOLD if path is None else path
+    try:
+        data = json.loads(path.read_text())
+        until = datetime.fromisoformat(data["until"]).astimezone(timezone.utc)
+        reason = str(data["reason"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        except OSError:
+            return None
+        until, reason = written + HOLD_MAX, f"unreadable hold file {path}"
+    return reason if now < until else None
+
+
+def hold(now, hours, reason, path=None):
+    """Hold passes and requests back for `hours` (at most HOLD_MAX)."""
+    path = HOLD if path is None else path
+    hours = float(hours)
+    if not 0 < hours <= HOLD_MAX.total_seconds() / 3600:
+        raise Broken(f"a hold lasts more than 0 and at most {HOLD_MAX} hours, not {hours}")
+    if not reason.strip():
+        raise Broken("a hold needs a reason")
+    until = now + timedelta(hours=hours)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps({"reason": reason.strip(), "until": until.isoformat(),
+                               "since": now.isoformat()}) + "\n")
+    tmp.replace(path)
+    return until
+
+
+def release(path=None):
+    """End the hold, if there is one."""
+    (HOLD if path is None else path).unlink(missing_ok=True)
+
+
 def foreground(listed):
     """The open workflows a pass or request waits for: not the background ones."""
     return [b["id"] for b, name in listed if name not in BACKGROUND]
@@ -108,6 +163,9 @@ def foreground(listed):
 def background_waits(now=None, listed=None, history=None):
     """Why a background workflow must not start now, or None when it may."""
     now = now or datetime.now(timezone.utc)
+    reason = held(now)
+    if reason:
+        return f"held: {reason}"
     busy = foreground(workflows() if listed is None else listed)
     if busy:
         return f"{', '.join(busy)} is open"
@@ -142,6 +200,18 @@ def self_filed():
 
 def check(argv):
     now = datetime.now(timezone.utc)
+    if argv[:1] == ["hold"] and len(argv) >= 3:
+        until = hold(now, argv[1], " ".join(argv[2:]))
+        print(f"held until {until.isoformat(timespec='minutes')}")
+        return EX_OK
+    if argv == ["release"]:
+        release()
+        print("released")
+        return EX_OK
+    reason = held(now)
+    if reason:
+        print(f"waits: held: {reason}")
+        return EX_REFUSED
     history = recent_history(now)
     busy = foreground(workflows())
     if busy:
@@ -162,7 +232,8 @@ def check(argv):
             print(f"due: request {intake.name(waiting[0][0])}")
             return EX_OK
         return EX_REFUSED
-    raise Broken("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM>, "
+    raise Broken("usage: order-check.py request | pass <formula> <HH:MM> <HH:MM> | "
+                 "hold <hours> <reason> | release, "
                  f"not {' '.join(argv) or 'nothing'}")
 
 

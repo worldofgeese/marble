@@ -39,7 +39,8 @@ class StartPass(unittest.TestCase):
                    mock.patch.object(sp.shepherd, "START_PASS_LEDGER", self.tmp / "start-pass.jsonl"),
                    mock.patch.object(sp, "workflows", lambda include_closed=False, created_after=None:
                                      iter(self.recent if include_closed else self.open)),
-                   mock.patch.object(sp, "run", self.fake_run)]
+                   mock.patch.object(sp, "run", self.fake_run),
+                   mock.patch.object(sp.order_check, "HOLD", self.tmp / "pass-hold.json")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -68,6 +69,13 @@ class StartPass(unittest.TestCase):
         self.open = [(root("ma-1", at("08:00")), "marble-request")]
         self.assertEqual(self.start("post-update", at("09:00")), 1)
         self.open = [(root("ma-2", at("08:00")), "model-rank")]
+        self.assertEqual(self.start("post-update", at("09:00")), 0)
+
+    def test_a_hold_refuses_until_released(self):
+        sp.order_check.hold(at("08:00"), 2, "moving marble/")
+        self.assertEqual(self.start("post-update", at("09:00")), 1)
+        self.assertEqual(self.calls, [])
+        sp.order_check.release()
         self.assertEqual(self.start("post-update", at("09:00")), 0)
 
     def test_the_windows(self):
