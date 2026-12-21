@@ -484,11 +484,23 @@ class PrepareLanesTest(unittest.TestCase):
         self.assertEqual(meta["marble.marble_worktree_path"], "/wt/p1/c1.apply.marble")
         self.assertTrue(self.OLD_KEYS < set(meta))
 
-    def test_both_lanes_in_one_clone_fetch_it_once(self):
-        with self.plan(["marble/city/assets/x.py", "openclaw.quadlets"]):
-            self.prepare()
-        self.assertEqual(self.fetched, [str(self.state)])
-        self.assertEqual([repo for _, repo in self.made], [str(self.state)] * 2)
+    def test_both_lanes_in_one_clone_get_one_worktree_as_before(self):
+        """While Marble's clone is the state clone the lanes are dormant: one
+        worktree from the state clone and today's metadata, whatever the files."""
+        for files in (["marble/city/assets/x.py", "openclaw.quadlets"], ["marble/city/assets/x.py"]):
+            self.made, self.fetched = [], []
+            with self.plan(files):
+                meta = self.prepare()
+            self.assertEqual(self.made, [("p1/c1.apply", str(self.state))])
+            self.assertEqual(self.fetched, [str(self.state)])
+            self.assertEqual(set(meta), self.OLD_KEYS)
+
+    def test_a_broken_plan_gets_the_state_worktree_as_before(self):
+        (self.root / "plan.json").write_text(json.dumps({"changes": ["c1"]}))
+        with mock.patch.object(prepare, "MARBLE_CLONE", str(self.marble)):
+            meta = self.prepare()
+        self.assertEqual(self.made, [("p1/c1.apply", str(self.state))])
+        self.assertEqual(set(meta), self.OLD_KEYS)
 
     def test_no_plan_gets_the_state_worktree_as_before(self):
         with mock.patch.object(prepare, "MARBLE_CLONE", str(self.marble)):

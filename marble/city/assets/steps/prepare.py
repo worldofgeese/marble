@@ -17,11 +17,12 @@ closes itself: `needs` waits for prepare to close, not to pass, and the model
 would otherwise make the change somewhere else (pass ma-e5fhd committed on top
 of a stale worktree, ticket home-manager-832c.11.30).
 
-Two lanes (ADR-0015 step 5): a path under `marble/` is the Marble lane and
-every other path the state lane. A change in one lane gets one worktree under
-its bead, as before: from Marble's clone (MARBLE_SRC_REPO) for the Marble
-lane, from the state clone for the state lane. Until the split both are one
-clone, so nothing changes. A change in both lanes gets a second worktree for
+Two lanes (ADR-0015 step 5), dormant until step 6: while Marble's clone is the
+state clone, every change gets the one state-clone worktree it always got.
+Once they are two clones, a path under `marble/` is the Marble lane and every
+other path the state lane. A change in one lane gets one worktree under its
+bead: from Marble's clone (MARBLE_SRC_REPO) for the Marble lane, from the
+state clone for the state lane. A change in both lanes gets a second worktree for
 its Marble side, from Marble's clone under the bead `<bead>.marble`, and the
 `marble.marble_worktree_*` metadata names it; the state side keeps the usual
 `marble.worktree_*` keys.
@@ -37,7 +38,8 @@ from _common import PASS_DIR, done  # noqa: E402
 import limits  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC, same_clone  # noqa: E402
+from marble_core.adapters.state_repo import (  # noqa: E402
+    LOCATION as STATE_REPO, MARBLE_SRC, lanes_split, same_clone)
 from marble_core.domain import lanes  # noqa: E402
 CLONE = STATE_REPO.clone
 MARBLE_CLONE = MARBLE_SRC
@@ -64,12 +66,12 @@ def change_lanes():
     try:
         changes = json.loads((PASS_DIR / "plan.json").read_text())["changes"]
         change = next(c for c in changes if c.get("change_id") == cid)
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        files = change.get("files") or ""
+        if isinstance(files, str):
+            files = files.split(",")
+        return lanes.split([f for f in files if isinstance(f, str)])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
         return {}
-    files = change.get("files") or ""
-    if isinstance(files, str):
-        files = files.split(",")
-    return lanes.split(f for f in files if isinstance(f, str))
 
 
 def lane_clone(name):
@@ -80,10 +82,14 @@ def lane_clone(name):
 def plan_worktrees(bead, split):
     """[(bead, lane, clone)]: the worktrees this change needs, its own bead first.
 
-    One lane: one worktree under the bead. Both lanes: the state side under the
+    One clone for both lanes (until ADR-0015 step 6): the one state-clone
+    worktree under the bead, whatever the files. One lane: one worktree under
+    the bead. Both lanes: the state side under the
     bead (its metadata keys are the ones every step reads), and the Marble side
     under `<bead>.marble`.
     """
+    if not lanes_split(CLONE, MARBLE_CLONE):
+        return [(bead, lanes.STATE, CLONE)]
     if len(split) == 2:
         return [(bead, lanes.STATE, lane_clone(lanes.STATE)),
                 (wt.marble_lane_bead(bead), lanes.MARBLE, lane_clone(lanes.MARBLE))]
@@ -147,7 +153,7 @@ def main():
     record_limits()
     bead = (os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_WORKTREE_BEAD")
             or os.environ.get("GC_SCRIPT_BEAD_ID") or os.environ.get("MARBLE_PASS") or "manual")
-    plan = plan_worktrees(bead, change_lanes())
+    plan = plan_worktrees(bead, change_lanes() if lanes_split(CLONE, MARBLE_CLONE) else {})
     receipts = []
     try:
         fetched = []
