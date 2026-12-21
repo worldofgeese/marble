@@ -642,6 +642,27 @@ class StallHandoffTest(unittest.TestCase):
         self.assertIn("still matches its native receipt", note)
         self.assertNotIn("model-stalled", note)
 
+    def test_stall_watch_checks_the_marble_sides_receipt_too(self):
+        receipt = json.loads((self.pass_dir / "worktrees" / "m1.apply.json").read_text())
+        marble = {**receipt, "bead_id": "m1.apply.marble", "path": str(self.root / "marble-wt")}
+        (self.pass_dir / "worktrees" / "m1.apply.marble.json").write_text(json.dumps(marble))
+        self.step["metadata"]["marble.marble_worktree_bead"] = "m1.apply.marble"
+        calls = []
+        fake = SimpleNamespace(read_receipt=wt.read_receipt,
+                               verify_identity=lambda r, **k: calls.append(("identity", k["bead_id"])),
+                               verify=lambda receipt, **k: calls.append(("verify", receipt["bead_id"])))
+        with mock.patch.dict(sys.modules, {"native_worktree": fake}):
+            notes = self.end()
+        self.assertEqual(calls, [("identity", "m1.apply"), ("verify", "m1.apply"),
+                                 ("identity", "m1.apply.marble"), ("verify", "m1.apply.marble")])
+        note = next(a.removeprefix("marble.notes=") for c in notes for a in c[0] if isinstance(a, str) and a.startswith("marble.notes="))
+        self.assertIn("still match their native receipts", note)
+        (self.pass_dir / "worktrees" / "m1.apply.marble.json").unlink()
+        with mock.patch.dict(sys.modules, {"native_worktree": fake}):
+            notes = self.end()
+        note = next(a.removeprefix("marble.notes=") for c in notes for a in c[0] if isinstance(a, str) and a.startswith("marble.notes="))
+        self.assertIn("could not be verified", note)
+
     def test_missing_receipt_is_not_a_model_failure(self):
         (self.pass_dir / "worktrees" / "m1.apply.json").unlink()
         notes = self.end()

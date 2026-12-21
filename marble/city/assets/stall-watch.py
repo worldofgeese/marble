@@ -78,7 +78,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
 import unit_claims  # noqa: E402
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
 from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
 ORDER_TIMEOUT = 120  # orders/stall-watch.toml timeout: every call below shares it
@@ -268,6 +268,15 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
             verify_identity(receipt, bead_id=receipt_bead, repo=repo)
             verify(receipt=receipt, repo=repo)
             undo = f"The worktree {receipt['path']} still matches its native receipt; no file was removed"
+            # A change in both lanes once Marble's clone is its own (ADR-0015
+            # step 5) also has the Marble side's worktree: check it the same way.
+            marble_bead = step["metadata"].get("marble.marble_worktree_bead")
+            if marble_bead:
+                marble = read_receipt(marble_bead, pass_dir=pass_dir)
+                verify_identity(marble, bead_id=marble_bead, repo=MARBLE_SRC)
+                verify(receipt=marble, repo=MARBLE_SRC)
+                undo = (f"The worktrees {receipt['path']} and {marble['path']} still match their "
+                        "native receipts; no file was removed")
         except Exception as e:
             # A missing or unreadable receipt is a handoff problem, not proof
             # that the model stalled. Preserve the worktree and say so.
