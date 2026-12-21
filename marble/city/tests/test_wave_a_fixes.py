@@ -52,7 +52,7 @@ class WaveAFixesTests(unittest.TestCase):
         self.assertEqual(parsed["nvidia"], ["nvidia/nemotron"])
 
     def test_watchdog_quotes_latest_failure_reason(self):
-        wd = _load("marble_watchdog", "marble/marble-watchdog.py")
+        wd = _load("marble_watchdog", "host/marble-watchdog.py")
         now = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc)
         roots = [
             {

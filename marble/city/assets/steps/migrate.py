@@ -3,7 +3,7 @@
 A migration moves a PostgreSQL database to a new major. The maintainer's apply
 commits it in `openclaw.quadlets`: the database unit's `Image=` names the new
 major and its data `Volume=` names a new volume, with nothing else changed.
-The stages then work on the host through `marble/db-backup.py`:
+The stages then work on the host through `host/db-backup.py`:
 
     migrate-backup    a fresh logical backup of every database, and a
                       readback of this database's artifacts (`verify`)
@@ -37,7 +37,7 @@ import backup_gate  # noqa: E402
 import time_budget  # noqa: E402
 
 QUADLETS = "openclaw.quadlets"
-DB_BACKUP = "python3 ~/.local/share/openclaw-host/current/marble/db-backup.py"
+DB_BACKUP = "python3 ~/.local/share/openclaw-host/current/host/db-backup.py"
 FLOATING_TAGS = frozenset({"", "latest", "stable", "alpine"})
 DEPENDS = ("Requires", "BindsTo", "Wants", "After")
 VOLUME_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -199,7 +199,7 @@ def on_main(cid, git):
 
 
 def host_json(args, timeout):
-    """Run marble/db-backup.py on the host; (receipt or None, error text)."""
+    """Run host/db-backup.py on the host; (receipt or None, error text)."""
     proc = host(f"{DB_BACKUP} {' '.join(shlex.quote(a) for a in args)}", timeout=timeout)
     out = proc.stdout.decode("utf-8", "replace").strip().splitlines()
     err = proc.stderr.decode("utf-8", "replace").strip()

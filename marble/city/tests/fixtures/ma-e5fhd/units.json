@@ -147,7 +147,7 @@
     "auto_update": null,
     "environment_files": [],
     "files": [
-      "marble/db-backup.py"
+      "host/db-backup.py"
     ],
     "health_cmd": false,
     "image": null,
@@ -391,7 +391,7 @@
     "auto_update": null,
     "environment_files": [],
     "files": [
-      "marble/marble-watchdog.py"
+      "host/marble-watchdog.py"
     ],
     "health_cmd": false,
     "image": null,

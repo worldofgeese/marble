@@ -86,7 +86,7 @@ class RealStackTest(unittest.TestCase):
         self.assertNotIn("shared.env", self.units["blot.service"]["files"])
 
     def test_a_script_a_host_unit_starts_is_a_file_it_reads(self):
-        self.assertEqual(self.units["db-logical-backup.service"]["files"], ["marble/db-backup.py"])
+        self.assertEqual(self.units["db-logical-backup.service"]["files"], ["host/db-backup.py"])
 
     def test_every_systemd_user_unit_file_is_in_the_map(self):
         for path in sorted((REPO / "systemd" / "user").iterdir()):

@@ -16,7 +16,7 @@ the change is the clone's commits that origin/main lacks. The two steps:
    this pass and change, so a model session that outlived its pass can't
    slip a commit in);
 2. pushes to main as Marble and deploys over SSH: fast-forwards the live
-   ~/openclaw-config, pins the commit the host units run (marble/host-pin.sh,
+   ~/openclaw-config, pins the commit the host units run (host/host-pin.sh,
    read from the commit, writes ~/.local/share/openclaw-host/current), runs the
    drift check, installs the bundle, removes the
    installed units that the bundle no longer holds (`quadlet-drift.py --prune`),
@@ -82,12 +82,12 @@ CLONE = "/srv/marble/openclaw-config"
 # home-manager-832c.11.14).
 STACK_NAME = "openclaw-config"
 # Host units run a pinned copy of one commit, ~/.local/share/openclaw-host/
-# current/ (a symlink to <sha>/), written by marble/host-pin.sh on every deploy
+# current/ (a symlink to <sha>/), written by host/host-pin.sh on every deploy
 # (bead home-manager-832c.11.18). A path under it is still a stack path.
 PIN_NAME = "openclaw-host"
 # The pin step of the host script. It reads the script from the commit, not
 # from the working tree; an undo to a commit without it pins nothing.
-PIN_STEP = "git show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
+PIN_STEP = "git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 # Single source of truth for ALWAYS_ALLOWED shared with checks/classify.py (home-manager-832c.6.7.1).
 # Post-commit guard_violations stays in deploy.py because it inspects the committed diff
@@ -711,7 +711,7 @@ def deploy(paths, units, sha=None):
     if proc.returncode == 11:
         return f"the drift check shows units another agent changed: {clip(err, 200, tail=True)}"
     if proc.returncode == 14:
-        return f"pinning the pulled commit for the host units (marble/host-pin.sh) failed: {err}"
+        return f"pinning the pulled commit for the host units (host/host-pin.sh) failed: {err}"
     if proc.returncode != 0:
         return f"the install failed (exit {proc.returncode}): {err}"
     if any(p.startswith("marble/city/") for p in paths):

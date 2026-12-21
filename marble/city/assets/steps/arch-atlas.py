@@ -52,7 +52,7 @@ def render_atlas(fleet_data=None, generated_at=None):
                 lines.append(f"- `{ex.get('host', ex.get('name', 'unknown'))}` ({ex.get('os', '')}): {ex.get('reason', 'excluded')}")
     lines.append("")
     lines.append("## 15-Minute Rebuild Pointers")
-    lines.append("- **loving-kypris**: `worldofgeese/den` + `kypris/openclaw-config` (`./marble/host-pin.sh HEAD` + `city-apply.sh`)")
+    lines.append("- **loving-kypris**: `worldofgeese/den` + `kypris/openclaw-config` (`./host/host-pin.sh HEAD` + `city-apply.sh`)")
     lines.append("- **paphos**: Forgejo backups + `kypris/marble-jsonl-archive`")
     lines.append("- **mother**: Synology DSM compose stack at `/var/services/homes/taohansen/docker/docker-compose.yml`")
     return "\n".join(lines) + "\n"

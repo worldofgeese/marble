@@ -297,7 +297,7 @@ class GuardMessageTest(unittest.TestCase):
             ["D\tmarble/city/tests/test_deploy.py"], [],
             ["marble/city/tests/test_deploy.py"]),
         "deleted-watchdog": (
-            ["D\tmarble/marble-watchdog.py"], [], ["marble/marble-watchdog.py"]),
+            ["D\thost/marble-watchdog.py"], [], ["host/marble-watchdog.py"]),
         "removed-health-check": (
             ["M\topenclaw.quadlets"], ["-HealthCmd=/bin/true", "+HealthCmd="],
             ["openclaw.quadlets"]),
@@ -333,7 +333,7 @@ class GuardMessageTest(unittest.TestCase):
 
     def test_deleted_watchdog_file(self):
         self.assertEqual(self.guard(*self.DIFFS["deleted-watchdog"]),
-                         ["deletes the watchdog's marble/marble-watchdog.py"])
+                         ["deletes the watchdog's host/marble-watchdog.py"])
 
     def test_removed_health_check(self):
         self.assertEqual(self.guard(*self.DIFFS["removed-health-check"]),
@@ -460,10 +460,10 @@ class ReadingMapTest(unittest.TestCase):
                           "seekarr.service", "spacebot.service"])
 
     def test_a_script_a_host_unit_starts_maps_to_that_unit(self):
-        self.assertEqual(deploy.units_reading(["marble/db-backup.py"]),
+        self.assertEqual(deploy.units_reading(["host/db-backup.py"]),
                          ["db-logical-backup.service", "db-restore-test.service"])
         self.assertEqual(deploy.units_reading(["garage/update-image.sh"]), ["garage-image-update.service"])
-        self.assertEqual(deploy.units_reading(["marble/marble-upgrade.py"]), [],
+        self.assertEqual(deploy.units_reading(["host/marble-upgrade.py"]), [],
                          "an instance template has no unit to act on without an instance")
 
     def test_a_changed_unit_file_maps_to_its_own_unit(self):
@@ -478,7 +478,7 @@ class ReadingMapTest(unittest.TestCase):
         # all it needs, and it must not become a unit called "service".
         paths = ["systemd/user/service.d/10-fleet-alert.conf",
                  "systemd/user/fleet-alert@.service.d/10-fleet-alert.conf",
-                 "marble/unit-alert.py"]
+                 "host/unit-alert.py"]
         self.assertEqual(deploy.units_reading(paths), [])
         self.assertEqual(deploy.restart_units(paths, []), [])
         self.assertNotIn("service", deploy.unit_map())

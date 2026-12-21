@@ -15,7 +15,7 @@ post-update pass, after factory-build.
    checkout without installing it, and starts marble-upgrade@<pass>.service
    on the host. That unit waits for this pass to end, installs the bundle,
    restarts the factory on the new image, and goes back to the previous one
-   when the new factory fails its health check (marble/marble-upgrade.py).
+   when the new factory fails its health check (host/marble-upgrade.py).
 
 A failed pre-publication rehearsal no longer drops the commit or the new image:
 transient failures are left for the formula's native retry, and the next pass
@@ -567,7 +567,7 @@ def main():
     meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}
     try:
-        ff = host("cd ~/openclaw-config && git pull -q --ff-only </dev/null && git show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null", timeout=120)
+        ff = host("cd ~/openclaw-config && git pull -q --ff-only </dev/null && git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null", timeout=120)
         ff_failed = ff.returncode != 0
     except subprocess.TimeoutExpired:
         ff_failed = True

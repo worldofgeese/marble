@@ -3,42 +3,42 @@
     "base_commit": "3e8d241",
     "captured": "before the prefactor: deploy.deploy()/deploy.check() with host() stubbed, guard_violations() with git() stubbed",
     "consumer": "marble/city/tests/test_deploy.py",
-    "updated": "re-captured for home-manager-832c.5.2: every unit that reads a changed file is restarted, oneshots are started once, timers are left alone; home-manager-832c.11.28.3.2: the drift report is held in a shell variable, not /tmp/marble-drift.$$; home-manager-832c.11.18: every deploy pins the pulled commit for the host units (marble/host-pin.sh) right after the fast-forward"
+    "updated": "re-captured for home-manager-832c.5.2: every unit that reads a changed file is restarted, oneshots are started once, timers are left alone; home-manager-832c.11.28.3.2: the drift report is held in a shell variable, not /tmp/marble-drift.$$; home-manager-832c.11.18: every deploy pins the pulled commit for the host units (host/host-pin.sh) right after the fast-forward"
   },
   "cases": {
     "bind-mount-config-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\necho 'restart radicale.service: calendar/radicale-config (reads a changed file)'\nset --\nfor u in radicale.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\necho 'restart radicale.service: calendar/radicale-config (reads a changed file)'\nset --\nfor u in radicale.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
       ],
       "error": null
     },
     "city-only-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
       ],
       "error": null
     },
     "docs-only-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
       ],
       "error": null
     },
     "quadlet-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\n[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart calino.service: calendar/Caddyfile (reads a changed file)'\necho 'restart radicale.service (named by the change, and the bundle or a unit file changed)'\nset --\nfor u in calino.service radicale.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\n[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart calino.service: calendar/Caddyfile (reads a changed file)'\necho 'restart radicale.service (named by the change, and the bundle or a unit file changed)'\nset --\nfor u in calino.service radicale.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
       ],
       "error": null
     },
     "quadlet-change-no-units": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\n[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\n[ $d -eq 0 ] || { printf '%s\\n' \"$drift\"; exit 11; }\npodman quadlet install openclaw.quadlets --replace </dev/null >/dev/null || exit 12\n./quadlet-drift.py --prune </dev/null >/dev/null || exit 12\nsystemctl --user daemon-reload || exit 12"
       ],
       "error": null
     },
     "systemd-user-change": {
       "calls": [
-        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:marble/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\ninstall -D -m 644 systemd/user/openclaw-foo.service ~/.config/systemd/user/openclaw-foo.service || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart openclaw-foo.service: systemd/user/openclaw-foo.service (reads a changed file)'\nset --\nfor u in openclaw-foo.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
+        "set -u\ncd ~/openclaw-config\ndrift=$(./quadlet-drift.py </dev/null 2>&1); d=$?\ngit pull -q --ff-only || exit 10\ngit show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14\ninstall -D -m 644 systemd/user/openclaw-foo.service ~/.config/systemd/user/openclaw-foo.service || exit 12\nsystemctl --user daemon-reload || exit 12\necho 'restart openclaw-foo.service: systemd/user/openclaw-foo.service (reads a changed file)'\nset --\nfor u in openclaw-foo.service; do\n  [ \"$(systemctl --user show -P LoadState -- \"$u\")\" = not-found ] || set -- \"$@\" \"$u\"\ndone\n[ $# -eq 0 ] || systemctl --user restart -- \"$@\" || exit 13"
       ],
       "error": null
     }
@@ -50,7 +50,7 @@
       "deletes the test marble/city/tests/test_deploy.py"
     ],
     "deleted-watchdog": [
-      "deletes the watchdog's marble/marble-watchdog.py"
+      "deletes the watchdog's host/marble-watchdog.py"
     ],
     "file-outside-change": [
       "other/thing.txt is not one of the change's files"

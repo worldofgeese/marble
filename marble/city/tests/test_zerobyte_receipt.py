@@ -23,7 +23,7 @@ spec.loader.exec_module(zerobyte)
 
 # The host dump script: the receipt's artifact set must name what it writes.
 spec = importlib.util.spec_from_file_location(
-    "db_backup_receipt", Path(__file__).resolve().parents[2] / "db-backup.py")
+    "db_backup_receipt", Path(__file__).resolve().parents[3] / "host" / "db-backup.py")
 db_backup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(db_backup)
 

@@ -148,7 +148,7 @@ MAX_CHANGES = 3
 # False again to refuse every migration while a stage is broken.
 MIGRATION_STAGES_BUILT = True
 # The databases marble-migration moves: PostgreSQL servers, which it copies into a
-# new volume with pg_dump and pg_restore (marble/db-backup.py cutover). It has no
+# new volume with pg_dump and pg_restore (host/db-backup.py cutover). It has no
 # copy for Redis yet, so a Redis image does not move.
 MIGRATING_DATABASES = ("postgres", "timescale")
 CLASSES = {"docs", "config", "security", "secret", "suppression", "restart", "hold",

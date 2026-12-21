@@ -99,7 +99,7 @@ stays the authority.
 The restore test (bead home-manager-832c.8.8.2.1). A unit whose data the
 logical dumps carry (a row listing the Zerobyte volume DUMP_VOLUME) also needs
 the nightly restore-test receipt, openclaw_db_logical_backups/restore-proof.json
-(db-restore-test.timer, 04:20 UTC, marble/db-backup.py restore-test), to be ok
+(db-restore-test.timer, 04:20 UTC, host/db-backup.py restore-test), to be ok
 and no older than RESTORE_MAX_AGE (7 d, the restore-proof freshness SLO). A
 fresh Zerobyte copy of a dump that does not restore proves nothing. The marble
 container does not mount that volume; restore_receipt() reads the one file
@@ -156,7 +156,7 @@ REPO = repo_root()
 # bounds the whole of `check` at 35 s (checks/classify.py GATE_TIMEOUT).
 FETCH_TIMEOUT = 10
 
-# The nightly restore test's receipt (marble/db-backup.py PROOF, format 2).
+# The nightly restore test's receipt (host/db-backup.py PROOF, format 2).
 RESTORE_VOLUME = "openclaw_db_logical_backups"
 RESTORE_FILE = "restore-proof.json"
 RESTORE_PATH = f"{RESTORE_VOLUME}/{RESTORE_FILE}"
