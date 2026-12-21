@@ -497,6 +497,10 @@ class RehearsalExclusionTest(StubRehearsal):
         "./passes/*",
         "*/.beads/dolt/server.log",
         "*/.beads/dolt/proxy.log",
+        # Rotated logs: proxy.log.1 of 2.6 and 1.6 GB (2026-12-11) pushed the copy
+        # over its limit in pass gcg-507905.
+        "*/.beads/dolt/server.log.*",
+        "*/.beads/dolt/proxy.log.*",
         "./city/.gc/runtime/session-reconciler-trace",
         "./city/.gc/runtime/core.control-dispatcher-trace.log",
         "./city/.gc/runtime/packs",
@@ -545,6 +549,8 @@ class RehearsalExclusionTest(StubRehearsal):
                  ("work", "openclaw-config/.beads/dolt/server.log"),
                  ("work", "mother-stack/.beads/dolt/proxy.log"),
                  ("work", "mother-stack/.beads/dolt/server.log"),
+                 ("work", "openclaw-config/.beads/dolt/proxy.log.1"),
+                 ("work", "mother-stack/.beads/dolt/server.log.1"),
                  ("work", "mother-stack/.dolt-backup/payload")]
         for exclude in self.WORK_EXCLUDED:
             if exclude.startswith("*"):
@@ -594,6 +600,8 @@ class RehearsalExclusionTest(StubRehearsal):
                  ("work", "openclaw-config/.beads/dolt/server.log"),
                     ("work", "mother-stack/.beads/dolt/proxy.log"),
                     ("work", "mother-stack/.beads/dolt/server.log"),
+                    ("work", "openclaw-config/.beads/dolt/proxy.log.1"),
+                    ("work", "mother-stack/.beads/dolt/server.log.1"),
                     ("work", "mother-stack/.dolt-backup/payload")]
         for exclude in self.WORK_EXCLUDED:
             if exclude.startswith("*"):
