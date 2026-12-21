@@ -143,9 +143,10 @@ class StepCase(unittest.TestCase):
                 self.reset_calls.append(args)
             return ""
 
-        def deployer(paths, units):
+        def deployer(paths, source, sha):
+            # The Marble lane's city apply (ADR-0015 step 5): no host script.
             self.events.append("deploy")
-            self.deploy_calls.append((paths, units))
+            self.deploy_calls.append((paths, str(source)))
             return "stub deploy failed" if fail_on == "deploy" else None
 
         def claimer():
@@ -155,7 +156,9 @@ class StepCase(unittest.TestCase):
                 mock.patch.object(factory_packs, "upstream_head", side_effect=upstream), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
                 mock.patch.object(factory_packs, "git", side_effect=git), \
-                mock.patch.object(factory_packs.deploy, "deploy", side_effect=deployer), \
+                mock.patch.object(factory_packs.deploy, "marble_city_apply", side_effect=deployer), \
+                mock.patch.object(factory_packs.deploy, "deploy",
+                                  side_effect=AssertionError("the state lane's deploy ran")), \
                 mock.patch.object(factory_packs.deploy, "live_claims", side_effect=claimer):
             try:
                 factory_packs.main()
@@ -321,7 +324,7 @@ class CommitTest(StepCase):
         self.assertIn(f"Marble-Change: {factory_packs.PASS}/factory-packs", args)
         self.assertEqual([a for a in args if a in factory_packs.COMMIT_FILES], list(factory_packs.COMMIT_FILES))
         self.assertEqual(self.push_calls, [("push", "-q", "origin", "HEAD:main")])
-        self.assertEqual(self.deploy_calls, [(list(factory_packs.COMMIT_FILES), [])])
+        self.assertEqual([paths for paths, _ in self.deploy_calls], [list(factory_packs.COMMIT_FILES)])
         self.assertLess(self.events.index("git push"), self.events.index("deploy"))
         self.assertNotIn("not pushed", result.summary)
         self.assertIn("city-apply.sh", result.summary)
@@ -394,6 +397,7 @@ class PushedThenDeployFailsTest(StepCase):
         def upgrade(city):
             (Path(city) / "packs.lock").write_text(f"schema = 1\n# {NEW_GC} {NEW_PACKS}\n")
 
+        applied = []
         env = {"GC_SCRIPT_BEAD_METADATA_MARBLE_KIND": "pre-update",
                "GIT_AUTHOR_NAME": "Marble", "GIT_AUTHOR_EMAIL": "m@m",
                "GIT_COMMITTER_NAME": "Marble", "GIT_COMMITTER_EMAIL": "m@m"}
@@ -402,7 +406,11 @@ class PushedThenDeployFailsTest(StepCase):
                                   side_effect=lambda repo: NEW_GC if repo == factory_packs.SOURCES["gascity"]
                                   else NEW_PACKS), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
-                mock.patch.object(factory_packs.deploy, "deploy", return_value="city-apply.sh failed"), \
+                mock.patch.object(factory_packs.deploy, "city_apply",
+                                  side_effect=lambda source, sha: applied.append((str(source), sha))
+                                  or "city-apply.sh failed"), \
+                mock.patch.object(factory_packs.deploy, "host",
+                                  side_effect=AssertionError("the host script ran")), \
                 mock.patch.object(factory_packs.deploy, "live_claims", return_value=(set(), set())):
             with self.assertRaises(StubbedDone) as caught:
                 factory_packs.main()
@@ -412,6 +420,10 @@ class PushedThenDeployFailsTest(StepCase):
         self.assertEqual(result.outcome, "fail")
         self.assertIn(f"pushed {pushed} to main, but the deploy failed: city-apply.sh failed", result.summary)
         self.assertNotIn("back at its pre-step files", result.summary)
+        # The city is applied from the pushed commit in Marble's own worktree,
+        # not from deploy.WORKTREE, the state side's (the bug ADR-0015 step 5 fixed).
+        self.assertEqual([sha for _, sha in applied], [pushed])
+        self.assertNotEqual(applied[0][0], str(factory_packs.deploy.WORKTREE))
         self.assertEqual(result.metadata["marble.commit"], pushed)
         self.assertEqual(self.head("HEAD"), pushed, "the clone was not reset")
         self.assertEqual(self.head("origin/main"), pushed)
