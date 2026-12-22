@@ -12,15 +12,9 @@ import subprocess
 import sys
 import time
 
-# These are the reviewed production plugin files. The NAS checkout can still
-# contain the preceding release while the server, archive and node run the
-# reviewed files. Only these two exact reference generations are accepted.
+# Reviewed production plugin files, also recorded in the NAS reference copy.
 APPROVED = ('7e388380b13328f10e83c93a282889f1e2d471abb0f3b8cb2dafce34623537ac',
             'c277e65c38c9993ef95e65dcff75196159ef74cf608a96dababf8b75c9a67084')
-PREVIOUS_REFERENCE = ('b413da44174122ba29de7a2a3e76034e76aa7360bfa5c8ea4503bdd2856c4bdb',
-                      'fda474c7739a0b406193bf7724204aeaefe1aa8d802f534413063bc7f9bc26ef')
-
-
 def plugin_hashes_match(rows):
     if len(rows) != 5 or any(len(row) != 4 for row in rows):
         return False
@@ -28,8 +22,7 @@ def plugin_hashes_match(rows):
         reference, server, archive, node = row
         if index in (2, 3):
             policy_index = index - 2
-            if reference not in (PREVIOUS_REFERENCE[policy_index], APPROVED[policy_index]) \
-                    or not server == archive == node == APPROVED[policy_index]:
+            if not reference == server == archive == node == APPROVED[policy_index]:
                 return False
         elif len(set(row)) != 1:
             return False

@@ -11,14 +11,10 @@ spec.loader.exec_module(probe)
 class PluginHashesTest(unittest.TestCase):
     def setUp(self):
         self.rows = [["same"] * 4 for _ in range(5)]
-        for i, (old, new) in enumerate(zip(probe.PREVIOUS_REFERENCE, probe.APPROVED), 2):
-            self.rows[i] = [old, new, new, new]
+        for i, new in enumerate(probe.APPROVED, 2):
+            self.rows[i] = [new] * 4
 
-    def test_exact_reviewed_release_with_previous_reference(self):
-        self.assertTrue(probe.plugin_hashes_match(self.rows))
-
-    def test_updated_reference(self):
-        self.rows[2][0] = probe.APPROVED[0]
+    def test_exact_reviewed_release(self):
         self.assertTrue(probe.plugin_hashes_match(self.rows))
 
     def test_unknown_reference_rejected(self):
