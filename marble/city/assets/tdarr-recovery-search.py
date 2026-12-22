@@ -130,7 +130,8 @@ def prepare_second():
         result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
                                 capture_output=True, text=True, timeout=220)
         status = result.stdout.strip()
-        if result.returncode or status not in {"replacement-proposal-ready", "no-new-qualified-release",
+        if result.returncode or status not in {"replacement-proposal-ready", "replacement-grant-invalid",
+                                               "replacement-authorized-awaiting-route", "no-new-qualified-release",
                                                "second-replacement-needs-reconciliation", "waiting-for-idle"}:
             status = "proposal-unavailable"
     except (OSError, subprocess.SubprocessError):
