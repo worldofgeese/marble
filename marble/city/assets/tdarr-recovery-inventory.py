@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Refresh the read-only NAS recovery census and retain its public counts."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ ORDER_TIMEOUT = 960
 
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
 CENSUS = '$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/tdarr/acquisition/run_recovery_inventory.py'
-REMOTE = (f'timeout --kill-after=5 900 python3 -B "{CENSUS}" '
+REMOTE = (f'timeout --kill-after=5 7200 python3 -B "{CENSUS}" '
           f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions')
 PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'
 PROBE = (f'timeout --kill-after=5 140 python3 -B "{PROBE_SCRIPT}" '
@@ -68,7 +69,7 @@ def main():
         raise ValueError("unexpected arguments")
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              "mother", PROBE if probing else INTAKE if intake else REMOTE],
-                            capture_output=True, text=True, timeout=160 if probing or intake else 925)
+                            capture_output=True, text=True, timeout=160 if probing or intake else 7225)
     if result.returncode:
         raise ValueError("NAS census failed")
     data = json.loads(result.stdout)
@@ -107,11 +108,49 @@ def main():
     print(json.dumps(data, sort_keys=True))
 
 
-if __name__ == "__main__":
-    from workflows import deadline
-    deadline(ORDER_TIMEOUT)
+def dispatch():
+    """Keep the long NAS scan outside the scheduler's order deadline."""
+    with STATE.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "census-active"
+        subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()),
+                          "--worker", str(lock.fileno())],
+                         pass_fds=(lock.fileno(),), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        return "census-started"
+
+
+def worker(fd):
+    if not os.path.samestat(os.fstat(fd), STATE.with_suffix(".lock").stat()):
+        raise ValueError("invalid census lock")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    state = STATE.with_suffix(".worker.json")
+    import time
+    write_state(state, dict(status="running", at=int(time.time())))
     try:
         main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        write_state(state, dict(status="failed", at=int(time.time()), error_type=type(error).__name__))
+        raise
+    write_state(state, dict(status="completed", at=int(time.time())))
+
+
+if __name__ == "__main__":
+    from workflows import deadline
+    try:
+        if len(sys.argv) == 3 and sys.argv[1] == "--worker":
+            fd = int(sys.argv[2])
+            sys.argv = sys.argv[:1]
+            worker(fd)
+        elif not sys.argv[1:]:
+            deadline(ORDER_TIMEOUT)
+            print(dispatch())
+        else:
+            deadline(ORDER_TIMEOUT)
+            main()
     except (OSError, ValueError, subprocess.SubprocessError):
         print("tdarr recovery inventory unavailable; previous observation retained", file=sys.stderr)
         sys.exit(1)
