@@ -19,7 +19,7 @@ INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
 ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/"
               "tdarr/acquisition/recovery_search_status.py")
 OUTCOMES = {"waiting-for-storage", "waiting-for-idle", "active-operation", "allowance-or-active-operation", "preflight-budget-exhausted", "no-eligible-item",
-            "unknown", "blocked", "no-acceptable-release", "backup-required"}
+            "unknown", "blocked", "no-acceptable-release", "backup-required", "fingerprint-pending"}
 
 
 def run(inspect=False, seconds=3500):
@@ -89,13 +89,16 @@ def discover_window(lock_fd=None):
         except BlockingIOError:
             return {"outcome": "search-cycle-active"}
         outcome = None
-        while deadline - time.monotonic() >= 625:
-            outcome = run(seconds=600)
+        while deadline - time.monotonic() >= 1125:
+            outcome = run(seconds=1100)
             saved = save(outcome)
             try:
                 accounting()
             except (OSError, ValueError, subprocess.SubprocessError):
                 print("tdarr search accounting unavailable; previous observation retained", file=sys.stderr)
+            if outcome == "fingerprint-pending":
+                time.sleep(15)
+                continue
             if outcome not in ("no-acceptable-release", "backup-required", "blocked", "preflight-budget-exhausted"):
                 break
         if outcome is None:
