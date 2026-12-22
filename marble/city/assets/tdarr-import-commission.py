@@ -16,6 +16,7 @@ STATUSES = {
     "prepared-one", "imports-held", "no-eligible-import", "queued-one", "postcheck-complete",
     "waiting-for-stage", "stage-requires-reconciliation", "waiting-for-verification-retry",
     "native-submitted", "technical-check-complete",
+    "discovery-submitted", "waiting-for-discovery",
     "renewed-one", "waiting-for-idle", "quarantine-requires-review",
 }
 
