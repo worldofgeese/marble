@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ORDER_TIMEOUT = 3700
@@ -149,8 +150,12 @@ def worker_window(fd):
     worker = STATE.with_suffix(".worker.json")
     write_state(worker, {"status": "running", "at": int(time.time())})
     try:
-        prepare_second()
-        result = discover_window(fd)
+        proposal = threading.Thread(target=prepare_second, daemon=True)
+        proposal.start()
+        try:
+            result = discover_window(fd)
+        finally:
+            proposal.join(timeout=225)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         failure = {"status": "failed", "at": int(time.time()), "error_type": type(error).__name__}
         write_state(worker, failure)
