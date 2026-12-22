@@ -12,6 +12,29 @@ import subprocess
 import sys
 import time
 
+# These are the reviewed production plugin files. The NAS checkout can still
+# contain the preceding release while the server, archive and node run the
+# reviewed files. Only these two exact reference generations are accepted.
+APPROVED = ('7e388380b13328f10e83c93a282889f1e2d471abb0f3b8cb2dafce34623537ac',
+            'c277e65c38c9993ef95e65dcff75196159ef74cf608a96dababf8b75c9a67084')
+PREVIOUS_REFERENCE = ('b413da44174122ba29de7a2a3e76034e76aa7360bfa5c8ea4503bdd2856c4bdb',
+                      'fda474c7739a0b406193bf7724204aeaefe1aa8d802f534413063bc7f9bc26ef')
+
+
+def plugin_hashes_match(rows):
+    if len(rows) != 5 or any(len(row) != 4 for row in rows):
+        return False
+    for index, row in enumerate(rows):
+        reference, server, archive, node = row
+        if index in (2, 3):
+            policy_index = index - 2
+            if reference not in (PREVIOUS_REFERENCE[policy_index], APPROVED[policy_index]) \
+                    or not server == archive == node == APPROVED[policy_index]:
+                return False
+        elif len(set(row)) != 1:
+            return False
+    return True
+
 REPORT = r"""
 import json, re
 from datetime import datetime
@@ -75,8 +98,6 @@ names = ('Local/Tdarr_Plugin_local_H264_QSV_AAC_DirectPlay.js',
          'Local/Tdarr_Plugin_local_Verify_Output.js',
          'Local/Tdarr_Plugin_local_Policy_Production.js',
          'Local/Tdarr_Plugin_local_Policy_Production_Verify.js', 'package.json')
-approved = ('b413da44174122ba29de7a2a3e76034e76aa7360bfa5c8ea4503bdd2856c4bdb',
-            'fda474c7739a0b406193bf7724204aeaefe1aa8d802f534413063bc7f9bc26ef')
 digest = lambda b: hashlib.sha256(b).hexdigest()
 with zipfile.ZipFile(server / 'nodePlugins.Zip') as archive:
     hashes = []
@@ -104,7 +125,7 @@ row = db.execute("select json_data from jobsjsondb where json_extract(json_data,
 db.close()
 job = json.loads(row[0]) if row else None
 report = report_status(server / 'DB2/JobReports', job)
-print(json.dumps({'hashes': hashes, 'policy_approved': tuple(h[0] for h in hashes[2:4]) == approved,
+print(json.dumps({'hashes': hashes,
     'uid_access': uid,
     'archive_age': int(time.time() - (server / 'nodePlugins.Zip').stat().st_mtime),
     'free': os.statvfs('/volume1/video').f_bavail * os.statvfs('/volume1/video').f_frsize,
@@ -129,7 +150,10 @@ def host_probe():
         hashes.append(hashlib.sha256(command(['podman', 'exec', 'tdarr-node', 'cat', root + name])).hexdigest())
     dep = json.loads(command(['podman', 'exec', 'tdarr-node', 'cat',
                               root + 'node_modules/import-fresh/package.json']))['version']
-    data['hashes_match'] = len(data['hashes']) == len(names) and all(len(h) == 4 and len(set(h)) == 1 for h in data.pop('hashes'))
+    hashes = data.pop('hashes')
+    data['policy_approved'] = len(hashes) == len(names) and all(
+        len(row) == 4 and row[1] == expected for row, expected in zip(hashes[2:4], APPROVED))
+    data['hashes_match'] = plugin_hashes_match(hashes)
     data['dependency_ok'] = dep == '3.3.1'
     return data
 
