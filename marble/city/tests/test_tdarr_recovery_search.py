@@ -10,6 +10,61 @@ MODULE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets" / "td
 
 
 class SearchServiceTests(unittest.TestCase):
+    def test_dispatch_inherits_lock_and_does_not_duplicate(self):
+        dispatch = MODULE["dispatch_window"]
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            with patch.dict(dispatch.__globals__, {"STATE": state}), \
+                    patch.object(subprocess, "Popen") as launch:
+                self.assertEqual(dispatch()["outcome"], "search-window-started")
+                args = launch.call_args
+                self.assertTrue(args.kwargs["start_new_session"])
+                self.assertEqual(args.args[0][-2], "--worker")
+                self.assertEqual(args.kwargs["pass_fds"], (int(args.args[0][-1]),))
+                with state.with_suffix(".lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.assertEqual(dispatch()["outcome"], "search-cycle-active")
+                self.assertEqual(launch.call_count, 1)
+
+    def test_worker_checks_lock_and_records_failure(self):
+        import fcntl
+        worker = MODULE["worker_window"]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            with state.with_suffix(".lock").open("a") as lock, \
+                    patch.dict(worker.__globals__, {"STATE": state, "discover_window":
+                               unittest.mock.Mock(side_effect=ValueError("private"))}):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaises(ValueError):
+                    worker(lock.fileno())
+                failure = json.loads(state.with_suffix(".worker-failure.json").read_text())
+                self.assertEqual(failure["error_type"], "ValueError")
+                self.assertNotIn("private", str(failure))
+
+    def test_window_continues_after_empty_and_unmatched_results(self):
+        window = MODULE["discover_window"]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            with patch.dict(window.__globals__, {"STATE": state}), \
+                    patch.dict(window.__globals__, {"run": unittest.mock.Mock(side_effect=[
+                        "preflight-budget-exhausted", "no-acceptable-release", "blocked", "waiting-for-idle"]),
+                        "accounting": unittest.mock.Mock()}) as globals_:
+                self.assertEqual(window()["outcome"], "waiting-for-idle")
+                self.assertEqual(globals_["run"].call_count, 4)
+                self.assertEqual(globals_["accounting"].call_count, 4)
+
+    def test_window_does_not_run_when_another_is_active(self):
+        import fcntl
+        window = MODULE["discover_window"]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            with state.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with patch.dict(window.__globals__, {"STATE": state, "run": unittest.mock.Mock()}) as globals_:
+                    self.assertEqual(window()["outcome"], "search-cycle-active")
+                    globals_["run"].assert_not_called()
+
     def test_inspection_is_explicit_and_never_submits(self):
         run = MODULE["run"]
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "inspection-ready\n", "")) as call:
@@ -22,7 +77,7 @@ class SearchServiceTests(unittest.TestCase):
         run = MODULE["run"]
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no-eligible-item\n", "")) as call:
             self.assertEqual(run(), "no-eligible-item")
-            self.assertIn("search-64ab785", call.call_args.args[0][-1])
+            self.assertIn("20261221-auto-0aacdc4/tdarr/acquisition/recovery_runner.py", call.call_args.args[0][-1])
             self.assertTrue(call.call_args.args[0][-1].endswith("--execute --discover"))
             call.return_value = subprocess.CompletedProcess([], 0, "backup-required", "")
             self.assertEqual(run(), "backup-required")

@@ -1,0 +1,6 @@
+[order]
+description = "Run one guarded Tdarr import cycle"
+trigger = "cooldown"
+interval = "3m"
+exec = "assets/tdarr-import-commission.py"
+timeout = "1200s"

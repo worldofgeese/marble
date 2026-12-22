@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """List releases for at most one item on Mother. No downloads."""
 import json
+import fcntl
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +13,7 @@ import time
 ORDER_TIMEOUT = 3700
 
 STATE = Path("/srv/marble/state/tdarr-recovery-search.json")
-RUNNER = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/"
+RUNNER = ("$HOME/.local/share/tdarr-handoffs/20261221-auto-0aacdc4/"
           "tdarr/acquisition/recovery_runner.py")
 INVENTORY = "/volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73"
 ACCOUNTING = ("$HOME/tdarr-p2-reconcile-wvng9zg7/search-64ab785/"
@@ -20,11 +22,11 @@ OUTCOMES = {"waiting-for-storage", "waiting-for-idle", "active-operation", "allo
             "unknown", "blocked", "no-acceptable-release", "backup-required"}
 
 
-def run(inspect=False):
+def run(inspect=False, seconds=3500):
     mode = "--inspect" if inspect else "--execute --discover"
-    command = f'timeout --kill-after=5 3500 python3 -B "{RUNNER}" --inventory-root {INVENTORY} {mode}'
+    command = f'timeout --kill-after=5 {seconds} python3 -B "{RUNNER}" --inventory-root {INVENTORY} {mode}'
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
-                            capture_output=True, text=True, timeout=3550)
+                            capture_output=True, text=True, timeout=seconds + 25)
     allowed = {"waiting-for-idle", "inspection-ready", "allowance-or-cooldown", "no-eligible-item", "preflight-budget-exhausted"} \
         if inspect else OUTCOMES
     outcome = result.stdout.strip()
@@ -77,18 +79,93 @@ def accounting():
     return data
 
 
+def discover_window(lock_fd=None):
+    """Run read-only listings while there is time; never start a download."""
+    deadline = time.monotonic() + 1200
+    context = nullcontext(lock_fd) if lock_fd is not None else STATE.with_suffix(".lock").open("a")
+    with context as lock:
+        try:
+            fcntl.flock(lock if isinstance(lock, int) else lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"outcome": "search-cycle-active"}
+        outcome = None
+        while deadline - time.monotonic() >= 625:
+            outcome = run(seconds=600)
+            saved = save(outcome)
+            try:
+                accounting()
+            except (OSError, ValueError, subprocess.SubprocessError):
+                print("tdarr search accounting unavailable; previous observation retained", file=sys.stderr)
+            if outcome not in ("no-acceptable-release", "backup-required", "blocked", "preflight-budget-exhausted"):
+                break
+        if outcome is None:
+            raise ValueError("search window unavailable")
+        return saved
+
+
+def dispatch_window():
+    """Keep long work out of the scheduler's short order-tracking lifetime."""
+    with STATE.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"outcome": "search-cycle-active"}
+        worker = STATE.with_suffix(".worker.json")
+        write_state(worker, {"status": "starting", "at": int(time.time())})
+        try:
+            subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--worker",
+                              str(lock.fileno())], pass_fds=(lock.fileno(),), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            write_state(worker, {"status": "failed", "at": int(time.time())})
+            raise
+        # Closing this copy leaves the inherited lock held by the worker.
+        return {"outcome": "search-window-started"}
+
+
+def prepare_second():
+    command = ('d=$(realpath "$HOME/.local/share/tdarr-handoffs/20261221-auto-0aacdc4/tdarr"); '
+               'timeout --kill-after=5 200 python3 -B "$d/acquisition/prepare_replacement.py" --prepare-second')
+    try:
+        result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
+                                capture_output=True, text=True, timeout=220)
+        status = result.stdout.strip()
+        if result.returncode or status not in {"replacement-proposal-ready", "no-new-qualified-release",
+                                               "second-replacement-needs-reconciliation", "waiting-for-idle"}:
+            status = "proposal-unavailable"
+    except (OSError, subprocess.SubprocessError):
+        status = "proposal-unavailable"
+    write_state(STATE.with_suffix(".proposal.json"), {"status": status, "at": int(time.time())})
+
+
+def worker_window(fd):
+    lock = STATE.with_suffix(".lock")
+    if not os.path.samestat(os.fstat(fd), lock.stat()):
+        raise ValueError("invalid worker lock")
+    worker = STATE.with_suffix(".worker.json")
+    write_state(worker, {"status": "running", "at": int(time.time())})
+    try:
+        prepare_second()
+        result = discover_window(fd)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        failure = {"status": "failed", "at": int(time.time()), "error_type": type(error).__name__}
+        write_state(worker, failure)
+        write_state(STATE.with_suffix(".worker-failure.json"), failure)
+        raise
+    write_state(worker, {"status": "completed", "at": int(time.time()), "outcome": result["outcome"]})
+
+
 def main(args):
     if args == ["--status"]:
         print(STATE.read_text(), end="")
     elif args == ["--inspect"]:
         print(run(inspect=True))
+    elif args == ["--worker-status"]:
+        print(STATE.with_suffix(".worker.json").read_text(), end="")
+    elif len(args) == 2 and args[0] == "--worker":
+        worker_window(int(args[1]))
     elif not args:
-        outcome = save(run())
-        try:
-            accounting()
-        except (OSError, ValueError, subprocess.SubprocessError):
-            print("tdarr search accounting unavailable; previous observation retained", file=sys.stderr)
-        print(json.dumps(outcome, sort_keys=True))
+        print(json.dumps(dispatch_window(), sort_keys=True))
     else:
         raise ValueError("unexpected arguments")
 
