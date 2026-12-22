@@ -398,17 +398,43 @@ def answer_request(number, lines, fails, bd=None):
 
     number is the root's marble.request: an issue number, or the id of a
     `marble-self` bead (assets/intake.py), which is answered and closed in the
-    city store the same way an issue is on Forgejo."""
+    city store the same way an issue is on Forgejo.
+
+    For a marble-self bead that asked for a change (not informational), if
+    classify planned no changes (empty changes in both classify.json and plan.json)
+    and the answer does not say the request was informational / nothing to do,
+    the request stays open for retry (returns an unanswered note).
+    """
     bead = intake.is_bead(number)
     bd = bd or (lambda *args: subprocess.run(["gc", "bd", *args], cwd=CITY, capture_output=True, text=True,
                                              timeout=60, check=True))
     try:
         classification = json.loads((PASS_DIR / "classify.json").read_text())
         answer = classification.get("answer") or ""
+        classify_changes = classification.get("changes") or []
     except (OSError, ValueError, AttributeError) as e:
         return f"cannot read the request answer: {e}"[:200]
+    try:
+        plan = json.loads((PASS_DIR / "plan.json").read_text())
+        plan_changes = plan.get("changes") or []
+    except (OSError, ValueError, AttributeError):
+        plan_changes = []
+
     if not fails and (not isinstance(answer, str) or not answer.strip()):
         return "cannot answer request: the model wrote no answer"
+
+    # For marble-self beads: check if this was a change request with 0 changes
+    # and a non-informational answer. If so, leave it open.
+    informational = (
+        "informational" in answer.lower()
+        or "nothing to do" in answer.lower()
+        or "nothing needed" in answer.lower()
+        or "no change needed" in answer.lower()
+        or "nothing needed to be done" in answer.lower()
+    )
+    no_changes = not classify_changes and not plan_changes
+    change_request_bead = bead and no_changes and not informational
+
     outcome = "could not finish" if fails else "carried out"
     body = [f"Marble {outcome} this request in pass [{PASS}]({RUN_PAGE}).", ""]
     if not fails:
@@ -425,6 +451,9 @@ def answer_request(number, lines, fails, bd=None):
             forgejo("POST", f"/repos/{REPO}/issues/{number}/comments", {"body": "\n".join(body)})
         if fails:
             return "request remains open: the pass did not finish"
+        if change_request_bead:
+            # Change request with 0 changes and non-informational answer: stay open
+            return "classify planned no changes; request stays open for retry"
         if bead:
             bd("close", str(number), "--reason", f"carried out by pass {PASS}")
         else:

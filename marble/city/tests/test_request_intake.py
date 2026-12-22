@@ -137,9 +137,12 @@ class RequestStepTakesTheBead(unittest.TestCase):
 
 class ReportAnswersTheBead(unittest.TestCase):
 
-    def answer(self, fails):
+    def answer(self, fails, answer="Found it.", changes=None):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "classify.json").write_text(json.dumps({"answer": "Found it.", "changes": []}))
+            classify_data = {"answer": answer, "changes": changes if changes is not None else []}
+            (Path(tmp) / "classify.json").write_text(json.dumps(classify_data))
+            plan_data = {"changes": changes if changes is not None else []}
+            (Path(tmp) / "plan.json").write_text(json.dumps(plan_data))
             calls = []
             with mock.patch.object(report, "PASS_DIR", Path(tmp)), \
                     mock.patch.object(report, "DRY_RUN", False), \
@@ -147,8 +150,26 @@ class ReportAnswersTheBead(unittest.TestCase):
                 note = report.answer_request("ma-gikj4", [], fails, bd=lambda *a: calls.append(a))
         return note, calls
 
-    def test_a_carried_out_bead_is_commented_and_closed_in_the_city_store(self):
-        note, calls = self.answer([])
+    def test_a_change_request_with_zero_changes_stays_open(self):
+        """A marble-self bead asking for a change that classify planned 0 changes for
+        should stay open (not be closed as 'carried out')."""
+        note, calls = self.answer([], answer="I found the issue but could not plan a fix.", changes=[])
+        self.assertIsNotNone(note)
+        self.assertIn("classify planned no changes", note)
+        # Should only comment, not close
+        self.assertEqual([c[:2] for c in calls], [("comments", "add")])
+
+    def test_an_informational_answer_with_zero_changes_closes(self):
+        """A marble-self bead with an informational answer (nothing to do) should
+        still be answered and closed even with 0 changes."""
+        note, calls = self.answer([], answer="This was informational, nothing needed to be done.", changes=[])
+        self.assertIsNone(note)
+        # Should comment and close
+        self.assertEqual([c[:2] for c in calls], [("comments", "add"), ("close", "ma-gikj4")])
+
+    def test_a_carried_out_bead_with_changes_is_commented_and_closed(self):
+        """A marble-self bead with planned changes should be commented and closed."""
+        note, calls = self.answer([], answer="Fixed it.", changes=[{"change_id": "c1"}])
         self.assertIsNone(note)
         self.assertEqual([c[:2] for c in calls], [("comments", "add"), ("close", "ma-gikj4")])
 
