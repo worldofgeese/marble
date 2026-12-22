@@ -12,7 +12,7 @@ ORDER_TIMEOUT = 960
 
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
 CENSUS = '$HOME/.local/share/tdarr-handoffs/20261221-auto-0aacdc4/tdarr/acquisition/run_recovery_inventory.py'
-REMOTE = (f'timeout --kill-after=5 7200 python3 -B "{CENSUS}" '
+REMOTE = (f'timeout --kill-after=5 21600 python3 -B "{CENSUS}" '
           f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions')
 PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'
 PROBE = (f'timeout --kill-after=5 140 python3 -B "{PROBE_SCRIPT}" '
@@ -69,7 +69,7 @@ def main():
         raise ValueError("unexpected arguments")
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              "mother", PROBE if probing else INTAKE if intake else REMOTE],
-                            capture_output=True, text=True, timeout=160 if probing or intake else 7225)
+                            capture_output=True, text=True, timeout=160 if probing or intake else 21625)
     if result.returncode:
         raise ValueError("NAS census failed")
     data = json.loads(result.stdout)
