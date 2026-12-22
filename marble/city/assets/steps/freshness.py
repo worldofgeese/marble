@@ -738,7 +738,7 @@ def skipped_releases(repo, current, latest=None):
 
 
 def build_units():
-    """(image tag, build context) of each [Build] section in the bundle."""
+    """(image tag, build context, file) of each [Build] section in the bundle."""
     units, current, in_build = [], {}, False
     for line in (CLONE / "openclaw.quadlets").read_text().splitlines():
         if line.startswith("# FileName=") or line.startswith("["):
@@ -752,6 +752,11 @@ def build_units():
                 current["tag"] = value.strip()
             elif key == "SetWorkingDirectory":
                 current["context"] = value.strip()
+            elif key == "File":
+                name = value.strip()
+                while name.startswith("./"):
+                    name = name[2:]
+                current["file"] = name
     if in_build and current.get("tag"):
         units.append(current)
     return units
@@ -766,27 +771,51 @@ GIT_CONTEXT = re.compile(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+?)(?:\.git)?"
                          r"(?:#([\w./-]+)(?::([\w./-]+))?)?$")
 
 
-def commits_since(context, since):
+def commit_date(commit):
+    for stamp in (commit.get("created"),
+                  (((commit.get("commit") or {}).get("committer") or {}).get("date")),
+                  (((commit.get("commit") or {}).get("author") or {}).get("date"))):
+        when = parse_time(stamp)
+        if when:
+            return when
+    return None
+
+
+def commits_since(context, since, file=None):
     """Commits on a build context since a time: a Forgejo or GitHub URL (with an
     optional `#<ref>:<dir>`, counting only that directory), or a local path
     inside the host checkout."""
     m = GIT_CONTEXT.match(context)
     if m and m.group(1) == "paphos.hound-celsius.ts.net":
         owner, repo, branch, sub = m.group(2), m.group(3), m.group(4) or "main", m.group(5)
-        path = (f"/repos/{owner}/{repo}/commits?sha={quote(branch)}&since={quote(since)}"
-                + (f"&path={quote(sub)}" if sub else "")
-                + "&limit=50&stat=false&verification=false&files=false")
+        cutoff = parse_time(since)
+        count, page = 0, 1
         try:
-            commits, headers = _common._request(_common.FORGEJO_API + path, _common.FORGEJO_TOKEN)
-            return int(headers.get("X-Total-Count") or len(commits or [])), context
+            while True:
+                path = (f"/repos/{owner}/{repo}/commits?sha={quote(branch)}&since={quote(since)}"
+                        + (f"&path={quote(sub)}" if sub else "")
+                        + f"&limit=50&page={page}&stat=false&verification=false&files=false")
+                commits, _headers = _common._request(_common.FORGEJO_API + path, _common.FORGEJO_TOKEN)
+                commits = commits or []
+                older = False
+                for commit in commits:
+                    when = commit_date(commit)
+                    if cutoff is not None and (when is None or when < cutoff):
+                        older = True
+                        break
+                    count += 1
+                if older or len(commits) < 50:
+                    return count, context
+                page += 1
         except (HTTPError, URLError, OSError) as e:
             errors.append(f"commits of {context}: {e}")
             return None, context
     if context == HOST_CHECKOUT or context.startswith(HOST_CHECKOUT + "/"):
         sub = context[len(HOST_CHECKOUT):].lstrip("/") or "."
         clone = SRC if lanes.lane(sub) == lanes.MARBLE else CLONE
+        target = file if context == HOST_CHECKOUT and file else sub
         out = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", f"--since={since}",
-                              "origin/main", "--", sub], capture_output=True, text=True)
+                              "origin/main", "--", target], capture_output=True, text=True)
         if out.returncode != 0:
             errors.append(f"commits of {context}: {out.stderr.strip()[-200:]}")
             return None, context
@@ -993,7 +1022,8 @@ def main():
             tag += ":latest"
         known.add(tag)
         when = (created.get(tag) or {}).get("created")
-        count, source = commits_since(unit.get("context", ""), when) if when else (None, unit.get("context"))
+        count, source = (commits_since(unit.get("context", ""), when, unit.get("file"))
+                         if when else (None, unit.get("context")))
         local.append({"image": tag, "source": source, "built": when, "commits_behind": count})
     blot = "localhost/blot-unit:latest"
     if blot in created:
