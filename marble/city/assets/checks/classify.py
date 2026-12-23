@@ -11,7 +11,9 @@ not reach the next iteration, so the reasons go into a feedback file that the
 classify prompt tells the model to read first:
 
     <pass>/classify-feedback.md      what to fix, for the model
-    <pass>/classify-check.json       the verdict, for plan.py
+    <pass>/classify-check.json       the verdict, for plan.py; its `notes` list,
+                                     for the Report, says what the check
+                                     could not test (no freshness data)
 
 The model runs the same rules itself before it closes the step, with
 `--self-check` (or MARBLE_SELF_CHECK=1): that run prints the verdict and writes
@@ -1279,21 +1281,32 @@ def tombstone_problems(n, change, tombs):
             f"`plan` and say what is different this time. The tombstone lasts until {until}."]
 
 
-def read_freshness(pass_dir):
+NO_FRESHNESS = "no freshness data, so no hold is checked against pending updates"
+
+
+def read_freshness(pass_dir, notes=None):
     """The freshness step's freshness/freshness.json, or {} when there is none.
-    Without it the pending-update rule sees no update, so say so on stderr."""
+    Without it the pending-update rule sees no update, so say so on stderr and,
+    when notes is a list, append the same line to it for the verdict."""
     path = Path(pass_dir) / FRESHNESS
     try:
         data = json.loads(path.read_text())
+        why = None if isinstance(data, dict) else f"{path} is not an object"
     except (OSError, ValueError) as e:
-        print(f"no freshness data, so no hold is checked against pending updates: "
-              f"{path}: {clip(e)}", file=sys.stderr)
-        return {}
-    if not isinstance(data, dict):
-        print(f"no freshness data, so no hold is checked against pending updates: "
-              f"{path} is not an object", file=sys.stderr)
-        return {}
-    return data
+        why = f"{path}: {clip(e)}"
+    if why is None:
+        return data
+    print(f"{NO_FRESHNESS}: {why}", file=sys.stderr)
+    if notes is not None:
+        notes.append(f"The classify check had {NO_FRESHNESS} ({why}).")
+    return {}
+
+
+def has_hold(plan):
+    """True when the plan holds a change of class hold."""
+    changes = plan.get("changes") if isinstance(plan, dict) else None
+    return any(isinstance(c, dict) and str(c.get("class") or "").strip() == "hold"
+               for c in changes or [])
 
 
 def fresh_entries(fresh):
@@ -1551,6 +1564,7 @@ def main(argv=()):
         return cannot_run(pass_dir, clip(e), mine)
 
     digest = None
+    notes = []
     try:
         raw = (pass_dir / "classify.json").read_bytes()
         digest = plan_digest(raw)
@@ -1561,13 +1575,17 @@ def main(argv=()):
                     "Write {\"changes\": [...]} there."]
     else:
         problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS(),
-                                 fresh=read_freshness(pass_dir))
-
+                                 fresh=read_freshness(pass_dir, notes))
+        # A plan that passes is not refused for this, so the Report says it:
+        # stderr alone reaches nobody. Only a hold is judged on freshness.
+        notes = notes if has_hold(plan) else []
+    for note in notes:
+        print(note)
     if not mine:
         try:
             write_json(pass_dir / VERDICT, {"ok": not problems, "pass": pass_id,
                                             "checked": now(), "problems": problems,
-                                            "plan_sha256": digest})
+                                            "plan_sha256": digest, "notes": notes})
         except OSError as e:
             print(f"cannot write {pass_dir / VERDICT}: {clip(e)}", file=sys.stderr)
             return EX_CONFIG

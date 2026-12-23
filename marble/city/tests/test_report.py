@@ -255,6 +255,16 @@ class TestPassInputs(unittest.TestCase):
         self.assertEqual(self.claims(json.dumps({"claims": []})), {"files": [], "units": []})
 
 
+class TestClassifyNotes(unittest.TestCase):
+    def test_the_verdict_notes_are_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(report.classify_note_lines(Path(tmp)), [])
+            Path(tmp, "classify-check.json").write_text(json.dumps(
+                {"ok": True, "notes": ["The classify check had no freshness data.", 3]}))
+            self.assertEqual(report.classify_note_lines(Path(tmp)),
+                             ["The classify check had no freshness data."])
+
+
 class TestPreviousFailed(unittest.TestCase):
     """Test previous_failed() logic - unchanged behavior."""
 
@@ -527,6 +537,8 @@ class TestMainIntegration(unittest.TestCase):
     ])
     @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
     @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
+    # json.loads answers in turn above; the classify verdict is not one of them.
+    @patch.object(report, "classify_note_lines", new=lambda d: [])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -591,6 +603,8 @@ class TestMainIntegration(unittest.TestCase):
     ])
     @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
     @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
+    # json.loads answers in turn above; the classify verdict is not one of them.
+    @patch.object(report, "classify_note_lines", new=lambda d: [])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -893,6 +907,8 @@ class TestGuardFilesTouched(unittest.TestCase):
     @patch("json.loads", side_effect=[{"answer": "test answer"}, {"claims": {"files": [], "units": []}}, []])
     @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
     @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
+    # json.loads answers in turn above; the classify verdict is not one of them.
+    @patch.object(report, "classify_note_lines", new=lambda d: [])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)
@@ -948,6 +964,8 @@ class TestPreexisting(unittest.TestCase):
     ])
     @patch.object(report, "host_lines", new=lambda d: ["loving-kypris: not surveyed this pass."])
     @patch.object(report, "paphos_lines", new=lambda d: ["paphos: not surveyed this pass."])
+    # json.loads answers in turn above; the classify verdict is not one of them.
+    @patch.object(report, "classify_note_lines", new=lambda d: [])
     @patch.object(report, "mother_lines", return_value=["mother: not surveyed this pass."])
     @patch.object(report, "holds_lines", return_value=[])
     @patch.object(report, "served_line", return_value=None)

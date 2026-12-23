@@ -677,6 +677,16 @@ class HoldFreshnessShapesTest(unittest.TestCase):
                 self.assertEqual(classify.read_freshness(Path(d) / "absent"), {})
             self.assertIn("freshness.json", err.getvalue())
 
+    def test_a_hold_checked_with_no_freshness_data_is_noted_in_the_verdict(self):
+        code, verdict, _, out = run_check({"changes": [hold_change("x")]})
+        self.assertEqual(len(verdict["notes"]), 1, verdict)
+        self.assertIn("no freshness data", verdict["notes"][0])
+        self.assertIn("no freshness data", out)
+        code, verdict, _, _ = run_check({"changes": [GOOD]})
+        self.assertEqual(verdict["notes"], [])
+        code, verdict, _, _ = run_check({"changes": [hold_change("x")]}, freshness={})
+        self.assertEqual(verdict["notes"], [])
+
     def test_an_inline_hold_line_without_its_fields_is_refused(self):
         change = dict(hold_change("x"), plan="add `# marble-hold: calendar.service <4` above "
                       "the Image= line. reason: 4.0 removes CalDAV. lift: when upstream fixes "

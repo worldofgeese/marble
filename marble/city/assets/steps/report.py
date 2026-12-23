@@ -557,6 +557,17 @@ def holds_lines(pass_dir):
     return [holdlib.render(h) for h in held] + [holdlib.summary(held)]
 
 
+def classify_note_lines(pass_dir):
+    """What the classify check could not test, from its verdict's notes (a
+    hold passed with no freshness data). Shown; it does not fail the pass."""
+    try:
+        data = json.loads((Path(pass_dir) / "classify-check.json").read_text())
+    except (OSError, ValueError):
+        return []
+    notes = data.get("notes") if isinstance(data, dict) else None
+    return [n for n in (notes or []) if isinstance(n, str)]
+
+
 def freshness_warning_lines(pass_dir):
     """Freshness warnings, such as a local image with no tag (bead
     home-manager-832c.29). They are shown, but they do not fail the pass."""
@@ -940,7 +951,7 @@ def report_body(root_meta, steps, lines, fails, request, unanswered, stalled, no
     held = holds_lines(PASS_DIR)
     if held:
         body += [""] + held
-    warned = freshness_warning_lines(PASS_DIR)
+    warned = freshness_warning_lines(PASS_DIR) + classify_note_lines(PASS_DIR)
     if warned:
         body += [""] + warned
     body += ["", restore_line()]
