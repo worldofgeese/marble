@@ -59,7 +59,7 @@ class LaneTest(unittest.TestCase):
                 (Path(directory) / waiting.WAITED).write_text(json.dumps({"ok": True, "fanouts": 1}))
             fake_plan = type("P", (), {"MIGRATIONS": plan.MIGRATIONS, "verify_after_fanout": lambda: None})
             with patch.object(migrations, "PASS_DIR", Path(directory)), \
-                    patch.object(migrations, "_plan", lambda: fake_plan), \
+                    patch.object(migrations, "_fanout", lambda: fake_plan), \
                     patch.object(migrations, "done", side_effect=capture_into(handed)):
                 with self.assertRaises(SystemExit):
                     migrations.main()
@@ -128,7 +128,7 @@ class LaneTest(unittest.TestCase):
                                        "wait_for_fanout": lambda step, need_fanout=True, bond=None:
                                        waited.append((step, need_fanout, bond)) or 1})
             with patch.object(waiting, "PASS_DIR", Path(directory)), \
-                    patch.object(waiting, "_plan", lambda: fake_plan), \
+                    patch.object(waiting, "_fanout", lambda: fake_plan), \
                     patch.object(waiting, "done", side_effect=capture_into(outputs)):
                 with self.assertRaises(SystemExit):
                     waiting.main()

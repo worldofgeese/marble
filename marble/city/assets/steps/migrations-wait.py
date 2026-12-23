@@ -9,7 +9,6 @@ fan-out only (gc.bond), never the migrations step's own, which would be a
 cycle. A pass with no migration waits for nothing. It writes WAITED when the
 wait is in place: the migrations step runs once this step closes, pass or fail,
 and hands on no migration without it."""
-import importlib.util
 import json
 import subprocess
 import sys
@@ -17,19 +16,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, done  # noqa: E402
+import _fanout as fanout_wiring  # noqa: E402
 
 WAITED = "migrations-wait.json"
 
 
-def _plan():
-    spec = importlib.util.spec_from_file_location("marble_plan_step", Path(__file__).with_name("plan.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _fanout():
+    return fanout_wiring
 
 
 def main():
-    plan = _plan()
+    plan = _fanout()
     try:
         migrations = json.loads((PASS_DIR / plan.MIGRATIONS).read_text()).get("migrations") or []
     except FileNotFoundError:

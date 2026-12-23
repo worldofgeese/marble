@@ -8,7 +8,6 @@ fan-out before it closes. It hands on nothing unless migrations-wait.py made it
 wait for the pass's changes (migrations-wait.json): Gas City runs this step
 once migrations-wait closes, whether it passed or failed. It holds no policy: the classify check passed every
 migration it hands on."""
-import importlib.util
 import json
 import subprocess
 import sys
@@ -16,17 +15,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS_DIR, done  # noqa: E402
+import _fanout as fanout_wiring  # noqa: E402
 
 
-def _plan():
-    spec = importlib.util.spec_from_file_location("marble_plan_step", Path(__file__).with_name("plan.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _fanout():
+    return fanout_wiring
 
 
 def main():
-    plan = _plan()
+    plan = _fanout()
     try:
         migrations = json.loads((PASS_DIR / plan.MIGRATIONS).read_text()).get("migrations") or []
     except FileNotFoundError:

@@ -101,8 +101,8 @@ class TestHexagonalBoundaries(unittest.TestCase):
 # share into marble_core and import it. The list only shrinks.
 SCRIPT_LOADERS = frozenset({
     "capability-scorecard.py", "fault-intake.py", "model_catalog.py", "model_rank.py",
-    "stall-watch.py", "start-pass.py", "steps/dominion-whisper.py", "steps/migrations-wait.py",
-    "steps/migrations.py", "steps/pick-model.py", "steps/plan.py",
+    "stall-watch.py", "start-pass.py", "steps/dominion-whisper.py", "steps/pick-model.py",
+    "steps/plan.py",
 })
 
 
