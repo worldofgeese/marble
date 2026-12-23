@@ -422,6 +422,8 @@ BENIGN_HOST_PATTERNS = (
     # --- plmail-* ---
     # #1199: folder map refreshes on the next folder sync.
     ("plmail-worker", re.compile(r"GraphFolderResolver: unknown folder id, will map on next folder sync")),
+    # #1206: Outlook throttles a mailbox; the folder is read again on the next sync.
+    ("plmail-worker", re.compile(r"GraphApiSyncer: Outlook is rate-limiting this mailbox; the folder is read again on the next sync")),
     # #852 #854 #856 #857 #860: Gmail IMAP timeouts; Messenger retries.
     ("plmail-worker", re.compile(r"ImapAccountSyncer: mailbox (?:structure )?sync failed|An IMAP conversation outlasted its deadline|\[messenger\] Error thrown while handling message App\\Infrastructure\\Messaging\\Message\\Sync(?:Account|ImapMailbox)Message")),
     # #1150: Graph delta sync hit an idle timeout; the next sync resumes from the delta link.
@@ -501,6 +503,12 @@ BENIGN_HOST_PATTERNS = (
 )
 
 
+PLACEHOLDER = re.compile(r"<\w+>")
+def readable(pattern):
+    """Whether a pattern has a word left besides its placeholders. A line of a
+    pretty-printed JSON dump (`"error": "...",` becomes `<q>: <q>,`) names
+    nothing to act on; its first line is a pattern of its own (#1204, #1205)."""
+    return re.search(r"[A-Za-z]{2}", PLACEHOLDER.sub("", pattern)) is not None
 def benign_host(container, pattern):
     return any(container == c and rx.search(pattern) for c, rx in BENIGN_HOST_PATTERNS)
 
@@ -528,7 +536,8 @@ def survey(logs_dir, containers):
             continue
         with path.open(encoding="utf-8", errors="replace") as f:
             scan(name, f, patterns, lines)
-    kept = [p for p in patterns.values() if not benign_host(p["container"], p["pattern"])]
+    kept = [p for p in patterns.values()
+            if readable(p["pattern"]) and not benign_host(p["container"], p["pattern"])]
     return sorted(kept, key=lambda p: (p["container"], -p["lines"])), lines
 
 
@@ -571,7 +580,16 @@ BENIGN_MOTHER_PATTERNS = (
     # From the log-pattern triage of 2026-12-23 (section C), checked like the
     # loving-kypris entries above.
     # #715 #718: mother's cloudflared edge churn.
-    re.compile(r"WRN (?:Serve tunnel error|Connection terminated) error=<q> connIndex=<v>"),
+    re.compile(r"(?:WRN|ERR) (?:Serve tunnel error|Connection terminated) error=<q> connIndex=<v>"),  # and #716 #719
+    # #1207 #1208: Jellyfin falls back to the standard way when an I-frame
+    # extraction fails, and skips a thumbnail it cannot grab from odd media.
+    re.compile(r"MediaBrowser\.MediaEncoding\.Encoder\.MediaEncoder: I-frame image extraction failed, will attempt standard way"
+               r"|MediaBrowser\.Providers\.TV\.EpisodeMetadataService: Error in Screen Grabber for "),
+    # #1209: NZBGet's quick check of a good file failed, so it runs the full one.
+    re.compile(r"\[WARNING\] Quick verification failed for good file .*, performing full verification instead"),
+    # #1210 #1211: dockerd on DSM: an API client hung up; DSM's kernel has no seccomp.
+    re.compile(r"^error Handler for [A-Z]+ <path> returned error: context canceled$"
+               r"|^warning seccomp is not enabled in your kernel, running container without default profile$"),
     # #722 #724 #1056 #768: Dockhand update checks and Telegram alerts hit timeouts / private images.
     re.compile(r"\[Registry\] Failed to get bearer token: <redacted> operation was aborted due to timeout|\[EnvUpdateCheck\] Error: Registry (?:denied access|unreachable)|\[Notifications\] container_exited -> .*Telegram connection failed: The operation was aborted due to timeout"),
     # #1154 #1155: MusicBrainz rate limiting.
@@ -613,7 +631,7 @@ def filter_mother_patterns(patterns, host_uptime_s=None, max_per_service=MAX_MOT
             kept.append(p)
             continue
         pat = p.get("pattern", "")
-        if any(rx.search(pat) for rx in BENIGN_MOTHER_PATTERNS):
+        if not readable(pat) or any(rx.search(pat) for rx in BENIGN_MOTHER_PATTERNS):
             suppressed.append({"id": p["id"], "container": p["container"], "reason": "benign-noise"})
             continue
         if recent_kypris_boot and any(rx.search(pat) for rx in CAUSAL_KYPRIS_PATTERNS):

@@ -475,6 +475,30 @@ class GatewayIsolationTest(unittest.TestCase):
         self.assertTrue(survey.benign_host("openclaw-gateway", survey.pattern_of(line)))
         self.assertFalse(survey.benign_host("openclaw-gateway", "<ts> [gateway] Agent exec failed: Error: spawn"))
 
+class SecondPassTest(unittest.TestCase):
+    """New patterns of the first pass after the triage (gcg-612353)."""
+    def test_a_pattern_of_placeholders_only_is_not_readable(self):
+        for pattern in ("<q>: <q>,", "<q>: <q>", "{<q>: [<n>]}"):
+            self.assertFalse(survey.readable(pattern), pattern)
+        for pattern in ("gc: order exec worktree-reclaim failed: exit status <n>", "<q>: failed"):
+            self.assertTrue(survey.readable(pattern), pattern)
+    def test_harmless_patterns_are_benign(self):
+        self.assertTrue(survey.benign_host("plmail-worker", "<ts> WARNING [app] GraphApiSyncer: Outlook is "
+                        "rate-limiting this mailbox; the folder is read again on the next sync [<q> => <n>]"))
+        for pattern in ("<ts> ERR Connection terminated error=<q> connIndex=<v>",
+                        "<ts> ERR Serve tunnel error error=<q> connIndex=<v> event=<v> ip=<v>",
+                        "[<ts>] [WRN] [<n>] MediaBrowser.MediaEncoding.Encoder.MediaEncoder: I-frame image "
+                        "extraction failed, will attempt standard way. Input: file:<q>",
+                        "[<ts>] [ERR] [<n>] MediaBrowser.Providers.TV.EpisodeMetadataService: Error in Screen "
+                        "Grabber for <path> <path> <path>",
+                        "[WARNING] Quick verification failed for good file A.S<n>E<n>.mkv, performing full "
+                        "verification instead",
+                        "error Handler for GET <path> returned error: context canceled",
+                        "warning seccomp is not enabled in your kernel, running container without default profile"):
+            self.assertTrue(any(rx.search(pattern) for rx in survey.BENIGN_MOTHER_PATTERNS), pattern)
+        self.assertFalse(any(rx.search("[Error] DownloadMonitoringService: Couldn't process tracked download X")
+                             for rx in survey.BENIGN_MOTHER_PATTERNS))
+
 
 if __name__ == "__main__":
     unittest.main()
