@@ -72,7 +72,7 @@ class ProblemLineTest(unittest.TestCase):
         self.assertFalse(survey.is_problem(line))
 
     def test_a_quoted_message_still_counts(self):
-        self.assertTrue(survey.is_problem('level=info msg="request failed"'))
+        self.assertTrue(survey.is_problem('level=warning msg="request failed"'))
         self.assertTrue(survey.is_problem('open "/etc/x.conf": permission denied, startup failed'))
 
 
@@ -327,9 +327,8 @@ class StructuredTest(unittest.TestCase):
 
     def test_a_record_with_a_real_error_still_counts(self):
         for line in ('{"level":50,"msg":"database connection lost"}',
-                     '{"level":"info","msg":"upload failed, retrying"}',
-                     '{"message":"Payment capture failed","level":400,"level_name":"ERROR"}',
-                     self.DELTA, self.DOCTRINE, self.IDLE,
+                                          '{"message":"Payment capture failed","level":400,"level_name":"ERROR"}',
+                     self.DELTA, self.IDLE,
                      'time="2026-12-23T00:21:32Z" level=error msg="container exited"'):
             self.assertTrue(survey.is_problem(line), line)
         self.assertEqual(survey.pattern_of('{"level":50,"msg":"database connection lost"}'),
@@ -351,7 +350,7 @@ class StructuredTest(unittest.TestCase):
         self.assertFalse(survey.benign_host("plmail-worker", survey.pattern_of(self.DOCTRINE)))
 
 
-class StructuredTest(unittest.TestCase):
+class StructuredKeyTest(unittest.TestCase):
     """A JSON or logfmt record is judged and keyed by its level and message
     (E2 and E3 of the log-pattern triage of 2026-12-23)."""
     MERCURE = ('{"level":"info","ts":%s,"logger":"http.handlers.mercure","msg":"Authorization error",'
@@ -383,8 +382,7 @@ class StructuredTest(unittest.TestCase):
 
     def test_a_real_error_still_counts(self):
         for line in ('{"level":50,"msg":"database connection lost"}',
-                     '{"level":"info","msg":"upload failed, retrying"}',
-                     '{"message":"Payment declined","level":400,"level_name":"ERROR"}',
+                                          '{"message":"Payment declined","level":400,"level_name":"ERROR"}',
                      'time="2026-12-23T00:21:32Z" level=error msg="cannot remove container"'):
             self.assertTrue(survey.is_problem(line), line)
         self.assertEqual(survey.pattern_of('{"message":"Payment declined","level_name":"ERROR"}'),
@@ -424,8 +422,9 @@ class StructuredTest(unittest.TestCase):
 
     def test_post_fix_entries_are_benign(self):
         for container, line in self.POST_FIX:
-            self.assertTrue(survey.is_problem(line), line)
-            self.assertTrue(survey.benign_host(container, survey.pattern_of(line)), line)
+            # An info record is no problem at all; a warning one is benign.
+            self.assertTrue(not survey.is_problem(line)
+                            or survey.benign_host(container, survey.pattern_of(line)), line)
 
     def test_post_fix_entries_keep_real_records(self):
         for container, line in (
@@ -444,6 +443,28 @@ class ListenerEventTest(unittest.TestCase):
         self.assertEqual({survey.pattern_of(warn.format(e)) for e in ("unpipe", "error", "close", "finish")},
                          {survey.pattern_of(warn.format("drain"))})
         self.assertIn("<n> <event> listeners added to", survey.pattern_of(warn.format("close")))
+
+
+
+class QuietLevelTest(unittest.TestCase):
+    """A record the app logged at info or below is not a problem (omniroute's
+    fallback machinery, the 24h live logs of 2026-12-23)."""
+    def test_an_info_record_is_not_a_problem_whatever_it_says(self):
+        for line in ('{"level":30,"msg":"Account 1a2b error cleared"}',
+                     '{"level":"info","msg":"upload failed, retrying"}',
+                     'time="2026-12-23T00:21:32Z" level=info msg="probe failed once"'):
+            self.assertFalse(survey.is_problem(line), line)
+    def test_a_plain_line_with_info_is_still_judged_by_its_words(self):
+        self.assertTrue(survey.is_problem("info: upload failed"))
+    def test_omniroute_fallback_warnings_are_benign(self):
+        for line in ('{"level":40,"msg":"Model nvidia/x exceeded 60000ms timeout — falling back"}',
+                     '{"level":40,"msg":"gemini | all 2 active accounts cooling down for model g (reset after 30s) | lastErrorCode=429, lastError=x"}',
+                     '{"level":40,"msg":"nvidia | all 1 accounts unavailable"}',
+                     '{"level":40,"msg":"Account 9f3e2a1b4c5d... unavailable (429), trying fallback"}',
+                     '{"level":40,"msg":"Stream ended before producing a non-ping SSE event (nvidia/x)"}'):
+            self.assertTrue(survey.is_problem(line), line)
+            self.assertTrue(survey.benign_host("omniroute", survey.pattern_of(line)), survey.pattern_of(line))
+        self.assertFalse(survey.benign_host("omniroute", "warn Every candidate failed"))
 
 
 if __name__ == "__main__":

@@ -222,9 +222,18 @@ def structured(text):
     return redact(f"{m.group(1)} {m.group(2)}")[0] if m else text
 
 
+# A JSON or logfmt record at one of these levels is the app saying all is well,
+# whatever words its message holds: omniroute's `info Account ... error cleared`,
+# Mercure's `info Authorization error` for an expired browser token.
+QUIET_LEVELS = {"trace", "debug", "info", "notice"}
+
+
 def is_problem(line):
     line = ANSI.sub("", line)  # a coloured level word (`\x1b[31merror`) counts too
-    line = structured(line)
+    record = structured(line)
+    if record != line and record.split(" ", 1)[0].lower() in QUIET_LEVELS:
+        return False
+    line = record
     line = URL.sub("<url>", line)
     line = QUOTED_PATH.sub('""', line)
     for m in TOKEN.finditer(line):
@@ -466,6 +475,17 @@ BENIGN_HOST_PATTERNS = (
     ("plmail-worker", re.compile(r"^info Authorization error$")),
     # #844 #877: Caddy cuts a Mercure SSE stream when the browser tab goes away.
     ("plmail-web", re.compile(r"^warn aborting with incomplete response$")),
+    # omniroute's routing at work: a slow model, a spent or rate-limited account,
+    # a stalled stream it retries once. It falls back to the next by design.
+    ("omniroute", re.compile(r"^warn (?:Model <path> exceeded <n>ms timeout — falling back"
+                             r"|\w+ \| all <n> (?:active )?accounts (?:cooling down|unavailable|rate limited)"
+                             r"|Account <hex>\.\.\. unavailable \(<n>\), trying fallback"
+                             r"|<path> retryable pre-output <n> — retrying"
+                             r"|\[<path>\] (?:all credentials cooling down|\[<n>\]: You are using a Trial key"
+                             r"|All \w+ accounts have exhausted their quota)"
+                             r"|<n> on connection <hex> - key primary cooling for"
+                             r"|<path> (?:closed the stream early before useful content|produced no readiness event) — retrying once"
+                             r"|Stream (?:ended before producing a|produced no) non-ping SSE event)")),
     # #616: the combo falls back to the next model by design (pino level 40).
     ("omniroute", re.compile(r"^warn Model <path> failed, trying next$")),
     # The JSON form of the H15 lines above (#1008, #689, #643): the same messages, now
