@@ -1,21 +1,21 @@
 schema = 1
 
 [packs."https://github.com/gastownhall/gascity-packs/tree/main/gascity"]
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
-commit = "003b0da0707aabc5dd73f9208856563faf92694d"
-fetched = "2026-12-18T22:40:41Z"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+commit = "d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+fetched = "2026-12-23T22:44:20Z"
 
 [packs."https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"]
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
-commit = "003b0da0707aabc5dd73f9208856563faf92694d"
-fetched = "2026-12-18T22:40:41Z"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+commit = "d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+fetched = "2026-12-23T22:44:20Z"
 
 [packs."https://github.com/gastownhall/gascity/tree/main/examples/bd"]
 version = "sha:c51cccfae5ecf9939a40c1298d0e3c061530814b"
 commit = "c51cccfae5ecf9939a40c1298d0e3c061530814b"
-fetched = "2026-12-18T22:40:41Z"
+fetched = "2026-12-23T22:44:20Z"
 
 [packs."https://github.com/gastownhall/gascity/tree/main/internal/bootstrap/packs/core"]
 version = "sha:c51cccfae5ecf9939a40c1298d0e3c061530814b"
 commit = "c51cccfae5ecf9939a40c1298d0e3c061530814b"
-fetched = "2026-12-18T22:40:41Z"
+fetched = "2026-12-23T22:44:20Z"

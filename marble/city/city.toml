@@ -133,7 +133,7 @@ script = "assets/gc-formula-requires.py"
 [defaults.rig.imports]
 [defaults.rig.imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
 # The roles pack brings the gc pack's formulas into each rig's own layers,
 # above the city's, so the rig needs the `gcreq` copies too (pack.toml, bead
 # home-manager-1fzz); `gcreq` loads after `gc` here as well.
@@ -146,7 +146,7 @@ default_branch = "main"
 [rigs.imports]
 [rigs.imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
 [rigs.imports.gcreq]
 source = "./packs/gc-formula-requires"
 
@@ -156,7 +156,7 @@ default_branch = "main"
 [rigs.imports]
 [rigs.imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
 [rigs.imports.gcreq]
 source = "./packs/gc-formula-requires"
 

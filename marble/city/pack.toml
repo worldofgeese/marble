@@ -14,7 +14,7 @@ source = "https://github.com/gastownhall/gascity/tree/main/internal/bootstrap/pa
 version = "sha:c51cccfae5ecf9939a40c1298d0e3c061530814b"
 [imports.gc]
 source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity"
-version = "sha:003b0da0707aabc5dd73f9208856563faf92694d"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
 # The gc pack's formulas on [requires] formula_compiler instead of the
 # deprecated contract = "graph.v2" (bead home-manager-1fzz): gc doctor's
 # formula-requirements warned once per formula, 34 times, and upstream has not
