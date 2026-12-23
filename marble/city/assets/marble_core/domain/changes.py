@@ -7,6 +7,9 @@ from __future__ import annotations
 import hashlib
 import re
 
+# Files every change may touch, whatever its plan names (home-manager-832c.6.7.1).
+ALWAYS_ALLOWED = frozenset({"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"})
+
 
 def clip(text: object, limit: int = 200) -> str:
     s = " ".join(str(text).split())

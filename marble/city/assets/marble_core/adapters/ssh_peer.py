@@ -1,7 +1,24 @@
 """SSH (Linux/macOS/Windows) and Wireless ADB (Android) peer adapters."""
+import math
+import shlex
 import subprocess
 from typing import Optional
 from marble_core.ports.shell import CommandResult
+
+
+# After its budget, timeout(1) on the host sends TERM, then KILL this much later.
+HOST_KILL_GRACE = 5
+
+
+def host_command(script: str, timeout: Optional[float]) -> str:
+    """script as the command ssh runs on a Linux host: under timeout(1) with
+    timeout seconds, rounded up, or unchanged when timeout is None. Killing
+    ssh does not stop the script on the host (home-manager-832c.5.8.2), so
+    every remote script with a budget carries it to the host."""
+    if timeout is None:
+        return script
+    return (f"timeout --kill-after={HOST_KILL_GRACE} {max(math.ceil(timeout), 1)} "
+            f"bash -c {shlex.quote(script)}")
 
 
 class SshPeerAdapter:

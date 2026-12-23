@@ -427,5 +427,21 @@ class SettleResultIsolationTest(unittest.TestCase):
         self.assertEqual(verdict, "passed")
 
 
+
+class RecordRevertTest(unittest.TestCase):
+    """A tombstone that cannot be written is said, not lost; a handover records none."""
+    def test_a_failed_tombstone_write_is_said(self):
+        err = mock.MagicMock()
+        with mock.patch.object(undo.tombstones, "record_tombstone", side_effect=OSError("disk full")), \
+             mock.patch.object(undo.sys, "stderr", err):
+            undo.record_revert("c1", {"title": "t"}, ["a.txt"], ["x.service"], "abc", "")
+        self.assertIn("could not record the revert of c1: disk full",
+                      "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_a_handover_records_nothing(self):
+        with mock.patch.object(undo.tombstones, "record_tombstone") as rec:
+            undo.record_revert("c1", {}, ["a.txt"], [], "abc", "fault-agent")
+        rec.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

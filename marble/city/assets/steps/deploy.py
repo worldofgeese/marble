@@ -118,13 +118,10 @@ PIN_NAME = "openclaw-host"
 # from the working tree; an undo to a commit without it pins nothing.
 PIN_STEP = "git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
-# Single source of truth for ALWAYS_ALLOWED shared with checks/classify.py (home-manager-832c.6.7.1).
-# Post-commit guard_violations stays in deploy.py because it inspects the committed diff
-# inside the one-shot runner step (ADR-0003 §4).
-try:
-    from checks.classify import ALWAYS_ALLOWED  # noqa: E402
-except Exception:
-    ALWAYS_ALLOWED = {"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"}
+# One list with checks/classify.py, in the domain; no second copy to drift
+# (home-manager-832c.6.7.1). Post-commit guard_violations stays in deploy.py
+# because it inspects the committed diff inside the one-shot runner step (ADR-0003 §4).
+from marble_core.domain.changes import ALWAYS_ALLOWED  # noqa: E402
 
 
 def two_clones():

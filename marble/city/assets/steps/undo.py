@@ -367,6 +367,25 @@ def undo_side(cid, repo, order, units, kinds):
     return paths, head, revert
 
 
+def record_revert(cid, change, paths, units, revert, claimed):
+    """Write the tombstone, the failed-pass capture and the model outcome for a
+    reverted change. A handover is not a verdict on the change: no tombstone,
+    no model penalty. A tombstone that cannot be written is said on stderr,
+    because without it the next plan may pick the change it just reverted."""
+    if claimed:
+        return
+    try:
+        tombstones.record_tombstone(
+            PASS, cid, change.get("title", cid),
+            tombstones._normalize_str_list(change.get("files")) or list(paths),
+            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
+        )
+        tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
+        model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
+    except OSError as e:
+        print(f"undo: could not record the revert of {cid}: {e}", file=sys.stderr)
+
+
 def undo(cid, change, meta, feedback, claimed=""):
     """Revert the change, push it, put the old version back, and ask for the check.
 
@@ -428,18 +447,7 @@ def undo(cid, change, meta, feedback, claimed=""):
                          "revert": revert, "reverted": order, "units": units, "kinds": kinds,
                          "check": change.get("check", ""), "feedback": feedback,
                          "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-    try:
-        if claimed:  # a handover, not a verdict on the change: no tombstone, no model penalty
-            raise OSError("handover")
-        tombstones.record_tombstone(
-            PASS, cid, change.get("title", cid),
-            tombstones._normalize_str_list(change.get("files")) or list(paths),
-            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
-        )
-        tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
-        model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
-    except OSError:
-        pass
+    record_revert(cid, change, paths, units, revert, claimed)
     # A handed-over unit is the fault agent's now: the check does not judge it.
     write_request(cid, change, meta, "skipped" if claimed else "applied", feedback)
     why = f" because another agent claimed {claimed}" if claimed else ""
@@ -503,18 +511,7 @@ def undo_lanes(cid, change, meta, feedback, claimed=""):
                          "heads": heads, "revert": revert, "reverted": order, "units": units, "kinds": kinds,
                          "check": change.get("check", ""), "feedback": feedback,
                          "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-    try:
-        if claimed:  # a handover, not a verdict on the change: no tombstone, no model penalty
-            raise OSError("handover")
-        tombstones.record_tombstone(
-            PASS, cid, change.get("title", cid),
-            tombstones._normalize_str_list(change.get("files")) or list(paths),
-            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
-        )
-        tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
-        model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
-    except OSError:
-        pass
+    record_revert(cid, change, paths, units, revert, claimed)
     # A handed-over unit is the fault agent's now: the check does not judge it.
     write_request(cid, change, meta, "skipped" if claimed else "applied", feedback)
     why = f" because another agent claimed {claimed}" if claimed else ""

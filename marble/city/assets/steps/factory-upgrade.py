@@ -648,8 +648,8 @@ def main():
         wt.cleanup(worktree_bead, receipt=receipt, repo=deploy.CLONE)
         if marble_receipt is not None:
             wt.cleanup(state["marble_worktree_bead"], receipt=marble_receipt, repo=deploy.MARBLE_CLONE)
-    except Exception:
-        pass
+    except Exception as e:  # the push landed; reclaim_worktrees sweeps what is left
+        print(f"factory-upgrade: worktree cleanup failed: {e}", file=sys.stderr)
     link = f"{FORGEJO_WEB}/{REPO}/commit/{commit}"
     meta = {"marble.result": "queued", "marble.change": "upgrade", "marble.class": "factory",
             "marble.title": f"factory image {tag}", "marble.image": tag, "marble.commit": commit}

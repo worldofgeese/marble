@@ -122,6 +122,7 @@ if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import backup as _domain_backup
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.ssh_peer import host_command  # noqa: E402
 from marble_core.domain.backup import age_text, flat, seconds, utc
 
 import zerobyte
@@ -686,8 +687,14 @@ def _git(*args):
     return proc.stdout
 
 
+# The host's share of the ssh budget: timeout(1) there ends the script a
+# little before ssh gives up here.
+REMOTE_MARGIN = 10
+
+
 def _ssh_host(script, timeout=60):
-    return subprocess.run(["ssh", "host", script], stdin=subprocess.DEVNULL,
+    remote = host_command(script, max(timeout - REMOTE_MARGIN, 1))
+    return subprocess.run(["ssh", "host", remote], stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=timeout)
 
 

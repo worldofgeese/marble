@@ -45,7 +45,7 @@ def validate_exclusions(value):
 
 
 def write_state(path, data):
-    STATE.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tdarr-inventory-")
     try:
         with os.fdopen(fd, "w") as stream:

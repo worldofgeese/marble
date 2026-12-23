@@ -151,8 +151,8 @@ def last_write(since):
     in the maintainer's OpenCode sessions after since, or None. Only parts
     count: a nudge's interrupt updates the hung message itself (its error is
     MessageAbortedError), and that is not an answer."""
-    if not OPENCODE_DB.exists():
-        return None
+    if not OPENCODE_DB.exists():  # unknown, not quiet: no step is ended on a missing database
+        raise FileNotFoundError(f"no OpenCode database at {OPENCODE_DB}")
     ms = int(since.timestamp() * 1000)
     db = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=20)
     try:
@@ -524,6 +524,66 @@ def finish_interrupted_closes(now):
     return acted
 
 
+def watch_step(step, now):
+    """What the watch did about one model step: a list of lines, often empty."""
+    acted = []
+    step["metadata"] = meta = step.get("metadata") or {}
+    root = meta.get("gc.root_bead_id")
+    if not root:
+        return []
+    if step.get("started_at"):
+        started = parse(step["started_at"])
+    elif meta.get("marble.ready_since"):
+        started = parse(meta["marble.ready_since"])
+    else:  # the watch counts a ready step's quiet time from its first look
+        run("gc", "bd", "update", step["id"], "--set-metadata",
+            f"marble.ready_since={now.isoformat(timespec='seconds')}")
+        return []
+    shown = json.loads(run("gc", "bd", "show", root, "--json"))
+    shown = shown[0] if isinstance(shown, list) else shown
+    if shown.get("status") == "closed":
+        return []
+    name = f"apply {meta['marble.change']}" if meta.get("marble.change") else "classify"
+    nudged = parse(meta["marble.nudged_at"]) if meta.get("marble.nudged_at") else None
+    wrote = last_write(started)
+    # A nudge counts until the model writes again.
+    nudges = int(meta.get("marble.nudges") or 0) if nudged and not (wrote and wrote > nudged) else 0
+    # A finished quota recovery starts the quiet clock again: the new
+    # session needs time to start before it can write.
+    recovered = parse(meta[RECOVERED_AT_KEY]) if meta.get(RECOVERED_AT_KEY) else None
+    quiet_since = max(t for t in (started, wrote, nudged, recovered) if t)
+    quiet = now - quiet_since
+    elapsed = now - started
+    stalled = (shown.get("metadata") or {}).get("marble.stalled")
+    is_classify = not meta.get("marble.change")
+    if stalled:  # a model step that came ready after the end of the pass's model work
+        acted.append(f"{step['id']}: " + end_model_work(step, root, name, now, stalled))
+    elif is_classify and classify_check_passed(root) and (quiet >= QUOTA_QUIET or elapsed >= MAX_STEP):
+        acted.append(f"{step['id']}: " + finish_checked_classify(
+            step, root, now,
+            f"elapsed {int(elapsed.total_seconds() // 60)}m, quiet {int(quiet.total_seconds() // 60)}m"))
+    elif elapsed >= MAX_STEP:
+        acted.append(f"{step['id']}: " + end_model_work(
+            step, root, name, now,
+            reason=f"exceeded the {MAX_STEP_MINUTES}-minute wall-clock budget in {name}"))
+    elif (is_classify and elapsed >= WRAP_UP and not meta.get(WRAP_UP_META_KEY)
+          and (PASSES / root).is_dir()):
+        acted.append(f"{step['id']} ({name} of {root}): " + wrap_up_nudge(step, root, now, elapsed))
+    elif quiet < QUOTA_QUIET:
+        return []
+    else:
+        stuck = quota_stuck()
+        if stuck:  # the provider is counting hours down: move, do not nudge
+            acted.append(f"{step['id']}: " + recover_quota(step, root, name, now, *stuck))
+        elif quiet < QUIET:
+            return []
+        elif nudges < NUDGES:
+            acted.append(f"{step['id']} ({name} of {root}): " + nudge(step, nudges + 1, now))
+        else:
+            acted.append(f"{step['id']}: " + end_model_work(step, root, name, now))
+    return acted
+
+
 def main():
     now = datetime.now(timezone.utc)
     acted = finish_interrupted_closes(now)
@@ -539,64 +599,18 @@ def main():
             out = run("gc", *listing, "--json", "--limit", "0",
                       "--metadata-field", f"gc.run_target={agent}").strip()
             steps += json.loads(out) if out else []
+    failed = 0
     for step in {s["id"]: s for s in steps}.values():
-        step["metadata"] = meta = step.get("metadata") or {}
-        root = meta.get("gc.root_bead_id")
-        if not root:
-            continue
-        if step.get("started_at"):
-            started = parse(step["started_at"])
-        elif meta.get("marble.ready_since"):
-            started = parse(meta["marble.ready_since"])
-        else:  # the watch counts a ready step's quiet time from its first look
-            run("gc", "bd", "update", step["id"], "--set-metadata",
-                f"marble.ready_since={now.isoformat(timespec='seconds')}")
-            continue
-        shown = json.loads(run("gc", "bd", "show", root, "--json"))
-        shown = shown[0] if isinstance(shown, list) else shown
-        if shown.get("status") == "closed":
-            continue
-        name = f"apply {meta['marble.change']}" if meta.get("marble.change") else "classify"
-        nudged = parse(meta["marble.nudged_at"]) if meta.get("marble.nudged_at") else None
-        wrote = last_write(started)
-        # A nudge counts until the model writes again.
-        nudges = int(meta.get("marble.nudges") or 0) if nudged and not (wrote and wrote > nudged) else 0
-        # A finished quota recovery starts the quiet clock again: the new
-        # session needs time to start before it can write.
-        recovered = parse(meta[RECOVERED_AT_KEY]) if meta.get(RECOVERED_AT_KEY) else None
-        quiet_since = max(t for t in (started, wrote, nudged, recovered) if t)
-        quiet = now - quiet_since
-        elapsed = now - started
-        stalled = (shown.get("metadata") or {}).get("marble.stalled")
-        is_classify = not meta.get("marble.change")
-        if stalled:  # a model step that came ready after the end of the pass's model work
-            acted.append(f"{step['id']}: " + end_model_work(step, root, name, now, stalled))
-        elif is_classify and classify_check_passed(root) and (quiet >= QUOTA_QUIET or elapsed >= MAX_STEP):
-            acted.append(f"{step['id']}: " + finish_checked_classify(
-                step, root, now,
-                f"elapsed {int(elapsed.total_seconds() // 60)}m, quiet {int(quiet.total_seconds() // 60)}m"))
-        elif elapsed >= MAX_STEP:
-            acted.append(f"{step['id']}: " + end_model_work(
-                step, root, name, now,
-                reason=f"exceeded the {MAX_STEP_MINUTES}-minute wall-clock budget in {name}"))
-        elif (is_classify and elapsed >= WRAP_UP and not meta.get(WRAP_UP_META_KEY)
-              and (PASSES / root).is_dir()):
-            acted.append(f"{step['id']} ({name} of {root}): " + wrap_up_nudge(step, root, now, elapsed))
-        elif quiet < QUOTA_QUIET:
-            continue
-        else:
-            stuck = quota_stuck()
-            if stuck:  # the provider is counting hours down: move, do not nudge
-                acted.append(f"{step['id']}: " + recover_quota(step, root, name, now, *stuck))
-            elif quiet < QUIET:
-                continue
-            elif nudges < NUDGES:
-                acted.append(f"{step['id']} ({name} of {root}): " + nudge(step, nudges + 1, now))
-            else:
-                acted.append(f"{step['id']}: " + end_model_work(step, root, name, now))
+        # One bad bead (an odd timestamp, a failed bd call) must not stop the
+        # sweep for every other step.
+        try:
+            acted += watch_step(step, now)
+        except Exception as e:
+            failed += 1
+            print(f"stall-watch: {step.get('id')}: {type(e).__name__}: {e}", file=sys.stderr)
     for line in acted:
         print(f"stall-watch: {line}")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

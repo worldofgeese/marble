@@ -128,17 +128,9 @@ def sentences(items):
     return " ".join(i if i.endswith(".") else i + "." for i in (str(i).strip() for i in items) if i)
 
 
-# After its budget, timeout(1) on the host sends TERM, then KILL this much later.
-HOST_KILL_GRACE = 5
-
-
-def host_command(script, timeout):
-    """script as the command ssh runs on the host: under timeout(1) with
-    timeout seconds, rounded up, or unchanged when timeout is None."""
-    if timeout is None:
-        return script
-    return (f"timeout --kill-after={HOST_KILL_GRACE} {max(math.ceil(timeout), 1)} "
-            f"bash -c {shlex.quote(script)}")
+# One definition, in the ssh adapter (ADR-0011): steps, checks and the
+# Tdarr scripts import it from here.
+from marble_core.adapters.ssh_peer import HOST_KILL_GRACE, host_command  # noqa: E402,F401
 
 
 def host(script, timeout=180, slack=0):

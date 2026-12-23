@@ -37,6 +37,7 @@ def run(inspect=False, seconds=3500):
 
 
 def write_state(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tdarr-search-")
     try:
         with os.fdopen(fd, "w") as stream:
