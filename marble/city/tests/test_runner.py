@@ -468,7 +468,7 @@ class MainTest(unittest.TestCase):
 
     def test_marble_failure_skips_and_closes_model_steps(self):
         root = bead(ROOT, "open", {"gc.kind": "workflow", "marble.failure": "model-temporary"})
-        rc, calls = self.run_main(attempt(), root, step="survey",
+        rc, calls = self.run_main(attempt(), root, step="migrations-wait",
                                   control=cleanup_control())
         self.assertEqual(rc, 0)
         self.assert_skipped(calls)
@@ -489,7 +489,7 @@ class MainTest(unittest.TestCase):
     def test_marble_failure_verify_and_report_still_run(self):
         # home-manager-832c.11.38 M4: a failed model pick ran no verify and
         # no Report; neither needs a model.
-        for step in ("verify", "report"):
+        for step in ("survey", "context", "verify", "report"):
             with self.subTest(step=step):
                 root = bead(ROOT, "open", {"gc.kind": "workflow",
                                            "marble.failure": "model-temporary"})
