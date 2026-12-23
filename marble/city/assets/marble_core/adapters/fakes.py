@@ -2,6 +2,7 @@
 from typing import Dict, List, Optional, Tuple
 from marble_core.ports.domains import MessageReceipt
 from marble_core.ports.inference import CompletionRequest, CompletionResponse
+from marble_core.ports.notify import Notice
 from marble_core.ports.shell import CommandResult
 
 
@@ -70,3 +71,17 @@ class FakeTelegramGateway:
         if self.error is not None:
             raise self.error
         return True
+
+
+class FakeNotifier:
+    """Records notices; send() never fails unless told to queue."""
+    def __init__(self, *, queue: bool = False):
+        self.sent: List[Notice] = []
+        self._queue = queue
+
+    def send(self, notice: Notice) -> str:
+        self.sent.append(notice)
+        return "queued" if self._queue else "sent"
+
+    def flush(self) -> Tuple[int, int]:
+        return 0, 0

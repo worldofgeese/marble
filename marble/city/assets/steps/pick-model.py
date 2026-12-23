@@ -84,6 +84,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common  # noqa: E402
 from _common import PASS, PASS_DIR, budget, clip, done, sentences  # noqa: E402
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
@@ -331,8 +332,7 @@ def previous_model():
 
 
 def notice(subject, body):
-    run("gc", "mail", "send", "human", "-s", f"[silent] Marble: {subject}", "-m", body,
-        "--dedup", f"marble-model-{PASS}", timeout=60).check_returncode()
+    return _common.notify(subject, body, False, f"marble-model-{PASS}")
 
 
 def record_quota(provider, model, detail, sid):

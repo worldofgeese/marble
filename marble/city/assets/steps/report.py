@@ -49,6 +49,7 @@ from marble_core.domain import reports as _domain_reports
 from marble_core.domain.reports import cause_key, causes, failing_notice_due
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common  # noqa: E402
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, clip, done, forgejo, host, sentences  # noqa: E402
 import limits  # noqa: E402
 import kypris  # noqa: E402
@@ -148,9 +149,7 @@ def bd_json(*args):
 def mail(subject, body, loud, key=None):
     """Send one Notice. key overrides the pass-wide dedup key: a pass may send
     more than one loud Notice (a failed undo names its own change)."""
-    subprocess.run(["gc", "mail", "send", "human", "-s", ("" if loud else "[silent] ") + f"Marble: {subject}",
-                    "-m", body, "--dedup", key or f"marble-report-{PASS}-{'loud' if loud else 'silent'}"],
-                   cwd=CITY, capture_output=True, timeout=60, check=True)
+    return _common.notify(subject, body, loud, key or f"marble-report-{PASS}-{'loud' if loud else 'silent'}")
 
 
 def failing(root_meta, steps, quiet=()):

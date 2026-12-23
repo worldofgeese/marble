@@ -21,6 +21,8 @@ if _ASSETS not in sys.path:
     sys.path.append(_ASSETS)
 from exitcodes import failure_meta  # noqa: E402
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
+from marble_core.ports.notify import Notice  # noqa: E402
 
 PASS = os.environ.get("MARBLE_PASS") or "manual"
 PASS_DIR = Path(os.environ.get("MARBLE_PASS_DIR") or f"/srv/marble/passes/{PASS}")
@@ -204,3 +206,13 @@ def github(path):
 
 HTTPError = urllib.error.HTTPError
 URLError = urllib.error.URLError
+
+
+# Every step tells Tao through one notifier: a mail that cannot go out now is
+# kept and stall-watch sends it later (marble_core/adapters/gc_mail.py).
+NOTIFIER = GcMailNotifier()
+
+
+def notify(subject, body, loud=True, dedup=""):
+    """Send one Notice; never raises. Returns "sent" or "queued"."""
+    return NOTIFIER.send(Notice(subject, body, loud, dedup))

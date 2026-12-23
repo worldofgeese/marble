@@ -137,7 +137,7 @@ class Filing(Base):
         self.assertIn("Filed by Marble", self.fake.posted)
         mail = [c for c in self.fake.calls if c[:3] == ("gc", "mail", "send")][0]
         self.assertEqual(mail[3], "human")
-        self.assertTrue(mail[5].startswith("[silent] Marble filed org/repo"))
+        self.assertTrue(mail[5].startswith("[silent] Marble: filed org/repo"))
         self.assertIn("https://github.com/org/repo/issues/42", mail[7])
         entry = self.ledger()[-1]
         self.assertEqual((entry["action"], entry["url"], entry["noted"]),

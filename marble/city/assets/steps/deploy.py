@@ -92,6 +92,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _common  # noqa: E402
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
 import unit_claims  # noqa: E402
@@ -210,10 +211,9 @@ def marble_git(*args, check=True):
 
 
 def notice(subject, body, loud=True):
-    subprocess.run(["gc", "mail", "send", "human", "-s",
-                    ("" if loud else "[silent] ") + f"Marble: {subject}", "-m", body,
-                    "--dedup", f"marble-{re.sub(r'[^a-z]+', '-', subject.lower())[:40]}-{PASS}"],
-                   cwd=CITY, capture_output=True, timeout=60)
+    """Tell Tao; never raises, and a mail that cannot go out now is kept."""
+    return _common.notify(subject, body, loud,
+                          f"marble-{re.sub(r'[^a-z]+', '-', subject.lower())[:40]}-{PASS}")
 
 
 def live_claims():

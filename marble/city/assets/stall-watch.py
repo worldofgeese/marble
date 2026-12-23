@@ -78,6 +78,11 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
 import unit_claims  # noqa: E402
+from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
+from marble_core.ports.notify import Notice  # noqa: E402
+
+# The steps' notices that could not go out are kept; this watch sends them.
+NOTIFIER = GcMailNotifier()
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
 from workflows import CITY, deadline, run, skip_model_steps  # noqa: E402
 
@@ -452,13 +457,9 @@ def recover_quota(step, root, name, now, session_id, line):
         "--set-metadata", f"{RECOVERED_AT_KEY}={recovery['at']}")
     if not replacement:  # the pass's model work ends here, and its request retries
         end_model_work(step, root, name, now)
-    try:
-        run("gc", "mail", "send", "human", "-s",
-            f"[silent] Marble: pass {root} " + ("moved off a quota-blocked model" if replacement
-                                                else "has no free model left"),
-            "-m", note, "--dedup", f"marble-quota-{root}-{(blocked or 'unknown').replace('/', '-')}")
-    except subprocess.CalledProcessError:
-        pass  # the bead and the pass dir already say it
+    NOTIFIER.send(Notice(f"pass {root} " + ("moved off a quota-blocked model" if replacement
+                                            else "has no free model left"),
+                         note, False, f"marble-quota-{root}-{(blocked or 'unknown').replace('/', '-')}"))
     return note
 
 
@@ -591,6 +592,12 @@ def main():
         acted += [f"claim {line}" for line in unit_claims.sweep(now)]
     except unit_claims.ClaimError as e:
         print(f"stall-watch: could not sweep the claim beads: {e}", file=sys.stderr)
+    try:
+        sent, kept = NOTIFIER.flush()
+        if sent or kept:
+            acted.append(f"notices: sent {sent} kept, {kept} still waiting")
+    except OSError as e:
+        print(f"stall-watch: could not flush the notice outbox: {e}", file=sys.stderr)
     steps = []
     # A step in progress, and a ready one: a model that stops answering at the
     # session's first call never claims its step.

@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common  # noqa: E402
 from _common import DRY_RUN, FORGEJO_WEB, PASS, PASS_DIR, REPO, done, forgejo, forgejo_all  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -87,9 +88,8 @@ def main():
         if not DRY_RUN:
             note(key, text)
             close(key, f"gave up after {len(tries)} runs: {', '.join(tries)}")
-            subprocess.run(["gc", "mail", "send", "human", "-s", f"Marble: request {named} stopped",
-                            "-m", f"{text} {url}", "--dedup", f"marble-request-{key}-gave-up"],
-                           cwd=CITY, capture_output=True, timeout=60, check=True)
+            _common.notify(f"request {named} stopped", f"{text} {url}", True,
+                           f"marble-request-{key}-gave-up")
         done("fail", f"Marble stopped request {named} after {len(tries)} runs: {', '.join(tries)}.",
              root_metadata={**root, "marble.failure": "request-gave-up"})
     body = (item.get("description" if intake.is_bead(key) else "body") or "").strip()

@@ -137,6 +137,11 @@ class RecoveryCase(unittest.TestCase):
             patch.object(watch, "sessions", side_effect=lambda: list(self.sessions)),
             patch.object(watch, "end_model_work", return_value="ended the model work"),
             patch.object(watch, "run", side_effect=fake_run),
+            # the notice goes through the notifier; its gc call lands in self.calls
+            patch.object(watch, "NOTIFIER", watch.GcMailNotifier(
+                outbox=self.tmp / "outbox.jsonl",
+                runner=lambda cmd, **kw: (self.calls.append(tuple(cmd)),
+                                          subprocess.CompletedProcess(cmd, 0, "", ""))[1])),
         ]
         for item in patches:
             item.start()
