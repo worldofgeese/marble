@@ -21,6 +21,7 @@ from unittest import mock
 CITY = Path(__file__).resolve().parents[1]
 ASSETS = CITY / "assets"
 sys.path.insert(0, str(ASSETS))
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
 sys.dont_write_bytecode = True
 
 spec = importlib.util.spec_from_file_location("omniroute_free_gw", ASSETS / "omniroute-free.py")
@@ -254,12 +255,11 @@ class AdminRequests(unittest.TestCase):
         self.assertIn("omniroute-admin@apply.service", err[0])
 
     def test_the_unit_is_started_over_marbles_own_host_shell(self):
-        with mock.patch.object(omniroute_admin.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            omniroute_admin.start_unit("catalog", 30)
-        args = run.call_args.args[0]
-        self.assertEqual(args[:2], ["ssh", "host"])
-        self.assertEqual(args[2], "systemctl --user start omniroute-admin@catalog.service")
+        peer = FakeRemotePeer()
+        with mock.patch.object(omniroute_admin, "PEER", peer):
+            self.assertEqual(omniroute_admin.start_unit("catalog", 30), 0)
+        self.assertEqual(peer.calls, [("host", "systemctl --user start omniroute-admin@catalog.service")])
+        self.assertEqual(peer.options[0]["timeout"], 30)
 
     def test_main_refuses_an_unknown_action(self):
         with contextlib.redirect_stderr(io.StringIO()):

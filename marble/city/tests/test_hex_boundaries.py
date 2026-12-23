@@ -63,7 +63,6 @@ RAW_SSH = {
     "marble_core/adapters/ssh_peer.py",
     "checks/health.py",  # already wraps in host_command; takes a runner
     "deadman-ping.py",
-    "omniroute_admin.py",
     "tdarr-backlog.py",
     "tdarr-import-commission.py",
     "tdarr-intake-evidence.py",

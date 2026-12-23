@@ -37,6 +37,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.append(str(Path(__file__).resolve().parent))
 from exitcodes import EX_CONFIG, EX_TEMPFAIL  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
@@ -93,15 +94,14 @@ def serve(action, reports=REPORTS, runner=subprocess.run):
     return code
 
 
+PEER = SshPeerAdapter(connect_timeout=10)
+
+
 def start_unit(action, timeout):
-    """Start the oneshot on the host and wait for it; never raises."""
-    # The same host path as steps/_common.host(): marble/ssh_config, Host host.
-    try:
-        return subprocess.run(["ssh", "host", f"systemctl --user start {UNIT.format(action)}"],
-                              stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=timeout).returncode
-    except (subprocess.SubprocessError, OSError):
-        return None
+    """Start the oneshot on the host and wait for it; its exit (124 out of
+    time, 255 or 127 no host); never raises. The same host path as
+    steps/_common.host(): marble/ssh_config, Host host."""
+    return PEER.run("host", f"systemctl --user start {UNIT.format(action)}", timeout=timeout).rc
 
 
 def request(action, timeout=ACTION_TIMEOUT + 30, reports=REPORTS, start=start_unit):
