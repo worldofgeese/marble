@@ -1,0 +1,15 @@
+# Reclaim the worktrees that killed or failed passes leave behind.
+#
+# Gas City removes a pass's worktree when the pass ends, but not after a kill
+# or a crash. On 2026-12-23 .gc/worktrees held 22 such worktrees (144 MB, back
+# to 2026-12-02), all for closed beads, because nothing ran
+# assets/reclaim_worktrees.py. --sweep takes only a worktree whose bead is
+# closed and that has been idle 6 h, at most 8 a run, and pushes any commit
+# main lacks to marble-preserved/<name> before it removes the worktree.
+[order]
+description = "Reclaim worktrees left by ended passes"
+exec = "assets/reclaim_worktrees.py --sweep"
+trigger = "cooldown"
+interval = "24h"
+timeout = "600s"
+schema = 1

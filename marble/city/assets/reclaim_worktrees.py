@@ -8,14 +8,32 @@ Never discards unmerged commits: pushes any unmerged worktree HEAD to
 Each worktree is reclaimed in the clone that owns it, read from its `.git`
 file: after ADR-0015 step 6 a worktree under .gc/worktrees may come from the
 state clone or from Marble's own (MARBLE_SRC_REPO). Until then both are one.
+
+The order orders/worktree-reclaim.toml runs it once a day with --sweep. Gas
+City removes a pass's worktree when the pass ends, but a pass that is killed
+or fails leaves it behind: on 2026-12-23 .gc/worktrees held 22 of them
+(144 MB), back to 2026-12-02, every one for a closed bead, and nothing ran
+this script. The sweep reclaims only a worktree whose bead gc reads as closed
+and that nothing has touched for MIN_IDLE, at most MAX_PER_RUN a run, so it
+never takes the worktree of a pass that is still running.
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True  # no __pycache__ in the city
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from workflows import CITY, deadline  # noqa: E402
+
+ORDER_TIMEOUT = 600  # orders/worktree-reclaim.toml timeout
+MAX_PER_RUN = 8  # each one can cost a push, an ls-remote and a remove
+MIN_IDLE = 6 * 3600  # seconds since the worktree last changed
+BEAD = re.compile(r"^(gcg-[0-9]+|ma-[a-z0-9]+)")
 
 
 def _run(cmd: list[str], cwd: Path | None = None, timeout: int = 60) -> tuple[int, str, str]:
@@ -71,11 +89,57 @@ def reclaim_worktree(repo: Path, worktree: Path, *, active_passes: set[str] | No
             "head": head, "preserved_ref": preserved_ref}
 
 
+def bead_closed(name: str, runner=_run) -> bool:
+    """True only when gc reads the worktree's bead as closed. A name with no
+    bead id (a hand-made worktree), a bead gc cannot read or any other status
+    keeps the worktree: a wrong "no" costs disk, a wrong "yes" a live pass."""
+    match = BEAD.match(name)
+    if not match:
+        return False
+    try:
+        rc, out, _ = runner(["gc", "bd", "show", match.group(1), "--json"], cwd=CITY, timeout=30)
+        row = json.loads(out) if rc == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    row = row[0] if isinstance(row, list) and row else row
+    return isinstance(row, dict) and row.get("status") == "closed"
+
+
+def idle(entry: Path, now: float, min_idle: float = MIN_IDLE) -> bool:
+    """Nothing has changed the worktree's top level for min_idle seconds."""
+    try:
+        return now - entry.stat().st_mtime >= min_idle
+    except OSError:
+        return False
+
+
+def sweep(repo: Path, wt_root: Path, *, closed=bead_closed, now=None, limit=MAX_PER_RUN) -> list[dict]:
+    """The order's run: reclaim up to `limit` idle worktrees of closed beads."""
+    now = time.time() if now is None else now
+    results, taken = [], 0
+    entries = sorted(e for e in wt_root.iterdir() if e.is_dir()) if wt_root.is_dir() else []
+    for entry in entries:
+        if taken >= limit:
+            break
+        if not idle(entry, now) or not closed(entry.name):
+            results.append({"worktree": entry.name, "action": "kept", "ok": True})
+            continue
+        taken += 1
+        results.append(reclaim_worktree(owning_repo(entry, repo), entry))
+    return results
+
+
 def main(argv: list[str]) -> int:
+    """By hand, `reclaim_worktrees.py [clone] [worktrees]` reclaims every
+    worktree there; the order adds --sweep for the guarded daily run."""
+    sweeping = "--sweep" in argv
+    argv = [a for a in argv if a != "--sweep"]
     repo = Path(argv[1]) if len(argv) > 1 else Path(STATE_REPO.clone)
     wt_root = Path(argv[2]) if len(argv) > 2 else Path("/srv/marble/city/.gc/worktrees")
     results = []
-    if wt_root.is_dir():
+    if sweeping:
+        results = sweep(repo, wt_root)
+    elif wt_root.is_dir():
         for entry in sorted(wt_root.iterdir()):
             if entry.is_dir():
                 results.append(reclaim_worktree(owning_repo(entry, repo), entry))
@@ -84,4 +148,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    deadline(ORDER_TIMEOUT)  # in the order only, never in a test that calls main()
     sys.exit(main(sys.argv))
