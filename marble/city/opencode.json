@@ -97,13 +97,6 @@
           },
           "name": "Marble free combo (NVIDIA, Groq, Google AI Studio, Cohere, Kilo and Cloudflare free tiers, free)"
         },
-        "nvidia/minimaxai/minimax-m3.1-flash": {
-          "cost": {
-            "input": 0,
-            "output": 0
-          },
-          "name": "MiniMax M3.1 Flash (NVIDIA API catalog) through OmniRoute"
-        },
         "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
           "cost": {
             "input": 0,
@@ -130,7 +123,6 @@
       "whitelist": [
         "marble-free",
         "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-        "nvidia/minimaxai/minimax-m3.1-flash",
         "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
         "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
         "nvidia/poolside/laguna-xs-2.1",

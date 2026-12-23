@@ -1034,7 +1034,7 @@ class RankedOrder(unittest.TestCase):
         self.path.write_text(json.dumps({"head": combo[0] if combo else None, "combo": combo}))
 
     def test_the_ranking_reorders_the_combo_and_may_leave_out_a_retired_model(self):
-        head = "nvidia/minimaxai/minimax-m3.1-flash"
+        head = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
         second = "cohere/command-a-03-2025"
         retired = "groq/openai/gpt-oss-120b"
         chosen = [head, second] + [ref for ref in self.allow if ref not in (head, second, retired)]
@@ -1211,26 +1211,26 @@ class CatalogMembers(unittest.TestCase):
             omniroute_free.catalog_members([self.MINIMAX], None, fetch)
 
     def test_apply_drops_the_unlisted_member_and_records_why(self):
+        # The member NVIDIA's own catalog leaves out must be one the allowlist
+        # holds, so the test takes it from the real allowlist.
+        gone = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+        self.assertIn(gone, self.allow)
         chosen = list(self.allow)
         self.ranking(chosen)
-        listings = {"nvidia": ["nvidia/nemotron-3-ultra-550b-a55b",
-                               "nvidia/nemotron-3.5-super-vl-120b-a12b",
-                               "nvidia/nemotron-3.5-lightning-30b-a3b",
-                               "poolside/laguna-xs-2.1"]}
+        listings = {"nvidia": [ref.partition("/")[2] for ref in self.allow
+                               if ref.startswith("nvidia/") and ref != gone]}
         self.catalogs = lambda api, defs: (None, self.upstream(listings)[0])
         gateway = FakeGateway(live_state(load_defs()))
         code, result = self.run_main(["--apply"], gateway)
         self.assertEqual(code, 0)
         live = omniroute_free.combo_model_refs(gateway.state["combo"])
-        self.assertNotIn(self.MINIMAX, live)
-        self.assertEqual(live, [ref for ref in chosen if ref != self.MINIMAX])
-        self.assertEqual([item["model"] for item in result["droppedByCatalog"]],
-                         [self.MINIMAX])
+        self.assertNotIn(gone, live)
+        self.assertEqual(live, [ref for ref in chosen if ref != gone])
+        self.assertEqual([item["model"] for item in result["droppedByCatalog"]], [gone])
         self.assertTrue(result["droppedByCatalog"][0]["reason"])
         # The restricted key still names the whole allowlist: pick-model.py's
         # per-provider routes are not the combo's business.
-        self.assertIn(self.MINIMAX, gateway.state["keys"][0]["allowedModels"])
-
+        self.assertIn(gone, gateway.state["keys"][0]["allowedModels"])
 
 if __name__ == "__main__":
     unittest.main()

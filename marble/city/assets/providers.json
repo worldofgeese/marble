@@ -24,12 +24,11 @@
       "shared": false,
       "models": [
         "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-        "nvidia/minimaxai/minimax-m3.1-flash",
         "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
         "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
         "nvidia/poolside/laguna-xs-2.1"
       ],
-      "why": "The NVIDIA API catalog's trial endpoints have rate limits and send no bill. Each model did a whole classify in a probe before it went on the list; each has its own limit. MiniMax M3.1 Flash is absent from the gateway's own model map but NVIDIA's /v1/models lists it and the gateway routes it (200 on 2026-12-01), so the applier's catalog check keeps it (bead home-manager-q1kv)."
+      "why": "The NVIDIA API catalog's trial endpoints have rate limits and send no bill. Each model did a whole classify in a probe before it went on the list; each has its own limit. MiniMax M3.1 Flash came off the list on 2026-12-23: the gateway's log has 1401 requests to it from 2026-12-19 to 2026-12-23 and not one answer (each waited 20 s for response headers, then 504). As the combo's head it made every combo request wait 20 to 40 s before nemotron answered, and pass gcg-602113's probes of the combo ran out of time. Put it back when NVIDIA serves it again."
     },
     {
       "id": "groq",
