@@ -523,17 +523,23 @@ def main():
         except (OSError, TypeError, ValueError) as e:
             print(f"run-step: cannot save the result of {step}: {e}", file=sys.stderr)
     outcome = result["outcome"]
-    summary = str(result.get("summary") or outcome).strip()
+    # A summary of only whitespace, or metadata that is not an object, must not
+    # crash the one script that closes the step (it would stay open for good).
+    summary = str(result.get("summary") or "").strip() or outcome
     print(f"run-step: {step} on {bead}: {outcome}: {summary.splitlines()[0]}")
     if is_closed(bead):
         print(f"run-step: {bead} was closed while {step} ran (pass interrupted). The result is dropped")
         return 0
     try:
-        retry(set_metadata, root, result.get("root_metadata") or {})
+        root_metadata = result.get("root_metadata") or {}
+        retry(set_metadata, root, root_metadata if isinstance(root_metadata, dict) else {})
     except BD_ERRORS as e:
         summary += f"\n\nCannot write the pass's metadata: {bd_error(e)}"
         outcome = "fail"
     metadata = result.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        summary += f"\n\nThe step's metadata was not an object and was dropped: {str(metadata)[:200]}"
+        metadata = {}
     return 0 if finish(bead, outcome, summary, summary.splitlines()[0], metadata) else 1
 
 

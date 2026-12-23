@@ -606,11 +606,11 @@ class BdFailureTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.runs = []
 
-    def main(self, fake, outcome="pass"):
+    def main(self, fake, outcome="pass", result=None):
         def fake_run(step_name, env, pass_dir):
             self.runs.append(step_name)
-            return {"outcome": outcome, "summary": "deployed",
-                    "metadata": {"marble.deployed": "abc"}}
+            return result or {"outcome": outcome, "summary": "deployed",
+                              "metadata": {"marble.deployed": "abc"}}
 
         env = {
             "GC_SCRIPT_BEAD_ID": STEP,
@@ -634,6 +634,15 @@ class BdFailureTest(unittest.TestCase):
                         step["close_reason"])
         self.assertIn("connection refused", step["close_reason"])
 
+    def test_a_blank_summary_and_bad_metadata_still_close_the_step(self):
+        fake = FlakyBd(self.beads())
+        self.assertEqual(self.main(fake, result={"outcome": "pass", "summary": "  \n ",
+                                                 "metadata": ["not", "a", "dict"],
+                                                 "root_metadata": "nor this"}), 0)
+        step = fake.beads[STEP]
+        self.assertEqual(step["status"], "closed")
+        self.assertEqual(step["metadata"]["gc.outcome"], "pass")
+        self.assertEqual(step["close_reason"], "pass")
     def test_show_fails_once_is_retried(self):
         fake = FlakyBd(self.beads(), fail={"show": 1})
         self.assertEqual(self.main(fake), 0)

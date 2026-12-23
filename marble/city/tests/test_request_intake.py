@@ -179,5 +179,21 @@ class ReportAnswersTheBead(unittest.TestCase):
         self.assertEqual([c[:2] for c in calls], [("comments", "add")])
 
 
+    def test_a_failed_pass_with_a_broken_answer_still_comments(self):
+        """A failed pass whose classify.json answer is not a string once raised
+        AttributeError and lost the Report."""
+        note, calls = self.answer(["plan did not pass"], answer={"not": "text"})
+        self.assertEqual(note, "request remains open: the pass did not finish")
+        self.assertEqual([c[:2] for c in calls], [("comments", "add")])
+    def test_the_request_title_survives_a_missing_request_file(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(report, "PASS_DIR", Path(tmp)), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(report.request_title(), "")
+            (Path(tmp) / "request.json").write_text("[1]")
+            self.assertEqual(report.request_title(), "")
+            (Path(tmp) / "request.json").write_text('{"title": "fix it"}')
+            self.assertEqual(report.request_title(), "fix it")
+
+
 if __name__ == "__main__":
     unittest.main()

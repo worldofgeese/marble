@@ -112,6 +112,33 @@ class CityApplyTest(unittest.TestCase):
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertIn("no drift", check.stdout)
 
+    def test_an_apply_whose_reload_failed_is_applied_again(self):
+        """A failed gc reload once left the files in place and the manifest
+        written, so the next apply saw no drift and never reloaded."""
+        gc = self.r.bin / "gc"
+        gc.write_text("#!/bin/sh\nexit 1\n")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertTrue((self.city / ".marble-applied.applying").exists())
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("PARTIAL", check.stdout)
+        gc.write_text("#!/bin/sh\necho reloaded\nexit 0\n")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("reloaded", out.stdout)
+        self.assertFalse((self.city / ".marble-applied.applying").exists())
+        check = self.r.run(self.r.stale, self.city, "--check", src=self.r.newer)
+        self.assertIn("no drift", check.stdout)
+    def test_a_manifest_path_outside_the_city_is_never_removed(self):
+        outside = self.root / "outside.txt"
+        outside.write_text("keep\n")
+        self.r.run(self.r.stale, self.city, src=self.r.newer)
+        manifest = self.city / ".marble-applied"
+        manifest.write_text(manifest.read_text() + "../outside.txt\n" + str(outside) + "\n")
+        out = self.r.run(self.r.stale, self.city, src=self.r.newer)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(outside.exists())
     def test_the_manifest_records_the_source_commit(self):
         head = git(self.r.newer, "rev-parse", "HEAD")
         self.r.run(self.r.stale, self.city, src=self.r.newer, sha=head)

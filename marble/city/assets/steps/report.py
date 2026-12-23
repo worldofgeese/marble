@@ -392,6 +392,17 @@ def previous_verdict(roots=None):
 # failing_notice_due imported from marble_core.domain.reports
 
 
+def request_title():
+    """The request's title for the Report, or "" when request.json is gone or
+    broken: answer_request may have closed it, and the Report must still go out."""
+    try:
+        title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"report: cannot read the request title: {e}", file=sys.stderr)
+        return ""
+    return title if isinstance(title, str) else ""
+
+
 def answer_request(number, lines, fails, bd=None):
     """Report the request's outcome; leave unsuccessful requests open for retry.
 
@@ -421,6 +432,8 @@ def answer_request(number, lines, fails, bd=None):
 
     if not fails and (not isinstance(answer, str) or not answer.strip()):
         return "cannot answer request: the model wrote no answer"
+    if not isinstance(answer, str):
+        answer = ""  # a failed pass may have no answer, or a broken one
 
     # For marble-self beads: check if this was a change request with 0 changes
     # and a non-informational answer. If so, leave it open.
@@ -888,10 +901,10 @@ def main():
         if no_model:
             body += [no_model, ""]
         if request:
-            title = json.loads((PASS_DIR / "request.json").read_text()).get("title", "")
+            title = request_title()
             where = ("a marble-self bead in the city store" if intake.is_bead(request)
                      else f"{FORGEJO_WEB}/{REPO}/issues/{request}")
-            body += [f"Request {intake.name(request)}, {title}: {where}"
+            body += [f"Request {intake.name(request)}{', ' + title if title else ''}: {where}"
                      + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
         body += ["Changes:"] + (lines or ["- none"])
         if fails:

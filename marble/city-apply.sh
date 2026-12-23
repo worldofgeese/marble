@@ -66,6 +66,12 @@ restart=0
 [ "$(rotation "$src/city.toml")" = "$(rotation "$city/city.toml")" ] || restart=1
 
 changed=0
+# An apply that stopped before its gc reload finished leaves this marker: the
+# files may match while the live gc still runs the old config. Apply again.
+if [ -f "$manifest.applying" ]; then
+  changed=1
+  echo "PARTIAL  the last apply did not finish ($(sed -n 's/^# source //p' "$manifest.applying"))"
+fi
 if [ "$mode" != --check ]; then
   # Mark partial before mutating live city so a mid-copy failure never leaves
   # a half-applied city claiming the previous clean commit (home-manager-832c.5.10.2).
@@ -119,6 +125,7 @@ for rel in "${tracked[@]}"; do is_tracked["$rel"]=1; done
 if [ -f "$manifest" ]; then
   while IFS= read -r rel; do
     case "$rel" in ''|'#'*) continue ;; esac
+    case "$rel" in /*|..|../*|*/../*|*/..) echo "skipped  $rel: not a path inside the city" >&2; continue ;; esac
     [ -n "${is_tracked["$rel"]:-}" ] && continue
     [ -e "$city/$rel" ] || continue
     changed=1
@@ -135,17 +142,17 @@ if [ "$mode" = --check ]; then
   [ "$changed" = 0 ] && echo "no drift"
   exit "$changed"
 fi
+case "$mode" in
+  --init) (cd "$city" && gc init --name marble --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city") ;;
+  apply) if [ "$changed" = 1 ]; then gc --city "$city" reload; else echo "nothing to apply"; fi ;;
+esac
 # The manifest records the commit the live city now holds, so `--check` and the
-# next apply can be traced to a source (deploy reads it through `--check`).
+# next apply can be traced to a source (deploy reads it through `--check`). It
+# is written, and the partial marker removed, only once gc has the new config.
 {
   printf '# source %s\n' "$head"
   printf '%s\n' "${tracked[@]}"
 } > "$manifest.tmp" && mv -f "$manifest.tmp" "$manifest" && rm -f "$manifest.applying"
-
-case "$mode" in
-  --init) cd "$city" && gc init --name marble --file "$city/city.toml" --preserve-existing --skip-provider-readiness "$city" ;;
-  apply) if [ "$changed" = 1 ]; then gc --city "$city" reload; else echo "nothing to apply"; fi ;;
-esac
 if [ "$restart" = 1 ]; then
   echo "restart needed: [events.rotation] in city.toml changed, and gc reads it only at start"
 fi

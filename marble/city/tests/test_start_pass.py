@@ -61,6 +61,12 @@ class StartPass(unittest.TestCase):
         row = json.loads(sp.shepherd.START_PASS_LEDGER.read_text())
         self.assertEqual((row["kind"], row["root"], row["why"]), ("pre-update", "gcg-77", "test"))
 
+    def test_an_unwritable_ledger_still_reports_the_started_pass(self):
+        """The pass started; a tempfail here would make the caller start another."""
+        with mock.patch.object(sp.shepherd, "START_PASS_LEDGER", self.tmp / "no-dir" / "start-pass.jsonl"), \
+                mock.patch("sys.stderr"):
+            self.assertEqual(self.start("pre-update", at("22:30")), 0)
+        self.assertEqual(len(self.calls), 1)
     def test_focus_is_passed_as_a_var(self):
         self.assertEqual(self.start("post-update", at("09:00"), "--focus", "bump jellyfin"), 0)
         self.assertEqual(self.calls[0][-2:], ["--var", "focus=bump jellyfin"])

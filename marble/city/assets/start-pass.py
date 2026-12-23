@@ -105,9 +105,14 @@ def main(argv, now=None):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"start-pass: no answer ({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)
             return EX_TEMPFAIL
-        with open(shepherd.START_PASS_LEDGER, "a") as ledger:
-            ledger.write(json.dumps({"at": shepherd.stamp(now), "kind": args.kind, "focus": args.focus,
-                                     "why": args.why[:300], "root": root}) + "\n")
+        # The pass has started; a ledger that cannot be written must not read as
+        # "no answer", or the caller would start a second pass.
+        try:
+            with open(shepherd.START_PASS_LEDGER, "a") as ledger:
+                ledger.write(json.dumps({"at": shepherd.stamp(now), "kind": args.kind, "focus": args.focus,
+                                         "why": args.why[:300], "root": root}) + "\n")
+        except OSError as e:
+            print(f"start-pass: {root} started, but the ledger was not written: {e}", file=sys.stderr)
     print(f"started {root} ({args.kind} pass)")
     return EX_OK
 

@@ -217,8 +217,13 @@ def notice(subject, body, loud=True):
 
 
 def live_claims():
+    """Files and units someone changed on the live checkout by hand. A failed
+    cd, git status or quadlet-drift run raises: a check that cannot run must
+    not read as a clean checkout (quadlet-drift exits 1 for drift, 0 for none)."""
     proc = host(f"cd {STATE_REPO.host_checkout} && git status --porcelain=v1 --untracked-files=all --ignored=matching && "
-                "./quadlet-drift.py </dev/null 2>&1 | grep -E '^(DRIFT|MISSING|EXTRA)' || true", timeout=90)
+                "{ out=$(./quadlet-drift.py </dev/null 2>&1); rc=$?; "
+                "printf '%s\\n' \"$out\" | grep -E '^(DRIFT|MISSING|EXTRA)'; "
+                "[ $rc -le 1 ] || { printf '%s\\n' \"$out\" | tail -5 >&2; exit 1; }; }", timeout=90)
     if proc.returncode != 0:
         raise RuntimeError(f"cannot read the live checkout: {proc.stderr.decode(errors='replace')[-200:]}")
     units, status = set(), []
