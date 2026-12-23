@@ -87,6 +87,11 @@ class CommandLineTest(unittest.TestCase):
         run_with(rec, timeout=None)
         self.assertEqual(rec.calls[0][0][-1], "df -P /")
         self.assertIsNone(rec.calls[0][1]["timeout"])
+    def test_no_timeout_under_a_deadline_still_bounds_the_host(self):
+        rec = Recorder()
+        run_with(rec, SshPeerAdapter(budget=lambda t: 40 if t is None else t), timeout=None)
+        self.assertEqual(rec.calls[0][1]["timeout"], 40)
+        self.assertTrue(rec.calls[0][0][-1].startswith("timeout --kill-after=5 40 "), rec.calls[0][0][-1])
 
     def test_user_port_input_and_bytes(self):
         rec = Recorder(out=b"x")

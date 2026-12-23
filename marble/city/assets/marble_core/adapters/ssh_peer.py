@@ -63,11 +63,15 @@ class SshPeerAdapter:
 
         slack: seconds ssh waits past the host's timeout, so timeout(1) on the
         host ends the command first and its output comes back. Both stay
-        within budget. timeout=None: no bound on either side."""
+        within budget. timeout=None: bound only by the deadline, on both
+        sides; with no deadline either, no bound at all."""
         wait = self._budget(None if timeout is None else timeout + slack)
         remote = None
-        if timeout is not None and host_timeout:
-            remote = max(min(timeout, wait - slack), 0.1)
+        # Any wait, even one set only by the deadline, also bounds the host:
+        # killing ssh at the deadline does not stop the command there.
+        if wait is not None and host_timeout:
+            cap = wait - slack
+            remote = max(cap if timeout is None else min(timeout, cap), 0.1)
         stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         return subprocess.run(self.argv(target, host_command(command, remote), user=user, port=port),
                               capture_output=True, text=text, timeout=wait, **stdin)
