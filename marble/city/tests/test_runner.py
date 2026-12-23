@@ -474,6 +474,18 @@ class MainTest(unittest.TestCase):
         self.assert_skipped(calls)
         self.assertEqual(len(calls["skip_model_steps"]), 1)
 
+    def test_a_skipped_fanout_source_hands_on_an_empty_list(self):
+        # Pass gcg-602113: a skipped plan gave its fanout no output, and the
+        # fanout failed as malformed_control_graph.
+        for status, step, key in (("open", "plan", "changes"), ("open", "migrations", "migrations"),
+                                  ("closed", "plan", "changes")):
+            with self.subTest(status=status, step=step):
+                root = bead(ROOT, status, {"gc.kind": "workflow", "marble.failure": "model-temporary"})
+                rc, calls = self.run_main(attempt(), root, step=step, control=cleanup_control())
+                self.assertEqual(rc, 0)
+                self.assertEqual(calls["run"], [])
+                self.assertEqual(calls["set_metadata"][0][1],
+                                 {"gc.outcome": "skipped", "gc.output_json": json.dumps({key: []})})
     def test_marble_failure_verify_and_report_still_run(self):
         # home-manager-832c.11.38 M4: a failed model pick ran no verify and
         # no Report; neither needs a model.

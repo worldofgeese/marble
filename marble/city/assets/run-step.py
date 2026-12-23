@@ -447,6 +447,18 @@ def run(step, env, pass_dir):
     return result
 
 
+# A step whose gc.output_json a fanout reads (formulas/maintenance-pass.toml,
+# for_each = "output.changes" and "output.migrations"). Skipped, it hands on an
+# empty list: with no output at all the fanout failed as
+# malformed_control_graph (pass gcg-602113).
+FANOUT_SOURCES = {"plan": "changes", "migrations": "migrations"}
+
+
+def skipped_output(step):
+    key = FANOUT_SOURCES.get(step)
+    return {"gc.output_json": json.dumps({key: []})} if key else None
+
+
 def main():
     bead = os.environ.get("GC_SCRIPT_BEAD_ID", "")
     if not SAFE_ID.fullmatch(bead):
@@ -495,7 +507,8 @@ def main():
                 skip_model_steps(root, why)
             except (subprocess.SubprocessError, ValueError) as e:
                 print(f"run-step: cannot close the model steps of {root}: {e}", file=sys.stderr)
-        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}."):
+        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}.",
+                                              skipped_output(step)):
             return 1
         return 0
     # A runner that restarts with the factory can reach a step of a pass that
@@ -505,7 +518,8 @@ def main():
     if closed and not settled:
         why = f"pass {root} was closed"
         print(f"run-step: {step} on {bead} does not run: {why}")
-        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}."):
+        if not is_closed(bead) and not finish(bead, "skipped", f"Not run: {why}.", f"Not run: {why}.",
+                                              skipped_output(step)):
             return 1
         return 0
     pass_dir = PASSES / root
