@@ -904,5 +904,143 @@ class SessionLimits(State):
                          {"nvidia", "gemini", "kilo-gateway"})
 
 
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def health(members, checked=NOW):
+    """A combo-health report as assets/combo-health.py stores it."""
+    return {"ok": True, "checkedAt": stamp(checked), "range": "24h", "combo": "marble-free",
+            "members": {ref: {"requests": count, "successRate": rate,
+                              "lastStatus": "error" if rate == 0 else "ok",
+                              "lastUsedAt": stamp(checked)}
+                        for ref, (count, rate) in members.items()}}
+
+
+class GatewayHealth(State):
+    """A member the gateway says answers nothing leaves the combo
+    (orders/combo-health.toml): 2026-12-19 to 12-23 the combo head answered none
+    of 1401 requests and every combo request waited on it."""
+
+    def setUp(self):
+        super().setUp()
+        self.store()
+        self.baseline = self.render_at()
+
+    def write_health(self, report):
+        (self.state / "gateway-health.json").write_text(
+            report if isinstance(report, str) else json.dumps(report))
+
+    def render_at(self, now=NOW):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            document = model_rank.render(TODAY, self.state, self.evidence, ALLOWED, now=now)
+        self.stderr = err.getvalue()
+        return document
+
+    def test_ten_requests_and_none_answered_leaves_the_combo(self):
+        self.write_health(health({"nvidia/nem-a": (10, 0), "gemini/gem-a": (40, 100)}))
+        document = self.render_at()
+        self.assertEqual(self.baseline["head"], "nvidia/nem-a")
+        self.assertNotIn("nvidia/nem-a", document["combo"])
+        self.assertEqual(document["head"], "gemini/gem-a")
+        why = ("the gateway answered none of its 10 requests in the 24 h before "
+               "2026-11-30T12:00:00Z")
+        row = next(row for row in document["models"] if row["ref"] == "nvidia/nem-a")
+        self.assertEqual(row["unfit"], why)
+        self.assertEqual(row["status"], "ranked")  # keeps its row and its place
+        self.assertEqual(document["order"], self.baseline["order"])
+        self.assertEqual(document["unfit"], {"nvidia/nem-a": why})
+        self.assertEqual(document["not_answering"], ["nvidia/nem-a"])
+        self.assertIn("nvidia/nem-a", document["dropped"])
+        self.assertEqual(document["counts"]["combo"], self.baseline["counts"]["combo"] - 1)
+        self.assertIn("1 not answering at the gateway", model_rank.summary(document))
+
+    def test_nine_requests_are_not_enough_to_judge(self):
+        self.write_health(health({"nvidia/nem-a": (9, 0)}))
+        self.assertEqual(self.render_at(), self.baseline)
+
+    def test_any_success_keeps_the_member(self):
+        self.write_health(health({"nvidia/nem-a": (1401, 0.5)}))
+        self.assertEqual(self.render_at(), self.baseline)
+        self.write_health(health({"nvidia/nem-a": (1401, None)}))
+        self.assertEqual(self.render_at(), self.baseline)
+
+    def test_a_quiet_report_leaves_the_render_byte_for_byte(self):
+        self.write_health(health({ref: (50, 100) for ref in ALLOWED}))
+        self.assertEqual(self.render_at(), self.baseline)
+
+    def test_a_missing_or_old_report_is_ignored_without_a_word(self):
+        self.assertEqual(self.render_at(), self.baseline)
+        self.write_health(health({"nvidia/nem-a": (10, 0)}, checked=NOW - timedelta(hours=6, seconds=1)))
+        self.assertEqual(self.render_at(), self.baseline)
+        self.assertEqual(self.stderr, "")
+        self.write_health(health({"nvidia/nem-a": (10, 0)}, checked=NOW - timedelta(hours=5)))
+        self.assertNotIn("nvidia/nem-a", self.render_at()["combo"])
+
+    def test_a_broken_report_is_ignored_with_a_note_never_exit_78(self):
+        broken = ["{not json", json.dumps({"ok": False}),
+                  json.dumps({"ok": True, "checkedAt": stamp(NOW), "members": []}),
+                  json.dumps({"ok": True, "checkedAt": "yesterday", "members": {}}),
+                  json.dumps({"ok": True, "checkedAt": stamp(NOW),
+                              "members": {"nvidia/nem-a": {"requests": "ten", "successRate": 0}}})]
+        for text in broken:
+            with self.subTest(text=text):
+                self.write_health(text)
+                self.assertEqual(self.render_at(), self.baseline)
+                self.assertIn("ignoring", self.stderr)
+                self.assertEqual(self.run_cli("--render"), 0)
+
+    def test_the_last_member_is_never_dropped(self):
+        self.write_health(health({ref: (12, 0) for ref in ALLOWED}))
+        document = self.render_at()
+        self.assertEqual(document["combo"], self.baseline["combo"])
+        self.assertTrue(document["head"])
+        self.assertEqual(document["not_answering_kept"]["refs"], sorted(self.baseline["combo"]))
+        self.assertNotIn("not_answering", document)
+        self.assertEqual(document["unfit"], {})
+        self.assertIn("the combo is kept whole", model_rank.summary(document))
+
+    def test_all_but_one_dead_leaves_that_one(self):
+        alive = self.baseline["combo"][-1]
+        self.write_health(health({ref: (12, 0) for ref in ALLOWED if ref != alive}))
+        document = self.render_at()
+        self.assertEqual(document["combo"], [alive])
+        self.assertEqual(document["head"], alive)
+
+    def test_a_dropped_member_rejoins_when_the_gateway_has_no_count_for_it(self):
+        # Out of the combo it gets no traffic: the next report has no row (or
+        # fewer than 10 requests) for it, so the ranking takes it back.
+        self.write_health(health({"nvidia/nem-a": (10, 0)}))
+        self.assertNotIn("nvidia/nem-a", self.render_at()["combo"])
+        self.write_health(health({"gemini/gem-a": (30, 100)}))
+        self.assertEqual(self.render_at(), self.baseline)
+
+    def test_a_member_going_dead_makes_the_order_due(self):
+        self.vouch_everything()
+        self.assertEqual(self.run_cli("--render"), 0)
+        self.assertEqual(self.run_cli("--status"), 1)
+        stored = json.loads((self.state / "model-ranking.json").read_text())
+        head = stored["head"]
+        self.write_health(health({head: (25, 0)}, checked=datetime.now(timezone.utc)))
+        self.assertEqual(self.run_cli("--check"), 1)
+        self.assertEqual(self.run_cli("--status"), 0)
+        self.assertEqual(self.run_cli("--render"), 0)
+        fresh = json.loads((self.state / "model-ranking.json").read_text())
+        self.assertNotIn(head, fresh["combo"])
+        self.assertIn(head, fresh["unfit"])
+        self.assertEqual(self.run_cli("--status"), 1)
+
+    vouch_everything = Staleness.vouch_everything
+
+    def test_the_rule_is_pure(self):
+        report = health({"a/x": (10, 0), "a/y": (9, 0), "a/z": (10, 1), "a/w": (0, 0)})
+        self.assertEqual(sorted(model_rank.not_answering(report)), ["a/x"])
+        self.assertEqual(model_rank.not_answering(None), {})
+        self.assertEqual(model_rank.DEAD_MIN_REQUESTS, 10)
+
+
 if __name__ == "__main__":
     unittest.main()

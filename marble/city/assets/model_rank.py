@@ -18,6 +18,11 @@ combo, with the reason under `unfit` (beads home-manager-832c.10.22, .10.24).
 
 `assets/model_catalog.py` writes the catalog this reads; when it is absent the
 checked-in evidence and the pass's own tier file still produce a ranking.
+`assets/combo-health.py` writes the gateway's own count of each combo member's
+answers (gateway-health.json); a member that answered none of its last 10 or
+more requests stays out of the combo the same way, under `unfit`. That file is
+the gateway's view, not evidence: when it is missing, old or broken the ranking
+is rendered without it.
 
     model_rank.py                 render, write model-ranking.json and *.prev.json
     model_rank.py --check         compare the stored ranking with a fresh render
@@ -60,6 +65,18 @@ RANKING_FILE = STATE / "model-ranking.json"
 PREV_FILE = STATE / "ranking.prev.json"
 CATALOG_FILE = STATE / "catalog.json"
 TIERS_FILE = STATE / "tiers.json"
+# The gateway's per-member answers, written by assets/combo-health.py
+# (orders/combo-health.toml, every 2 h).
+HEALTH_FILE = STATE / "gateway-health.json"
+# 2026-12-19 to 12-23 the combo head answered none of 1401 requests; each one
+# waited 20 s for headers, then 504, and every combo request paid that before
+# it fell through. A member is "not answering" when the gateway sent it at least
+# DEAD_MIN_REQUESTS in the report's window and none succeeded. Ten keeps one
+# unlucky timeout from dropping a model; it is still far fewer than 1401.
+DEAD_MIN_REQUESTS = 10
+# A report older than this is history, not the gateway's view: three missed
+# 2 h runs and the ranking goes on without it.
+HEALTH_MAX_AGE = timedelta(hours=6)
 
 TTL_DAYS = 90
 # The order's real minimum interval (bead home-manager-832c.10.15): Gas City
@@ -209,6 +226,88 @@ def unfit(session, limits):
     return out
 
 
+def health_members(report):
+    """The members of a combo-health report, or Bad when it is not one."""
+    if not isinstance(report, dict) or report.get("ok") is not True:
+        raise Bad("not an ok combo-health report")
+    if not isinstance(report.get("checkedAt"), str):
+        raise Bad("no checkedAt stamp")
+    members = report.get("members")
+    if not isinstance(members, dict):
+        raise Bad("no members object")
+    for ref, row in members.items():
+        if not isinstance(row, dict):
+            raise Bad(f"member {ref} is not an object")
+        count, rate = row.get("requests"), row.get("successRate")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise Bad(f"member {ref}: requests {count!r} is not a count")
+        if rate is not None and (isinstance(rate, bool) or not isinstance(rate, (int, float))):
+            raise Bad(f"member {ref}: successRate {rate!r} is not a number")
+    return members
+
+
+def checked_at(report):
+    """The report's stamp as an aware datetime, or Bad."""
+    text = str(report.get("checkedAt") or "")
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as e:
+        raise Bad(f"checkedAt {text!r} is not a time") from e
+    if moment.tzinfo is None:
+        raise Bad(f"checkedAt {text!r} has no zone")
+    return moment
+
+
+def read_health(state=STATE, now=None):
+    """The gateway's combo-health report, or None when there is none to trust.
+
+    The gateway's view must never break the ranking: a missing or unreadable
+    file, or one older than HEALTH_MAX_AGE, is ignored without a word; a broken
+    one is ignored with a note on stderr, never exit 78.
+    """
+    path = Path(state) / HEALTH_FILE.name
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    try:
+        report = json.loads(text)
+        health_members(report)
+        moment = checked_at(report)
+    except (ValueError, Bad) as e:
+        print(f"model-rank: ignoring {path}: {e}", file=sys.stderr)
+        return None
+    if (now or datetime.now(timezone.utc)) - moment > HEALTH_MAX_AGE:
+        return None
+    return report
+
+
+def not_answering(health):
+    """ref -> why the gateway says that member answered nothing.
+
+    Pure: the rule is DEAD_MIN_REQUESTS or more requests and a success rate of
+    exactly 0 in the report's window. The recovery loop needs nothing more:
+    once out of the combo the member gets no traffic and the next report has no
+    requests for it (the gateway counts by combo position, and a reorder starts
+    the counts again), so it is fit again and rejoins on the next ranking. If it
+    is still dead it fails its next 10 requests and leaves again: about one
+    probe of 10 slow requests per 2 h run, instead of every request waiting.
+    """
+    if not health:
+        return {}
+    window = str(health.get("range") or "24h")
+    if window[:-1].isdigit():
+        window = f"{window[:-1]} {window[-1]}"
+    out = {}
+    for ref, row in (health.get("members") or {}).items():
+        count, rate = row.get("requests"), row.get("successRate")
+        if isinstance(count, int) and count >= DEAD_MIN_REQUESTS and rate == 0 \
+                and not isinstance(rate, bool):
+            out[ref] = (f"the gateway answered none of its {count} requests in the "
+                        f"{window} before {health.get('checkedAt')}")
+    return out
+
+
 def session_unfit(evidence_file=EVIDENCE_FILE):
     """The models no session can run on, from the checked-in table (pick-model)."""
     return unfit(*request_limits(read_json(evidence_file, "evidence table")))
@@ -281,8 +380,11 @@ def allowlist(path=None, defs=ASSETS / "omniroute-free.json"):
 
 # --- the ranking ----------------------------------------------------------
 
-def build(evidence_table, catalog, tiers_table, today, allowed=None):
-    """The ranking document. Deterministic: the same inputs give the same bytes."""
+def build(evidence_table, catalog, tiers_table, today, allowed=None, health=None):
+    """The ranking document. Deterministic: the same inputs give the same bytes.
+
+    `health` is the gateway's combo-health report (read_health), or None.
+    """
     sources = evidence_table
     cited = evidence(sources, today)
     unserving = unfit(*request_limits(sources))
@@ -347,6 +449,19 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
     # A model that fails every session-sized request is ranked but never routed
     # to: it would only add a failover (and, on Groq, cool the account down).
     combo = [ref for ref in ranked + unranked if ref in known and ref not in unserving]
+    # A member the gateway says answers nothing leaves the combo too: every
+    # request would wait on it before falling through (see DEAD_MIN_REQUESTS).
+    # Never the last one: a combo with no member is no route at all, and when
+    # every member fails the fault is likely the gateway's, not the models'.
+    silent = {ref: why for ref, why in not_answering(health).items() if ref in combo}
+    kept = []
+    if silent and len(silent) == len(combo):
+        kept, silent = sorted(silent), {}
+    if silent:
+        combo = [ref for ref in combo if ref not in silent]
+        for row in models:
+            if row["ref"] in silent:
+                row["unfit"] = silent[row["ref"]]
     providers = {ref.split("/", 1)[0] for ref in known}
     not_admitted = [
         {"ref": row["ref"], "status": row["status"],
@@ -354,7 +469,7 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
                     if row["ref"].split("/", 1)[0] in providers
                     else "providers.json does not admit its provider")}
         for row in models if row["ref"] not in known]
-    return {
+    document = {
         "schema": SCHEMA,
         "ranked_at": today.isoformat(),
         "basis": {"evidence": EVIDENCE_FILE.name, "ttl_days": TTL_DAYS,
@@ -368,9 +483,20 @@ def build(evidence_table, catalog, tiers_table, today, allowed=None):
                    "unranked": len(unranked), "combo": len(combo),
                    "not_admitted": len(not_admitted)},
         "dropped": sorted(known - set(combo)),
-        "unfit": {ref: unserving[ref] for ref in sorted(unserving) if ref in known},
+        "unfit": {ref: why for ref, why in sorted({**unserving, **silent}.items())
+                  if ref in known},
         "not_admitted": not_admitted,
     }
+    # Only when the gateway's view changed something, so a quiet report leaves
+    # the stored ranking (and the order's check) as it was.
+    if silent:
+        document["not_answering"] = sorted(silent)
+    if kept:
+        document["not_answering_kept"] = {
+            "refs": kept,
+            "note": "every combo member answered none of its requests; "
+                    "the combo is kept whole, since a combo with no member routes nowhere"}
+    return document
 
 
 def core(document):
@@ -392,7 +518,7 @@ def differences(old, new):
     if (old.get("unranked") or []) != (new.get("unranked") or []):
         lines.append(f"unranked {len(old.get('unranked') or [])} -> "
                      f"{len(new.get('unranked') or [])}")
-    for key in ("counts", "dropped"):
+    for key in ("counts", "dropped", "not_answering"):
         if old.get(key) != new.get(key):
             lines.append(f"{key} {old.get(key)} -> {new.get(key)}")
     return lines or ["the stored ranking does not match a fresh render"]
@@ -407,9 +533,10 @@ def inputs(state=STATE, evidence_file=EVIDENCE_FILE):
     return table, catalog, tiers
 
 
-def render(today=None, state=STATE, evidence_file=EVIDENCE_FILE, allowed=None):
+def render(today=None, state=STATE, evidence_file=EVIDENCE_FILE, allowed=None, now=None):
     table, catalog, tiers = inputs(state, evidence_file)
-    return build(table, catalog, tiers, today or date.today(), allowed)
+    return build(table, catalog, tiers, today or date.today(), allowed,
+                 read_health(state, now))
 
 
 def candidates(document, table, tiers):
@@ -520,6 +647,10 @@ def summary(document):
             f"{counts['combo']} in the combo; head {head}")
     if counts.get("not_admitted"):
         line += f"; {counts['not_admitted']} not admitted by providers.json"
+    if document.get("not_answering"):
+        line += f"; {len(document['not_answering'])} not answering at the gateway"
+    if document.get("not_answering_kept"):
+        line += "; every member is not answering, the combo is kept whole"
     return line
 
 
