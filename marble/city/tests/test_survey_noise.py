@@ -4,6 +4,7 @@ pointer, and Marble's own audit lines and known-harmless retries open no
 issue (#1119-#1137)."""
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -111,6 +112,23 @@ class BenignHostTest(unittest.TestCase):
             [{"id": "v1:x", "container": "mother/radarr", "pattern": pat, "lines": 1}])
         self.assertEqual(kept, [])
         self.assertEqual(suppressed[0]["reason"], "benign-noise")
+
+
+class UnmanagedTest(unittest.TestCase):
+    """A container outside Quadlet opens no log-pattern issue; the host
+    finding reports it instead (E9, #1171-#1181)."""
+    def test_only_quadlet_containers_are_surveyed(self):
+        unit = {"PODMAN_SYSTEMD_UNIT": "tdarr-node.service"}
+        containers = [{"Names": ["tdarr-node"], "Labels": unit},
+                      {"Names": ["determined_nash"], "Labels": {}},
+                      {"Names": ["thirsty_ardinghelli"]}]
+        line = "[2026-12-22T10:00:00.000] [ERROR] Tdarr_Server - getaddrinfo EAI_AGAIN api.github.com\n"
+        with tempfile.TemporaryDirectory() as d:
+            for c in containers:
+                (Path(d) / f"{c['Names'][0]}.log").write_text(line)
+            patterns, lines = survey.survey(Path(d), containers)
+        self.assertEqual([p["container"] for p in patterns], ["tdarr-node"])
+        self.assertEqual(dict(lines), {"tdarr-node": 1})
 
 
 if __name__ == "__main__":

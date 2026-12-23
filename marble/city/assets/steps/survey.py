@@ -40,7 +40,8 @@ part of mother this pass did not read is not closed as stale.
 
 loving-kypris's containers outside Quadlet (no PODMAN_SYSTEMD_UNIT label) and
 its /boot usage go to survey/host.json for the Report (kypris.py, bead
-home-manager-832c.11.21.1); report only, nothing is removed.
+home-manager-832c.11.21.1); report only, nothing is removed. Their logs are
+not surveyed for patterns (managed()), so one stray files no issues.
 
 Paphos, the Forgejo host, is surveyed through the Forgejo API only (paphos.py,
 ADR-0005 decision 4; bead home-manager-832c.12.4.4): health, version against
@@ -302,10 +303,23 @@ def benign_host(container, pattern):
     return any(container == c and rx.search(pattern) for c, rx in BENIGN_HOST_PATTERNS)
 
 
+def managed(container):
+    """A container Quadlet runs: it carries PODMAN_SYSTEMD_UNIT (kypris.UNIT_LABEL).
+
+    A stray from `podman run` by hand or by a probe is not surveyed for log
+    patterns (E9 of the log-pattern triage): one Tdarr image probe that started
+    a full server with no network filed ten issues (#1171-#1181) for one
+    cause. kypris.unmanaged() already reports such a container once, in
+    survey/host.json, as a container outside Quadlet."""
+    return bool((container.get("Labels") or {}).get(kypris.UNIT_LABEL))
+
+
 def survey(logs_dir, containers):
     patterns = {}
     lines = collections.Counter()
     for c in containers:
+        if not managed(c):
+            continue
         name = c["Names"][0]
         path = logs_dir / f"{name}.log"
         if not path.exists():

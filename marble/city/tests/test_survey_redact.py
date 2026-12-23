@@ -129,7 +129,9 @@ class CaptureTest(unittest.TestCase):
     """capture() must never write a raw secret to the pass directory."""
 
     def test_capture_writes_only_redacted_logs(self):
-        containers = json.dumps([{"Names": ["leaky"]}, {"Names": ["calm"]}])
+        unit = {"PODMAN_SYSTEMD_UNIT": "x.service"}
+        containers = json.dumps([{"Names": ["leaky"], "Labels": unit},
+                                 {"Names": ["calm"], "Labels": unit}])
         stdout = tar_of({"containers.json": containers, "leaky.log": LOG,
                          "calm.log": BENIGN})
         proc = subprocess.CompletedProcess([], 0, stdout, b"")
