@@ -39,7 +39,8 @@ import faults  # noqa: E402
 from marble_core.adapters import files  # noqa: E402
 from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
-from workflows import CITY, deadline, run  # noqa: E402
+from workflows import CITY, budget, deadline, run  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
 
 ORDER_TIMEOUT = 300  # orders/scorecard.toml timeout
 STATE_DIR = CITY.parent / "state"
@@ -55,6 +56,9 @@ BASELINE_PATTERNS = {"2026-12-12": 423}  # spec #1104 test 3
 SLOW_EVERY = timedelta(hours=6)
 SEND_FROM_HOUR = 18  # Sunday, UTC: the card goes to Tao in the first round after this
 SSH_TIMEOUT = 40
+# Atuin is read over this, inside the order's deadline. Fleet machines run
+# systems Marble does not control, so the read goes without a host timeout.
+PEER = SshPeerAdapter(connect_timeout=10, budget=lambda timeout: budget(timeout))
 GH_TIMEOUT = 20
 DEN_COMMITS_READ = 25
 DEN_BUDGET = 150  # seconds for den's commits; the order's timeout covers Atuin's ssh beside it
@@ -221,19 +225,21 @@ ATUIN = ("command -v atuin >/dev/null || exit 3; export TZ=UTC; "
          "2>/dev/null || true")
 
 
-def atuin(runner, start, hosts):
-    """Tao's unit commands and agent threads on each machine that has Atuin."""
+def atuin_script(start):
+    return "bash -lc " + shlex.quote(ATUIN.format(after=stamp(start)))
+
+
+def atuin(peer, start, hosts):
+    """Tao's unit commands and agent threads on each machine that has Atuin,
+    read through peer (a RemotePeerPort)."""
     out = {"read": [], "no_atuin": [], "unreachable": [], "commands": [], "threads": []}
-    script = "bash -lc " + shlex.quote(ATUIN.format(after=stamp(start)))
+    script = atuin_script(start)
 
     def read(host):
-        try:
-            return host, runner("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, script,
-                                timeout=SSH_TIMEOUT)
-        except subprocess.CalledProcessError as e:
-            return host, 3 if e.returncode == 3 else None
-        except (OSError, subprocess.SubprocessError):
-            return host, None
+        res = peer.run(host, script, timeout=SSH_TIMEOUT, host_timeout=False)
+        if res.ok:
+            return host, res.stdout
+        return host, 3 if res.rc == 3 else None
 
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(hosts)))) as pool:
         answers = list(pool.map(read, hosts))
@@ -262,12 +268,12 @@ def fleet_hosts():
     return [p["host"] for p in peers if p.get("host") and p.get("os", "linux") == "linux"]  # offline ones too
 
 
-def refresh(now, runner=run):
+def refresh(now, runner=run, peer=None):
     """The slow parts: Atuin on every machine and den's commits."""
     start = week_start(now)
     state = load_state()
     slow = {"at": stamp(now), "week": week_id(now)}
-    for key, fn in (("atuin", lambda: atuin(runner, start, fleet_hosts())),
+    for key, fn in (("atuin", lambda: atuin(peer or PEER, start, fleet_hosts())),
                     ("den", lambda: den_commits(runner, start))):
         try:
             slow[key] = fn()

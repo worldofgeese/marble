@@ -18,6 +18,8 @@ sys.path.insert(0, str(CITY / "assets"))
 sys.dont_write_bytecode = True
 import scorecard as sc  # noqa: E402
 import shepherd as sh  # noqa: E402
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 NOW = datetime(2026, 12, 20, 19, 0, tzinfo=timezone.utc)  # a Sunday evening
 MONDAY = datetime(2026, 12, 14, tzinfo=timezone.utc)
@@ -34,7 +36,8 @@ def event(ts, **payload):
 
 
 class Fake:
-    """gc, git, gh and ssh as the scorecard calls them."""
+    """gc, git and gh as the scorecard calls them; hosts are the Atuin answers
+    (exit status, output) that Base serves through a FakeRemotePeer."""
 
     def __init__(self):
         self.calls = []
@@ -80,11 +83,6 @@ class Fake:
                                {"sha": "4" * 40, "parents": [{}], "commit": {"message": "docs: readme"}}])
         if a[:2] == ["gh", "api"]:
             return json.dumps(["modules/launchd.nix"] if a[2].endswith("1" * 40) else ["README.md"])
-        if a[0] == "ssh":
-            code, out = self.hosts[a[5]]
-            if code:
-                raise subprocess.CalledProcessError(code, a, "", "")
-            return out
         return ""
 
 
@@ -111,6 +109,12 @@ class Base(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.fake = Fake()
+        script = sc.atuin_script(MONDAY)
+        self.peer = FakeRemotePeer({(h, script): CommandResult(code, out, "")
+                                    for h, (code, out) in self.fake.hosts.items()})
+        p = mock.patch.object(sc, "PEER", self.peer)
+        p.start()
+        self.addCleanup(p.stop)
 
     def topgrade(self, results, when):
         path = self.state / "dominion-topgrade.json"
@@ -153,9 +157,10 @@ class TestOneTest(Base):
 
     def test_atuin_tries_each_linux_peer_online_or_not(self):
         self.assertEqual(sc.fleet_hosts(), ["mother", "paphos", "oracle", "loving-kypris", "mahakala"])
-        a = sc.atuin(self.fake, MONDAY, sc.fleet_hosts())
+        a = sc.atuin(self.peer, MONDAY, sc.fleet_hosts())
         self.assertEqual((a["read"], a["no_atuin"], a["unreachable"]),
                          (["mother"], ["paphos", "loving-kypris"], ["oracle", "mahakala"]))
+        self.assertEqual({o["host_timeout"] for o in self.peer.options}, {False})
         self.assertEqual(a["commands"], ["2026-12-15 10:00 mother: systemctl --user restart jellyfin"])
         self.assertEqual(a["threads"], ["2026-12-15T11:00 mother claude-code: why is jellyfin down"])
 
