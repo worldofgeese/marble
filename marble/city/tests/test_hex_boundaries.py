@@ -152,7 +152,7 @@ class TestHexagonalBoundaries(unittest.TestCase):
 # candidate 12). A script's top level is not an interface: move the part they
 # share into marble_core and import it. The list only shrinks.
 SCRIPT_LOADERS = frozenset({
-    "model_rank.py", "stall-watch.py", "start-pass.py", "steps/plan.py",
+    "model_rank.py", "start-pass.py", "steps/plan.py",
 })
 
 

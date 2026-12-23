@@ -3,7 +3,7 @@
 
 A model stuck on a long quota retry writes no assistant part, so it is visible
 only in its session's pane: every gc and bd call is mocked with fake peek
-output, and the pick is a fake so nothing reaches a provider. The tests make no
+output, and the model ledger is a fake so nothing reaches a provider. The tests make no
 writes outside their temporary directories.
 """
 import importlib.util
@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 spec = importlib.util.spec_from_file_location("stall_watch", ASSETS / "stall-watch.py")
 watch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch)
+import model_ledger  # noqa: E402
 
 NOW = datetime(2026, 11, 28, 2, 45, tzinfo=timezone.utc)
 STUCK = "opencode/deepseek-v4.1-flash-free"
@@ -39,16 +40,23 @@ PANE = f"""\
 """
 
 
-class FakePick:
-    """pick-model.py as stall-watch uses it, with no provider call."""
+class FakeLedger:
+    """model_ledger.py as stall-watch uses it, with no provider call."""
 
-    def __init__(self, replacement=REPLACEMENT, raise_on_use=None):
+    def __init__(self, model_file, replacement=REPLACEMENT, raise_on_use=None):
+        self.model_file = model_file
         self.quotas = {}
         self.recorded = []
         self.used = None
         self.replacement = replacement
         self.tried = ["opencode/qwen3.6-plus-free: one limit covers the provider"]
         self.raise_on_use = raise_on_use
+
+    def model_in_use(self):
+        try:
+            return self.model_file.read_text().strip()
+        except OSError:
+            return ""
 
     def load_quotas(self):
         return dict(self.quotas)
@@ -59,10 +67,10 @@ class FakePick:
     def ref_of(self, model):
         return model
 
-    def record_quota(self, provider, model, detail, session_id):
+    def record_quota(self, provider, model, detail, session_id, pass_id):
         entry = {"until": BLOCKED_UNTIL, "error_class": "QuotaRetry",
                  "error_text": detail[:160], "source_session": session_id,
-                 "pass": "ma-pass"}
+                 "pass": pass_id}
         self.recorded.append((provider, model, detail, session_id, entry))
         return entry
 
@@ -77,19 +85,16 @@ class FakePick:
 
 
 class PaneTest(unittest.TestCase):
-    """QUOTA_PEEK reads the shapes a provider's pane shows, and only long ones."""
+    """The ledger's peek reads the shapes a provider's pane shows, and only long ones."""
 
     def peek(self, text, returncode=0):
-        proc = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=text, stderr="")
-
-        def fake_run(*args, timeout=90):
+        def fake_run(*args, timeout=60):
             self.assertEqual(args[:3], ("gc", "session", "peek"))
-            if returncode:
-                raise subprocess.CalledProcessError(returncode, args)
-            return proc.stdout
+            return subprocess.CompletedProcess(args=args, returncode=returncode, stdout=text,
+                                               stderr="")
 
-        with patch.object(watch, "run", side_effect=fake_run):
-            return watch.peek_quota("ses_stuck")
+        with patch.object(model_ledger, "run", side_effect=fake_run):
+            return model_ledger.peek_quota("ses_stuck")
 
     def test_free_usage_exceeded_is_a_long_quota(self):
         self.assertEqual(self.peek(PANE), LINE)
@@ -108,7 +113,7 @@ class PaneTest(unittest.TestCase):
 
 
 class RecoveryCase(unittest.TestCase):
-    """recover_quota() with the pick, the model file and the city mocked."""
+    """recover_quota() with the model ledger, the model file and the city mocked."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -118,7 +123,7 @@ class RecoveryCase(unittest.TestCase):
         self.model_file.write_text(STUCK + "\n")
         self.pass_dir = self.tmp / "passes" / ROOT
         self.pass_dir.mkdir(parents=True)
-        self.pick = FakePick()
+        self.ledger = FakeLedger(self.model_file)
         self.sessions = ["ses_stuck"]
         self.calls = []
         self.root_metadata = {}
@@ -131,9 +136,8 @@ class RecoveryCase(unittest.TestCase):
             return ""
 
         patches = [
-            patch.object(watch, "MODEL_FILE", self.model_file),
             patch.object(watch, "PASSES", self.tmp / "passes"),
-            patch.object(watch, "pick_module", return_value=self.pick),
+            patch.object(watch, "model_ledger", return_value=self.ledger),
             patch.object(watch, "sessions", side_effect=lambda agent="maintainer": list(self.sessions)),
             patch.object(watch, "end_model_work", return_value="ended the model work"),
             patch.object(watch, "run", side_effect=fake_run),
@@ -171,23 +175,24 @@ class RecoveryCase(unittest.TestCase):
 
     def test_the_block_is_recorded_once_in_the_picks_shape(self):
         self.call()
-        self.assertEqual(len(self.pick.recorded), 1)
-        provider, model, detail, session, _ = self.pick.recorded[0]
+        self.assertEqual(len(self.ledger.recorded), 1)
+        provider, model, detail, session, _ = self.ledger.recorded[0]
         self.assertEqual((provider, model, session), ("opencode", STUCK, "ses_stuck"))
         self.assertTrue(detail.startswith("QuotaRetry: "))
         quotas = json.loads(self.metadata(self.root_update(), watch.QUOTA_META_KEY))
         self.assertEqual(quotas[STUCK]["until"], BLOCKED_UNTIL)
         self.assertEqual(quotas[STUCK]["source_session"], "ses_stuck")
+        self.assertEqual(quotas[STUCK]["pass"], ROOT)  # the block names the stalled pass
 
     def test_the_next_free_model_is_written_and_the_session_closed(self):
         self.call()
-        self.assertEqual(self.pick.used, REPLACEMENT)
+        self.assertEqual(self.ledger.used, REPLACEMENT)
         update = self.root_update()
         self.assertEqual(self.metadata(update, "marble.model"), REPLACEMENT)
         self.assertEqual(json.loads(self.metadata(update, watch.RECOVERY_META_KEY)),
                          {"at": NOW.isoformat(timespec="seconds"), "step": STEP["id"],
                           "session": "ses_stuck", "model": STUCK, "until": BLOCKED_UNTIL,
-                          "replacement": REPLACEMENT, "line": LINE, "tried": self.pick.tried})
+                          "replacement": REPLACEMENT, "line": LINE, "tried": self.ledger.tried})
         step_update = [c for c in self.updates() if STEP["id"] in c][0]
         self.assertEqual(self.metadata(step_update, "marble.nudges"), "0")
         self.assertEqual(self.metadata(step_update, watch.RECOVERED_AT_KEY),
@@ -199,7 +204,7 @@ class RecoveryCase(unittest.TestCase):
         self.call()
         self.assertEqual(self.recovery()["model"], STUCK)
         self.assertEqual(self.recovery()["until"], BLOCKED_UNTIL)
-        self.assertEqual(self.pick.recorded[0][:2], ("opencode", STUCK))
+        self.assertEqual(self.ledger.recorded[0][:2], ("opencode", STUCK))
         quotas = json.loads(self.metadata(self.root_update(), watch.QUOTA_META_KEY))
         self.assertEqual(quotas[STUCK]["until"], BLOCKED_UNTIL)
 
@@ -208,7 +213,7 @@ class RecoveryCase(unittest.TestCase):
         note = self.call()
         self.assertEqual(self.recovery()["model"], "")
         self.assertIsNone(self.metadata(self.root_update(), watch.QUOTA_META_KEY))
-        self.assertEqual(self.pick.used, REPLACEMENT)
+        self.assertEqual(self.ledger.used, REPLACEMENT)
         self.assertIn("The model it ran is unknown", note)
 
     def test_the_pass_dir_keeps_the_recovery(self):
@@ -233,9 +238,9 @@ class RecoveryCase(unittest.TestCase):
                          f"marble-quota-{ROOT}-opencode-deepseek-v4.1-flash-free")
 
     def test_every_provider_exhausted_ends_the_model_work(self):
-        self.pick.replacement = None
+        self.ledger.replacement = None
         self.call()
-        self.assertIsNone(self.pick.used)
+        self.assertIsNone(self.ledger.used)
         update = self.root_update()
         self.assertEqual(self.metadata(update, "marble.failure"), "no-free-model")
         self.assertIsNone(self.metadata(update, "marble.model"))
@@ -250,7 +255,7 @@ class RecoveryCase(unittest.TestCase):
                          f"[silent] Marble: pass {ROOT} has no free model left")
 
     def test_a_failed_model_write_still_closes_the_session_and_says_so(self):
-        self.pick.raise_on_use = "read-only file system"
+        self.ledger.raise_on_use = "read-only file system"
         self.call()
         self.assertEqual(self.recovery()["error"], "read-only file system")
         closed = [c for c in self.calls if c[:3] == ("gc", "session", "close")]
@@ -261,8 +266,8 @@ class RecoveryCase(unittest.TestCase):
             {"step": STEP["id"], "session": "ses_stuck", "model": STUCK,
              "replacement": REPLACEMENT})}
         self.assertIn(f"already moved off {STUCK}", self.call())
-        self.assertEqual(self.pick.recorded, [])
-        self.assertIsNone(self.pick.used)
+        self.assertEqual(self.ledger.recorded, [])
+        self.assertIsNone(self.ledger.used)
 
     def test_a_new_session_on_the_new_model_is_a_new_stall(self):
         self.root_metadata = {watch.RECOVERY_META_KEY: json.dumps(
@@ -270,8 +275,8 @@ class RecoveryCase(unittest.TestCase):
              "replacement": "nvidia/nvidia/nemotron-3-ultra-550b-a55b"})}
         self.model_file.write_text(REPLACEMENT + "\n")
         self.call()
-        self.assertEqual(self.pick.recorded[0][:2], ("omniroute", REPLACEMENT))
-        self.assertEqual(self.pick.used, REPLACEMENT)
+        self.assertEqual(self.ledger.recorded[0][:2], ("omniroute", REPLACEMENT))
+        self.assertEqual(self.ledger.used, REPLACEMENT)
 
 
 class MainTest(unittest.TestCase):

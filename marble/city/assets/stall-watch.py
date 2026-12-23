@@ -35,7 +35,8 @@ home-manager-832c.10.6). While a provider counts down a long free limit the
 model writes nothing, and a nudge cannot reach it, so a quiet step whose peeks
 show a long quota retry is moved instead of ended: the watch records the 24
 hour block on the pass's root bead in the same shape the pick reads, asks
-pick-model.py for the next free candidate (one PROVIDERS list for both), writes
+the model ledger (model_ledger.py, which the pick reads too) for the next free
+candidate, writes
 it to /srv/marble/model and closes the stuck session, so the reconciler starts
 a new session on that model. The step stays in progress and its next session
 finishes it, as it did for pass ma-7j7cp. The bead and
@@ -66,9 +67,7 @@ homelab.fault for that pass (faults.py, ticket #1105), so an agent looks at
 why. The pass's own report still tells Tao what happened.
 """
 import hashlib
-import importlib.util
 import json
-import re
 import sqlite3
 import subprocess
 import sys
@@ -121,17 +120,10 @@ CLONE = Path(STATE_REPO.clone)
 PROBE_TITLE = "marble-probe"  # the pick's probe sessions are not the maintainer's
 NUDGE = ("The model gave no answer for {minutes} minutes. Continue the step {bead} on your hook. "
          "When you finish, close the bead as its description says.")
-MODEL_FILE = Path("/srv/marble/model")  # the pick writes it; OpenCode reads it
-# A long quota retry as the maintainer's pane shows it. The provider names hours,
-# so a short rate limit (seconds) still belongs to the nudge path.
-QUOTA_PEEK = re.compile(
-    r"free usage (?:limit reached|exceeded)"
-    r"|\binsufficient_quota\b|\bexceeded your current quota\b"
-    r"|\bretry(?:ing)? in (?:an? )?\d+\s*(?:h|hrs?|hours?)\b", re.I)
 # Act on a stuck retry before the 6 minute nudge clock: the model never writes
 # again while the provider counts hours down, so a nudge cannot help it.
 QUOTA_QUIET = timedelta(minutes=3)
-QUOTA_META_KEY = "marble.model_quota"
+from marble_core.domain.model_ledger import QUOTA_META_KEY  # noqa: E402
 RECOVERY_META_KEY = "marble.model_recovery"
 RECOVERED_AT_KEY = "marble.quota_recovered_at"
 RECOVERY_FILE = "quota-recovery.json"
@@ -324,26 +316,6 @@ def end_model_work(step, root, name, now, stalled=None, reason=None):
     return note
 
 
-def model_in_use():
-    """The model the running sessions started with: the pick writes this file."""
-    try:
-        return MODEL_FILE.read_text().strip()
-    except OSError:
-        return ""
-
-
-def peek_quota(session_id):
-    """The line in a maintainer session's pane that names a long quota retry."""
-    try:
-        text = run("gc", "session", "peek", session_id, "--lines", "200")
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        return None
-    for line in str(text or "").splitlines():
-        if QUOTA_PEEK.search(line):
-            return " ".join(line.split())[:200]
-    return None
-
-
 def quota_stuck(agent="maintainer"):
     """(session id, peek line) of the first session stuck on a long quota retry.
 
@@ -352,24 +324,10 @@ def quota_stuck(agent="maintainer"):
     model that cannot answer.
     """
     for sid in sessions(agent):
-        line = peek_quota(sid)
+        line = model_ledger().peek_quota(sid)
         if line:
             return sid, line
     return None
-
-
-def pick_module():
-    """pick-model.py as a module: one PROVIDERS list, one quota shape."""
-    steps = CITY / "assets" / "steps"
-    if str(steps) not in sys.path:
-        sys.path.insert(0, str(steps))
-    module = sys.modules.get("marble_pick_model")
-    if module is None:
-        spec = importlib.util.spec_from_file_location("marble_pick_model", steps / "pick-model.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["marble_pick_model"] = module
-        spec.loader.exec_module(module)
-    return module
 
 
 def record_recovery(root, recovery):
@@ -387,11 +345,18 @@ def record_recovery(root, recovery):
         pass  # evidence only; the pass's root bead carries the same facts
 
 
+def model_ledger():
+    """assets/model_ledger.py, imported when a quota stall needs it: a broken
+    providers.json then fails that one recovery, not the whole order."""
+    import model_ledger
+    return model_ledger
+
+
 def recover_quota(step, root, name, now, session_id, line):
     """Move a session stuck on a long quota retry to the next free model.
 
     The block is recorded once on the pass's root bead in the 24 hour shape the
-    pick reads, the next free candidate from pick-model.py's PROVIDERS is
+    pick reads, the next free candidate from the model ledger's provider rows is
     written to /srv/marble/model, and the stuck session is closed so the
     reconciler starts a new session on that model. The step stays in progress:
     its next session finishes it, as a new session did for pass ma-7j7cp. The
@@ -400,12 +365,13 @@ def recover_quota(step, root, name, now, session_id, line):
     conclusion from the bead. When every provider is exhausted the pass ends
     no-free-model: no paid model is ever chosen (ADR-0003 decision 3).
     """
+    ledger = model_ledger()
     shown = json.loads(run("gc", "bd", "show", root, "--json"))
     shown = shown[0] if isinstance(shown, list) else shown
     meta = shown.get("metadata") or {}
     # The file is what the running sessions read; the root bead outlives it, so a
     # container restart still knows which model is blocked.
-    blocked = model_in_use() or str(meta.get("marble.model") or "")
+    blocked = ledger.model_in_use() or str(meta.get("marble.model") or "")
     prior = meta.get(RECOVERY_META_KEY)
     if isinstance(prior, str):
         try:
@@ -417,22 +383,21 @@ def recover_quota(step, root, name, now, session_id, line):
         # The same stuck session, seen again by a restarted container: the bead
         # already says what moved. A new session on a new model is a new stall.
         return f"already moved off {prior.get('model')}; {root} records it"
-    pick = pick_module()
-    plain = pick.ref_of(blocked)  # a gateway route blocks its upstream's id
+    plain = ledger.ref_of(blocked)  # a gateway route blocks its upstream's id
     provider = plain.split("/", 1)[0] if "/" in plain else ""
-    quotas = pick.load_quotas()
+    quotas = ledger.load_quotas()
     until = None
     if blocked and provider:
-        entry = pick.record_quota(provider, blocked, f"QuotaRetry: {line}", session_id)
-        quotas[pick.quota_key(provider, blocked)] = entry
+        entry = ledger.record_quota(provider, blocked, f"QuotaRetry: {line}", session_id, root)
+        quotas[ledger.quota_key(provider, blocked)] = entry
         until = entry.get("until")
-    replacement, _provider, tried = pick.next_free_model(quotas)
+    replacement, _provider, tried = ledger.next_free_model(quotas)
     recovery = {"at": now.isoformat(timespec="seconds"), "step": step["id"],
                 "session": session_id, "model": blocked, "until": until,
                 "replacement": replacement, "line": line, "tried": tried}
     if replacement:
         try:
-            pick.use(replacement)  # writes /srv/marble/model, closes the stuck session
+            ledger.use(replacement)  # writes /srv/marble/model, closes the stuck session
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             recovery["error"] = str(e)[:200]
             for sid in sessions(agent_of(step)):

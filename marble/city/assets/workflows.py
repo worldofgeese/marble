@@ -52,8 +52,7 @@ def deadline(order_timeout, margin=DEADLINE_MARGIN):
     calls this first: every subprocess.run in the process, run() and the modules
     it loads included, then gets at most what is left, so the sum of the inner
     timeouts can no longer exceed the order's. The same deadline goes to
-    MARBLE_STEP_DEADLINE, so a step module it loads (stall-watch loads
-    pick-model.py) and any child step cut their own calls to it too."""
+    MARBLE_STEP_DEADLINE, so any child step cuts its own calls to it too."""
     global DEADLINE
     DEADLINE = time.monotonic() + order_timeout - margin
     os.environ["MARBLE_STEP_DEADLINE"] = f"{time.time() + order_timeout - margin:.3f}"
