@@ -96,6 +96,29 @@ class TestHexagonalBoundaries(unittest.TestCase):
                         self.fail(f"{path.relative_to(ASSETS)}:{node.lineno} {fn.name}() runs "
                                   f"subprocess.{node.attr}; use marble_core.adapters.git.Git")
 
+# Scripts that still load another script by its path (architecture review
+# candidate 12). A script's top level is not an interface: move the part they
+# share into marble_core and import it. The list only shrinks.
+SCRIPT_LOADERS = frozenset({
+    "capability-scorecard.py", "fault-intake.py", "model_catalog.py", "model_rank.py",
+    "stall-watch.py", "start-pass.py", "steps/dominion-whisper.py", "steps/migrations-wait.py",
+    "steps/migrations.py", "steps/pick-model.py", "steps/plan.py",
+})
+
+
+class TestNoNewScriptLoaders(unittest.TestCase):
+    def test_no_new_script_loads_another_by_path(self):
+        found = set()
+        for path in ASSETS.rglob("*.py"):
+            rel = path.relative_to(ASSETS).as_posix()
+            if "__pycache__" in rel or path.name.startswith("tdarr-"):
+                continue
+            if "spec_from_file_location" in path.read_text(errors="replace"):
+                found.add(rel)
+        self.assertEqual(sorted(found - SCRIPT_LOADERS), [], "import from marble_core instead")
+        self.assertEqual(sorted(SCRIPT_LOADERS - found), [], "a loader went: drop it from SCRIPT_LOADERS")
+
+
 class TestTieredModelsDomain(unittest.TestCase):
     def test_fast_tier_prioritizes_groq_then_overflow(self):
         picked = eligible_models_for_tier("fast", SAMPLE_MODELS, SAMPLE_LIMITS)

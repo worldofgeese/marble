@@ -108,7 +108,6 @@ mount (and no restart of the city's container) widens Marble's reach to every
 dump. A host that cannot answer is Unavailable; a missing, unreadable, failed
 or stale receipt is a refusal.
 """
-import importlib.util
 import json
 import os
 import re
@@ -125,6 +124,7 @@ from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.ssh_peer import host_command  # noqa: E402
 from marble_core.adapters.git import Git, GitError  # noqa: E402
 from marble_core.domain import quadlet  # noqa: E402
+from marble_core.app import units as unit_model  # noqa: E402
 # seconds, utc and flat live in the domain only; a local copy once shadowed them
 # with a different millisecond threshold (10**11 here, 10**12 there).
 from marble_core.domain.backup import MILLISECONDS, age_text, flat, seconds, utc  # noqa: F401
@@ -743,15 +743,11 @@ def baseline(units, git_fn=None, host_fn=None, reads=None):
 
 
 def reads_of(repo=None):
-    """unit -> the stack files it reads in this checkout, from deploy.py's unit
-    map: the same reading as units_reading(), so a change the deploy restarts a
-    unit for also dates that unit's definition."""
+    """unit -> the stack files it reads in this checkout, from the unit map
+    deploy restarts by (marble_core/app/units.py), so a change the deploy
+    restarts a unit for also dates that unit's definition."""
     root = Path(repo or REPO)
-    path = Path(__file__).resolve().parent / "steps" / "deploy.py"
-    spec = importlib.util.spec_from_file_location("marble_backup_gate_deploy", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    units = module.unit_map(quadlet_dir=root, unit_dir=root / "systemd" / "user", stack_root=root)
+    units = unit_model.unit_map(stack_root=root)
     return {unit: facts["files"] + facts["environment_files"] for unit, facts in units.items()}
 
 
