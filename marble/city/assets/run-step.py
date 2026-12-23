@@ -50,13 +50,11 @@ START = time.time()
 # (home-manager-832c.5.8). After SIGTERM the group gets KILL_GRACE seconds.
 STEP_MARGIN = 15
 KILL_GRACE = 5
-# Steps a pass runs even when its model pick failed (marble.failure).
-# The steps that need no model run even when the pass's model pick failed.
-# freshness only reads, and factory-build builds from its reading: without it,
-# a day with no free model (pass gcg-602113) also kept the factory's next
-# image, which needs no model, from shipping.
-# The steps that only read the stack or ship the factory: a pass with no free
-# model still surveys, maps and checks the stack, and builds the factory.
+# Steps a pass runs even when its model pick failed (marble.failure): the ones
+# that only read the stack or ship the factory. A pass with no free model still
+# surveys, maps and checks the stack and builds the factory. factory-build
+# builds from freshness's reading: without freshness, a day with no free model
+# (pass gcg-602113) also kept the factory's next image from shipping.
 RUN_WITHOUT_MODEL = {"survey", "context", "freshness", "count", "verify", "report", "factory-packs",
                      "factory-build", "factory-upgrade"}
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
