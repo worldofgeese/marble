@@ -466,6 +466,15 @@ class QuietLevelTest(unittest.TestCase):
             self.assertTrue(survey.benign_host("omniroute", survey.pattern_of(line)), survey.pattern_of(line))
         self.assertFalse(survey.benign_host("omniroute", "warn Every candidate failed"))
 
+class GatewayIsolationTest(unittest.TestCase):
+    def test_the_container_cgroup_fallback_is_benign(self):
+        # #478, openclaw/openclaw#215292.
+        line = ("2026-12-23T01:22:10.115+00:00 [gateway] Agent exec isolation unavailable: Error: requires "
+                "Delegate=yes and DelegateSubgroup=gateway (systemd 254+). Continuing with shared sampled "
+                "memory protection. Check Gateway service delegation with openclaw doctor.")
+        self.assertTrue(survey.benign_host("openclaw-gateway", survey.pattern_of(line)))
+        self.assertFalse(survey.benign_host("openclaw-gateway", "<ts> [gateway] Agent exec failed: Error: spawn"))
+
 
 if __name__ == "__main__":
     unittest.main()

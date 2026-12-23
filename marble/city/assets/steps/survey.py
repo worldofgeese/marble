@@ -403,6 +403,11 @@ BENIGN_HOST_PATTERNS = (
     # #643 #689 #1008: provider quota / overload / slow-header errors the combo falls back from.
     ("omniroute", re.compile(r"^\[ERROR\] \[<n>\]: (?:You exceeded your current quota|This model is currently experiencing high demand|Upstream request did not return response headers after)")),
     # --- openclaw-gateway ---
+    # #478: in a container the gateway cannot see the host unit's cgroup
+    # delegation and falls back to shared memory protection; reported upstream
+    # (openclaw/openclaw#215292). Delegate= on the host unit does not help.
+    ("openclaw-gateway", re.compile(r"\[gateway\] Agent exec isolation unavailable: Error: requires Delegate=<v> "
+                                    r"and DelegateSubgroup=<v> \(systemd <n>\+\)\. Continuing with shared")),
     # #770: a second plugins.reload during startup; the caller retries.
     ("openclaw-gateway", re.compile(r"plugins\.reload <n>ms errorCode=<v> errorMessage=<v> plugin or config operation is already running")),
     # --- openclaw-tailscale ---
