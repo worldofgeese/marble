@@ -594,17 +594,27 @@ def main():
     except (wt.ReceiptError, OSError, ValueError, subprocess.SubprocessError) as e:
         fail_attempt(state, f"cannot verify factory-build's Marble worktree receipt: {e}",
                      "clone_commit_guard")
-    deploy.git("fetch", "-q", "origin")
-    under = marble_commit if marble_receipt is None else ""
-    if deploy.git("rev-list", "origin/main..HEAD").split() != own_commits(deploy.git, commit, under):
+    # A fetch or rev-list that fails is Forgejo or git not answering: a
+    # transient fail the next pass retries, not a run-step crash.
+    try:
+        deploy.git("fetch", "-q", "origin")
+        under = marble_commit if marble_receipt is None else ""
+        other = deploy.git("rev-list", "origin/main..HEAD").split() != own_commits(deploy.git, commit, under)
+        marble_other = False
+        if marble_receipt is not None:
+            deploy.marble_git("fetch", "-q", "origin")
+            ahead = deploy.marble_git("rev-list", "origin/main..HEAD").split()
+            marble_other = (ahead not in ([marble_commit], [])
+                            or (not ahead and not on_main(deploy.marble_git, marble_commit)))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        fail_attempt(state, f"cannot read the worktree's commits against origin: {str(e)[:200]}",
+                     "git_unreachable", transient=True)
+    if other:
         fail_attempt(state, f"the worktree holds other commits than factory-build's {commit[:9]}",
                      "clone_commit_guard")
-    if marble_receipt is not None:
-        deploy.marble_git("fetch", "-q", "origin")
-        ahead = deploy.marble_git("rev-list", "origin/main..HEAD").split()
-        if ahead not in ([marble_commit], []) or (not ahead and not on_main(deploy.marble_git, marble_commit)):
-            fail_attempt(state, f"Marble's worktree holds other commits than factory-build's "
-                         f"{marble_commit[:9]}", "clone_commit_guard")
+    if marble_other:
+        fail_attempt(state, f"Marble's worktree holds other commits than factory-build's "
+                     f"{marble_commit[:9]}", "clone_commit_guard")
 
     lines, err, rc, limit = rehearse(tag, previous)
     # Written on a timeout too: the partial output shows where it stopped.

@@ -144,6 +144,26 @@ class HostShellLogsWithoutFiltering(unittest.TestCase):
         self.assertIn("<interactive shell>", self.lines()[0])
         self.assertIn("<interactive shell>", self.journal_lines()[0])
 
+    def test_an_interactive_command_line_is_redacted_and_escaped(self):
+        """PROMPT_COMMAND once wrote each interactive line raw: a key typed
+        in a login shell reached the journal (papercut #11)."""
+        self.reset_log()
+        shell = ("set -o history; history -s 'env SWAMP_API_KEY=abcdefghijklmnop1234 run'; "
+                 'eval "$PROMPT_COMMAND"\n')
+        done = self.run_wrapper(None, stdin=shell)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        logged = "\n".join(self.lines() + self.journal_lines())
+        self.assertIn("shell: env SWAMP_API_KEY=<redacted> run", logged)
+        self.assertNotIn("abcdefghijklmnop1234", logged)
+    def test_the_shell_line_mode_escapes_a_forged_line(self):
+        self.reset_log()
+        done = subprocess.run([str(self.wrapper), "--log-shell-line"], capture_output=True, text=True,
+                              env={"PATH": f"{self.bin}:{self.sysbin}", "HOME": str(self.home),
+                                   "MARBLE_SHELL_LINE": "ls\n2026-01-01T00:00:00Z root forged"},
+                              timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertIn("shell: ls\\n2026-01-01", self.lines()[0])
     def test_log_line_shape(self):
         self.run_wrapper("uptime")
         ts, user, command = self.lines()[0].split(" ", 2)

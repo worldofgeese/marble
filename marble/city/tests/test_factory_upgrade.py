@@ -887,7 +887,7 @@ class MainRehearsalClassificationTest(unittest.TestCase):
     state = {"tag": "localhost/marble:test", "previous": "localhost/marble:old",
              "what": "tools", "commit": "abc123"}
 
-    def run_rehearsal(self, stdout, returncode=0):
+    def run_rehearsal(self, stdout, returncode=0, git_error=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         pass_dir = Path(temp.name)
@@ -909,7 +909,8 @@ class MainRehearsalClassificationTest(unittest.TestCase):
         with mock.patch.object(factory_upgrade, "PASS_DIR", pass_dir), \
              mock.patch.object(factory_upgrade.wt, "verify_identity"), \
              mock.patch.object(factory_upgrade.wt, "verify"), \
-             mock.patch.object(factory_upgrade.deploy, "git", return_value=self.state["commit"]) as git, \
+             mock.patch.object(factory_upgrade.deploy, "git", return_value=self.state["commit"],
+                               side_effect=git_error) as git, \
              mock.patch.object(factory_upgrade, "host", return_value=proc) as host, \
              mock.patch.object(factory_upgrade, "done", side_effect=fake_done):
             with self.assertRaises(StubbedDone):
@@ -939,6 +940,14 @@ class MainRehearsalClassificationTest(unittest.TestCase):
         self.assertEqual(host.call_count, 1)
         self.assertNotIn("podman rmi", host.call_args.args[0])
 
+    def test_an_unreachable_origin_is_a_transient_fail_before_the_rehearsal(self):
+        (outcome, summary, metadata), _, host = self.run_rehearsal(
+            "", git_error=RuntimeError("fatal: unable to access forgejo: Connection refused"))
+        self.assertEqual(outcome, "fail")
+        self.assertEqual(metadata["gc.failure_class"], "transient")
+        self.assertEqual(metadata["gc.failure_reason"], "git_unreachable")
+        self.assertIn("Connection refused", summary)
+        self.assertEqual(host.call_count, 0)
     def test_nonzero_exit_forces_hard_even_with_a_transient_line(self):
         (outcome, _, metadata), _, _ = self.run_rehearsal(
             "fail cannot copy the factory's volumes: podman could not run the copy\n", returncode=1)

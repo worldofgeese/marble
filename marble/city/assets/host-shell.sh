@@ -20,7 +20,8 @@
 # ~/.local/bin/marble-host-shell.sh). The log path is fixed by where the script
 # lives, never by the environment. An interactive login logs
 # "<interactive shell>" and then each command line the shell runs, through
-# PROMPT_COMMAND.
+# PROMPT_COMMAND, which calls this script with --log-shell-line so the line is
+# redacted and escaped like any request.
 #
 # Two conveniences, neither a restriction:
 # - DSM keeps docker off sshd's PATH, so ContainerManager's bin directory is
@@ -73,11 +74,18 @@ logline() {
     >>"$log" 2>/dev/null || true
 }
 
+# An interactive shell's PROMPT_COMMAND calls back here for each command line,
+# so that line is redacted and escaped exactly as a request is.
+if [ "${1-}" = --log-shell-line ]; then
+  logline "shell: ${MARBLE_SHELL_LINE-}"
+  exit 0
+fi
 if [ -z "$cmd" ]; then
   logline "<interactive shell>"
   # Each command an interactive shell runs is logged the same way.
   export MARBLE_REMOTE_LOG_FILE=$log
-  export PROMPT_COMMAND='__m=$(HISTTIMEFORMAT= history 1 | sed "s/^ *[0-9]* *//"); [ -n "$__m" ] && [ "$__m" != "${__m_last-}" ] && { logger -t marble-ro -p auth.info -- "$(id -un) shell: $__m" 2>/dev/null; printf "%s %s shell: %s\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "$__m" >>"$MARBLE_REMOTE_LOG_FILE" 2>/dev/null; }; __m_last=$__m'
+  export MARBLE_HOST_SHELL=$here/${BASH_SOURCE[0]##*/}
+  export PROMPT_COMMAND='__m=$(HISTTIMEFORMAT= history 1 | sed "s/^ *[0-9]* *//"); [ -n "$__m" ] && [ "$__m" != "${__m_last-}" ] && MARBLE_SHELL_LINE=$__m bash "$MARBLE_HOST_SHELL" --log-shell-line; __m_last=$__m'
   exec bash -l
 fi
 
