@@ -204,12 +204,30 @@ def fj_bump(text):
         blob = _fetch_bytes(asset["browser_download_url"], timeout=120)
     except (HTTPError, URLError, OSError):
         return None
+    # Codeberg publishes no checksum for forgejo-cli's assets, so the pin is the
+    # digest of this download (trust on first use over HTTPS). It is at least
+    # the asset the release lists, and a tarball that holds an fj binary.
+    if asset.get("size") not in (None, len(blob)) or not _holds_fj(blob):
+        return None
     sha = hashlib.sha256(blob).hexdigest()
     return ("FJ", current, latest, sha)
 
 
+def _holds_fj(blob):
+    import io
+    import tarfile
+    try:
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
+            return any(m.isfile() and m.name.rsplit("/", 1)[-1] == "fj" for m in tar.getmembers())
+    except (tarfile.TarError, OSError, EOFError):
+        return False
+
+
 def simple_english_bump(root):
-    """Update marble/city/skills-lock.json + installed SKILL.md files when upstream main moves.
+    """Update marble/city/skills-lock.json + installed SKILL.md files when a
+    skill's upstream publishes a new release. A skill is prompt text every agent
+    reads, so it moves only to a release its author tagged, never to the tip of
+    main; a repository with no release is left where it is.
     Returns (old_ref, new_ref) for simple-english if it moved (or the first moved skill), else None."""
     import hashlib
     lock_path = Path(root) / SIMPLE_ENGLISH_LOCK
@@ -231,7 +249,11 @@ def simple_english_bump(root):
         if not source or not cur_ref or not skill_path.exists():
             continue
         try:
-            commit = github(f"/repos/{source}/commits/main") or {}
+            release = github(f"/repos/{source}/releases/latest") or {}
+            tag = (release.get("tag_name") or "").strip()
+            if not tag or release.get("draft") or release.get("prerelease"):
+                continue
+            commit = github(f"/repos/{source}/commits/{tag}") or {}
             new_ref = (commit.get("sha") or "").strip()
             if not re.fullmatch(r"[0-9a-f]{40}", new_ref) or new_ref == cur_ref:
                 continue
@@ -240,6 +262,7 @@ def simple_english_bump(root):
             digest = hashlib.sha256(content).hexdigest()
             skill_path.write_bytes(content)
             entry["ref"] = new_ref
+            entry["release"] = tag
             entry["computedHash"] = digest
             changed = True
             if moved is None or name == "simple-english":
