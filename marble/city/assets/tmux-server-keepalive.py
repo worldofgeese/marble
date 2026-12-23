@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 import tomllib
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
@@ -51,7 +52,7 @@ def socket_name(status):
 
 def supervisor_env(pid):
     """The environment and working directory of the process that owns the city."""
-    raw = open(f"/proc/{pid}/environ", "rb").read()
+    raw = Path(f"/proc/{pid}/environ").read_bytes()
     env = dict(item.split("=", 1) for item in raw.decode().split("\0") if "=" in item)
     return env, os.readlink(f"/proc/{pid}/cwd")
 

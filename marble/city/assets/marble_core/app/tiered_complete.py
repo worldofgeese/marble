@@ -1,6 +1,6 @@
 """Use-cases for tiered free-model inference (fast micro-prompts & medium synthesis)."""
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 from marble_core.ports.inference import CompletionRequest, CompletionResponse, InferencePort
 
 

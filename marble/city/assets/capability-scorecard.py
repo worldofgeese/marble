@@ -334,8 +334,9 @@ def send_telegram(text: str) -> bool:
         if token and hasattr(relay, "send"):
             relay.send(token, text, silent=True)
             return True
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 - the scorecard is written either way
+        print(f"capability-scorecard: Telegram note not sent: {type(e).__name__}: {str(e)[:200]}",
+              file=sys.stderr)
     return False
 
 

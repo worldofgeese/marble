@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+# Zerobyte reports timestamps in milliseconds. A millisecond stamp is above
+# this from 2001 on, and a second stamp stays below it for 30,000 years.
 MILLISECONDS: int = 10**12
 RESTORE_MAX_AGE: int = 8 * 86400
 

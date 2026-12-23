@@ -5,7 +5,7 @@ Cloudflare Workers AI 24-32k context) by matching each request's actual
 prompt/output budget to the narrowest tier that can serve it safely.
 """
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)

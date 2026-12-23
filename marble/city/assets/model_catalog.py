@@ -38,7 +38,7 @@ import json
 import os
 import sys
 import urllib.parse
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).

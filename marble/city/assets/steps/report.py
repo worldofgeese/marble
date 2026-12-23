@@ -46,7 +46,7 @@ if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import lanes  # noqa: E402
 from marble_core.domain import reports as _domain_reports
-from marble_core.domain.reports import cause_key, causes, failing_notice_due
+from marble_core.domain.reports import causes, failing_notice_due
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common  # noqa: E402

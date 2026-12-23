@@ -369,10 +369,13 @@ def main():
     if edge_changed:
         text = re.sub(r"^ARG GC_COMMIT=\S+$", f"ARG GC_COMMIT={edge['commit']}", text, flags=re.M)
         text = re.sub(r"^ARG GC_SHA256=\S+$", f"ARG GC_SHA256={edge['sha']}", text, flags=re.M)
-    for var, current, version, sha in raised:
+    for var, _current, version, sha in raised:
         text = re.sub(rf"^ARG {var}_VERSION=\S+$", f"ARG {var}_VERSION={version}", text, flags=re.M)
         text = re.sub(rf"^ARG {var}_SHA256=\S+$", f"ARG {var}_SHA256={sha}", text, flags=re.M)
-    gc_version = re.search(r"^ARG GC_VERSION=(\S+)$", text, re.M).group(1)
+    gc_version_match = re.search(r"^ARG GC_VERSION=(\S+)$", text, re.M)
+    if not gc_version_match:
+        done("fail", f"The factory's {CONTAINERFILE} has no ARG GC_VERSION line, so its image cannot be named.")
+    gc_version = gc_version_match.group(1)
     gc_commit_match = re.search(r"^ARG GC_COMMIT=([0-9a-f]{40})$", text, re.M)
     gc_commit = gc_commit_match.group(1) if gc_commit_match else ""
     tag_prefix = f"edge-{gc_commit[:7]}" if gc_version == "edge" and gc_commit else gc_version
@@ -415,21 +418,29 @@ def main():
     # The build context is the commit itself, so the image is exactly what ships.
     script = ("set -eu; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -x -C \"$d\"; cd \"$d/marble\"; "
               f"podman build -q --pull=newer -t {shlex.quote(tag)} -f Containerfile . </dev/null")
-    archive = subprocess.run(["git", "-C", str(mroot), "archive", "--format=tar", marble_commit, "marble"],
-                             capture_output=True, timeout=60)
+    # Every failure here, the archive's included, ends in the cleanup below:
+    # an escaped exception left the unshipped tag bump in the worktree.
+    proc, err = None, ""
     try:
-        proc = subprocess.run(["ssh", "host", script], input=archive.stdout, capture_output=True,
-                              timeout=BUILD_TIMEOUT)
-        err = (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
-    except subprocess.TimeoutExpired:
-        proc, err = None, f"it took over {BUILD_TIMEOUT} s"
-    if archive.returncode != 0 or proc is None or proc.returncode != 0:
+        archive = subprocess.run(["git", "-C", str(mroot), "archive", "--format=tar", marble_commit, "marble"],
+                                 capture_output=True, timeout=60)
+        if archive.returncode != 0:
+            err = "git archive failed: " + archive.stderr.decode(errors="replace").strip()[-300:]
+        else:
+            proc = subprocess.run(["ssh", "host", script], input=archive.stdout, capture_output=True,
+                                  timeout=BUILD_TIMEOUT)
+            err = (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
+    except subprocess.TimeoutExpired as e:
+        proc, err = None, f"{'the build' if e.cmd[0] == 'ssh' else 'git archive'} took over {e.timeout} s"
+    except OSError as e:
+        proc, err = None, f"cannot run the build: {e}"
+    if proc is None or proc.returncode != 0:
         # Nothing shipped: the tag bump is only in this owned worktree. Native
         # cleanup removes it so the next retry gets a fresh worktree at the
         # current origin/main and cannot read its own unshipped tag as live.
         pending, why, failure = cleanup(receipts)
         detail = f"worktree cleanup is pending ({why})" if pending else "worktree cleaned"
-        done("fail", f"The factory image {tag} did not build: {err or archive.stderr.decode()[-300:]}. "
+        done("fail", f"The factory image {tag} did not build: {err or 'no output'}. "
              + detail,
              {"marble.worktree_cleanup": "pending" if pending else "done"}
              | ({"gc.failure_reason": failure} if failure else {}))

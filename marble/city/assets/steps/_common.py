@@ -4,10 +4,8 @@ A step script prints one JSON result for assets/run-step.py through done().
 The leading underscore keeps this module from being run as a step.
 """
 import json
-import math
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time

@@ -294,6 +294,10 @@ class TestFakesAndSecrets(unittest.TestCase):
         self.assertIsNone(clean_path("../escape"))
         self.assertEqual(image_base("ghcr.io/foo/bar:1.2@sha256:abc"), "ghcr.io/foo/bar")
         self.assertEqual(image_tag("ghcr.io/foo/bar:1.2@sha256:abc"), "1.2")
+        # a registry port is not a tag
+        self.assertEqual(image_base("registry:5000/app"), "registry:5000/app")
+        self.assertEqual(image_base("registry:5000/app:1.2"), "registry:5000/app")
+        self.assertEqual(image_tag("registry:5000/app"), "")
         self.assertTrue(floating("16", {"latest"}))
 
         self.assertEqual(age_text(7200), "2 h")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workflows import budget, deadline  # noqa: E402
+from workflows import deadline  # noqa: E402
 
 ORDER_TIMEOUT = 180
 STATE_FILE = Path("/srv/marble/state/free-tier-candidates.json")

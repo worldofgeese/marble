@@ -117,7 +117,6 @@ No rule asks for a decision on every pending floating update: the owner's policy
 is that images float and the nightly auto-update applies them.
 """
 import difflib
-import hashlib
 import json
 import os
 import re
@@ -346,16 +345,6 @@ def resolve_pass_dir():
     return PASSES / str(root)
 
 
-def image_base(image):
-    """An image reference without its tag or digest."""
-    return str(image or "").split("@")[0].rsplit(":", 1)[0]
-
-
-def image_tag(image):
-    image = str(image or "").split("@")[0]
-    return image.rsplit(":", 1)[1] if ":" in image.rsplit("/", 1)[-1] else ""
-
-
 def refs(text, units):
     """The image references in a piece of text, as (name, tag).
 
@@ -373,17 +362,6 @@ def refs(text, units):
         out.append((name, tag))
     return out
 
-
-def unit_of(name, units):
-    """The unit a named image reference belongs to, or None."""
-    for unit, facts in units.items():
-        base = image_base((facts or {}).get("image"))
-        if not base:
-            continue
-        base = base.lower()
-        if name == base or name == base.rsplit("/", 1)[-1] or base.endswith("/" + name):
-            return unit
-    return None
 
 
 def is_database(facts):
@@ -1047,7 +1025,6 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     files = change.get("files") if isinstance(change.get("files"), list) else []
     named = change.get("units") if isinstance(change.get("units"), list) else []
     text = text_of(change)
-    low = text.lower()
 
     if cls == "hold":
         missing = [] if lifts_only(change, units, repo) else hold_missing(change)

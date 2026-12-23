@@ -6,7 +6,6 @@ incoming voice/audio notes via Groq Whisper (whisper-large-v3-turbo), files
 each message as a prioritized Gas City request bead (marble-self, from-tao),
 and replies directly in conversational text.
 """
-import html as _html
 import json
 import os
 import subprocess

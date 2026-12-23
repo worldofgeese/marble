@@ -289,8 +289,9 @@ def collect(client_factory=None, env_file=None, secrets_dir=None, now: datetime 
                     if matches:
                         try:
                             tzinfo = ZoneInfo(matches[0])
-                        except Exception:
-                            pass
+                        except Exception:  # noqa: BLE001 - UTC stays
+                            print(f"router: time zone {tz_name!r} unknown; reading the clock as UTC",
+                                  file=sys.stderr)
             if isinstance(rtime, str) and rtime:
                 try:
                     dt = datetime.fromisoformat(rtime.replace("Z", "+00:00"))

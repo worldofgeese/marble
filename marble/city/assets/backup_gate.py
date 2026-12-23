@@ -123,7 +123,9 @@ if _ASSETS_DIR not in sys.path:
 from marble_core.domain import backup as _domain_backup
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.ssh_peer import host_command  # noqa: E402
-from marble_core.domain.backup import age_text, flat, seconds, utc
+# seconds, utc and flat live in the domain only; a local copy once shadowed them
+# with a different millisecond threshold (10**11 here, 10**12 there).
+from marble_core.domain.backup import MILLISECONDS, age_text, flat, seconds, utc  # noqa: F401
 
 import zerobyte
 from exitcodes import EX_CONFIG
@@ -133,9 +135,6 @@ BUNDLE = "openclaw.quadlets"
 DETERMINATION = Path(__file__).resolve().parent / "migrating-units.json"
 JOBS_PATH = "/backups"
 SUCCESS_JOBS = {"success"}
-# Zerobyte reports timestamps in milliseconds; a second stamp stays below this
-# until the year 5138, so the unit never needs guessing.
-MILLISECONDS = 10 ** 11
 # Keep in step with podman quadlet install: a bundle part's unit name is its
 # # FileName= line plus the suffix of the section that defines it.
 QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network": "-network.service",
@@ -375,7 +374,7 @@ def receipts(unit, row, jobs_by_name, since):
     volumes = {}
     for spec in row["backups"]:
         volumes.setdefault(spec["volume"], []).append(spec)
-    for volume, specs in volumes.items():
+    for specs in volumes.values():
         found, missing = [], []
         for spec in specs:
             entry, line, problem, wrong = _receipt(unit, spec, jobs_by_name, since)
@@ -841,17 +840,6 @@ def main(argv):
     return {"allowed": 0, "refused": 1}.get(report["state"], 3)
 
 
-def seconds(value):
-    """A Zerobyte timestamp in seconds."""
-    return value // 1000 if value >= MILLISECONDS else value
-
-
-def utc(value):
-    return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def flat(text):
-    return " ".join(str(text).split())
 
 
 if __name__ == "__main__":

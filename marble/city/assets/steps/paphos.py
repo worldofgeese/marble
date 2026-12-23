@@ -29,6 +29,7 @@ lines() renders the Report's Paphos section from survey/paphos.json.
 """
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import time
@@ -125,15 +126,15 @@ def read_local_archive_head(repo=LOCAL_ARCHIVE):
     """Return the local jsonl-archive HEAD commit SHA, or None if unreadable."""
     git_dir = os.path.join(repo, ".git")
     try:
-        head = open(os.path.join(git_dir, "HEAD")).read().strip()
+        head = Path(git_dir, "HEAD").read_text().strip()
         if head.startswith("ref: "):
             ref = head[5:].strip()
             ref_path = os.path.join(git_dir, ref)
             if os.path.exists(ref_path):
-                return open(ref_path).read().strip() or None
+                return Path(ref_path).read_text().strip() or None
             packed = os.path.join(git_dir, "packed-refs")
             if os.path.exists(packed):
-                for line in open(packed):
+                for line in Path(packed).read_text().splitlines():
                     if not line.startswith("#") and line.strip().endswith(" " + ref):
                         return line.split()[0]
             return None
@@ -144,7 +145,7 @@ def read_local_archive_head(repo=LOCAL_ARCHIVE):
 
 def read_export_state(path=EXPORT_STATE):
     try:
-        data = json.loads(open(path).read())
+        data = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None

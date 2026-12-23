@@ -33,7 +33,7 @@ def main():
              reason="ranking_inputs_unusable")
     pending = model_rank.candidates(document, table, tiers)
     try:
-        target = model_rank.write(document)
+        model_rank.write(document)
     except OSError as e:
         done("fail", f"The ranking could not be written: {e}", transient=True,
              reason="ranking_not_written")

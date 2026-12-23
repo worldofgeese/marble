@@ -906,7 +906,8 @@ def maybe_digest_release_notes(notes_text: str, out_dir: Path, adapter=None) -> 
                 + "\n"
             )
             return digest_path
-    except Exception:
+    except Exception as e:  # noqa: BLE001 - the digest is optional; the notes stay
+        print(f"freshness: no release-note digest ({type(e).__name__}: {str(e)[:200]})", file=sys.stderr)
         return None
     return None
 
@@ -933,8 +934,14 @@ def main():
     if "containers.json" not in files or "images.json" not in files:
         done("fail", "Freshness failed: the host query gave no readable container list: "
                      + (errors[-1] if errors else "no answer"))
-    containers = json.loads(files["containers.json"])
-    images = {i["Id"]: i for i in json.loads(files["images.json"] or "[]")}
+    try:
+        containers = json.loads(files["containers.json"] or "[]")
+        images = {i["Id"]: i for i in json.loads(files["images.json"] or "[]")}
+        if not isinstance(containers, list):
+            raise ValueError("the container list is not a list")
+    except (ValueError, TypeError, KeyError) as e:
+        done("fail", f"Freshness failed: podman's container or image list was not readable: {e}",
+             transient=True)
     autoupdate, au_exit, au_lines = read_autoupdate(files)
     au_exits, au_limit, gathers, first_err = [au_exit], DRY_RUN_SECONDS, 1, None
     # Exit 125 is podman's own error, often one container's: run it once more,

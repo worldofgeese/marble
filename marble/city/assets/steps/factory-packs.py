@@ -190,8 +190,8 @@ def cleanup_worktree(clone, wt_dir):
     """Remove the detached per-pass worktree best-effort."""
     try:
         git(clone, "worktree", "remove", "--force", str(wt_dir))
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 - the next pass's worktree sweep removes it
+        print(f"factory-packs: worktree {wt_dir} not removed: {str(e)[:200]}", file=sys.stderr)
 
 
 def apply_city(source, sha, wt_dir=None):
@@ -233,7 +233,8 @@ def main():
                 work = cand
             else:
                 cleanup_worktree(CLONE, cand)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - work in the clone itself instead
+            print(f"factory-packs: no per-pass worktree, using the clone: {str(e)[:200]}", file=sys.stderr)
             wt_dir = None
             work = CLONE
         try:

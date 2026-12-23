@@ -2,7 +2,6 @@
 """Predictive Failure Whisperer: SMART/NVMe wear, disk linear regression, TLS expiry (Phase 14)."""
 import json
 import sys
-import json
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -138,8 +137,11 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT):
         res = pb.call_api("domain/listAll", dry_run=False)
         if res.get("status") == "SUCCESS":
             renewal_alerts = pb.check_renewals(res.get("domains") or [])
-    except Exception:
-        pass
+        else:
+            print(f"dominion-whisper: Porkbun answered {res.get('status')!r}; no renewal check",
+                  file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - the report goes out without renewals
+        print(f"dominion-whisper: no renewal check: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
 
     report = {
         "disk_warnings": disk_warnings,

@@ -32,8 +32,10 @@ def clean_path(path: object) -> str | None:
 
 
 def image_base(image: object) -> str:
-    """An image reference without its tag or digest."""
-    return str(image or "").split("@")[0].rsplit(":", 1)[0]
+    """An image reference without its tag or digest. A registry port is not a
+    tag: registry:5000/app stays registry:5000/app."""
+    s = str(image or "").split("@")[0]
+    return s.rsplit(":", 1)[0] if ":" in s.rsplit("/", 1)[-1] else s
 
 
 def image_tag(image: object) -> str:

@@ -351,8 +351,8 @@ def record_quota(provider, model, detail, sid):
         run("gc", "event", "emit", QUOTA_EVENT_TYPE,
             "--payload", json.dumps(payload, sort_keys=True, separators=(",", ":")),
             "--subject", PASS, "--message", f"{model}: {error_text}", timeout=60)
-    except Exception:
-        pass  # The event is an audit only. It never fails the pick.
+    except Exception as e:  # noqa: BLE001 - the event is an audit only; it never fails the pick
+        print(f"pick-model: quota event not emitted: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
     return entry
 
 
@@ -600,8 +600,9 @@ def pick_small_model(fallback: str, city_dir: Path | None = None) -> str:
         fast = eligible_models_for_tier("fast", wl, limits)
         if fast:
             return f"omniroute/{fast[0]}"
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 - the fallback model is always usable
+        print(f"pick-model: fast tier unreadable, using {fallback}: {type(e).__name__}: {str(e)[:200]}",
+              file=sys.stderr)
     return fallback
 
 
