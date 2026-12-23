@@ -113,9 +113,6 @@ it was 3 before bead home-manager-832c.11.16, usage 2).
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
-from http.cookiejar import CookieJar
 from pathlib import Path
 
 # assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
@@ -126,12 +123,16 @@ from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 ASSETS = Path(__file__).resolve().parent
 sys.path.insert(0, str(ASSETS))
 import model_providers  # noqa: E402
+# The dashboard client and the definitions reader model_catalog.py shares
+# (architecture review candidate 12).
+from marble_core.adapters.omniroute_dashboard import (  # noqa: E402,F401
+    PASSWORD_SECRET, SECRETS, SHORT_TIMEOUT, Api, Rejected, Unreachable,
+    read_secret, request)
+from marble_core.adapters.omniroute_definitions import (  # noqa: E402,F401
+    ACCOUNT_KEY, CONNECTION_KEYS, DEFS_FILE, Drift, read_defs, read_providers)
 
-DEFS_FILE = ASSETS / "omniroute-free.json"
 PROVIDERS_FILE = model_providers.FILE  # the allowlist (bead home-manager-832c.10.16)
 OPENCODE_CONFIG = ASSETS.parent / "opencode.json"
-SECRETS = Path("/run/secrets")
-PASSWORD_SECRET = "omniroute_initial_password"
 INFERENCE_SECRET = "factory_omniroute_api_key"
 FORBIDDEN_MODEL = "gpt-4o"  # off-allowlist probe for the restricted key
 PROBE_PROMPT = "Reply with the single word ok."
@@ -142,8 +143,6 @@ ROUTE_PROBE_MAX_TOKENS = 256
 # A route answering one of these did not serve the model: 401/403 refuse the
 # key, 400 refuses the request. A quota (429) is the provider's own answer.
 ROUTE_REFUSALS = (400, 401, 403)
-READ_TIMEOUT = 60
-SHORT_TIMEOUT = 20
 PENDING_EXIT = 4
 # The ranking the model-rank formula renders: the single source of the combo's
 # ORDER (PROVIDERS stays the source of its MEMBERSHIP).  Read by default when it
@@ -154,9 +153,7 @@ RANKING_FILE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/m
 # `{"valid": false, "diagnosis": {"type": "upstream_auth_error", ...}}`.
 AUTH_FAILURES = {"upstream_auth_error", "auth_failed", "invalid_api_key"}
 COST_KEYS = ("input", "output", "prompt", "completion")
-CONNECTION_KEYS = {"provider", "name", "url", "secret", "account_secret"}
-# The definitions key that names a second secret, and the body field it fills.
-ACCOUNT_KEY = "account_secret"
+# The body field the definitions' second secret (ACCOUNT_KEY) fills.
 ACCOUNT_FIELD = "accountId"
 REDACTED = "<redacted-account-id>"
 # The gateway answers with a masked apiKey; nothing secret is ever printed.
@@ -164,89 +161,6 @@ PUBLIC_KEY = ("id", "name", "isActive", "modelAccessMode", "allowedModels",
               "allowedCombos")
 PUBLIC_CONNECTION = ("id", "provider", "name", "url", "isActive", "testStatus",
                      "priority", "lastTested", "createdAt")
-
-
-class Drift(Exception):
-    """The definitions and the model allowlist disagree."""
-
-
-class Unreachable(Exception):
-    """The gateway could not be reached."""
-
-
-class Rejected(Exception):
-    """The gateway answered with an error status."""
-
-
-def read_providers(path=None):
-    """Return the allowlist rows as (id, models or None) tuples.
-
-    The rows are data, assets/providers.json, read by model_providers.py (bead
-    home-manager-832c.10.16); a missing or malformed table is Drift.
-    """
-    try:
-        rows = model_providers.rows(path or PROVIDERS_FILE)
-    except model_providers.Bad as e:
-        raise Drift(str(e)) from e
-    return [(provider, models) for provider, _label, _shared, models in rows]
-
-
-def read_defs(path=DEFS_FILE):
-    """Load and shape-check the definitions file."""
-    defs = json.loads(Path(path).read_text())
-    if not isinstance(defs, dict):
-        raise Drift(f"{path} is not an object")
-    for field in ("gateway", "inference", "combo", "connections"):
-        if field not in defs:
-            raise Drift(f"{path} has no {field}")
-    combo = defs["combo"]
-    if not isinstance(combo, dict) or not isinstance(combo.get("name"), str):
-        raise Drift(f"{path} has no combo name")
-    if not isinstance(defs["connections"], list):
-        raise Drift(f"{path} connections is not a list")
-    for conn in defs["connections"]:
-        if not isinstance(conn, dict) or not {"provider", "url"} <= set(conn):
-            raise Drift(f"connection is not an object with provider and url: {conn!r}")
-        extra = set(conn) - CONNECTION_KEYS
-        if extra:
-            raise Drift(f"connection {conn['provider']} carries unsupported keys: "
-                        f"{sorted(extra)}")
-        for key in ("secret", ACCOUNT_KEY):
-            if key in conn and not isinstance(conn[key], str):
-                raise Drift(f"connection {conn['provider']} has a non-string {key} name")
-        if ACCOUNT_KEY in conn and conn.get(ACCOUNT_KEY) == conn.get("secret"):
-            raise Drift(f"connection {conn['provider']} reads one secret twice")
-    direct_only = defs.get("direct_only") or {}
-    if not isinstance(direct_only, dict):
-        raise Drift(f"{path} direct_only is not an object")
-    deferred = defs.get("deferred") or {}
-    if not isinstance(deferred, dict):
-        raise Drift(f"{path} deferred is not an object")
-    connected = {conn["provider"] for conn in defs["connections"]}
-    for provider, reason in deferred.items():
-        if not isinstance(provider, str) or not provider:
-            raise Drift(f"{path} deferred entry has no provider id: {provider!r}")
-        if not isinstance(reason, str) or not reason.strip():
-            raise Drift(f"{path} deferred entry {provider} has no reason")
-        if provider in connected:
-            raise Drift(f"{path} defers {provider} and connects it")
-    combo_only = defs.get("combo_only") or {}
-    if not isinstance(combo_only, dict):
-        raise Drift(f"{path} combo_only is not an object")
-    for provider, reason in combo_only.items():
-        if not isinstance(provider, str) or not provider:
-            raise Drift(f"{path} combo_only entry has no provider id: {provider!r}")
-        if not isinstance(reason, str) or not reason.strip():
-            raise Drift(f"{path} combo_only entry {provider} has no reason")
-        if provider not in connected:
-            raise Drift(f"{path} calls {provider} combo_only but does not connect it")
-        if provider == defs.get("gateway_provider"):
-            raise Drift(f"{path} calls the gateway provider {provider} combo_only")
-        if provider in direct_only:
-            raise Drift(f"{path} calls {provider} combo_only and direct_only")
-        if provider in deferred:
-            raise Drift(f"{path} calls {provider} combo_only and deferred")
-    return defs
 
 
 def combo_only_providers(defs):
@@ -625,18 +539,6 @@ def plan_changes(defs, models, state, broken=(), allowed=None):
     return plan
 
 
-def read_secret(name, root=SECRETS):
-    """Read one credential the deployment mounted. The value is never printed."""
-    path = Path(root) / name
-    try:
-        value = path.read_text().strip()
-    except OSError as e:
-        raise Unreachable(f"no credential in {path}: {e}") from e
-    if not value:
-        raise Unreachable(f"credential in {path} is empty")
-    return value
-
-
 def provider_specific(conn, secret=read_secret):
     """The body field an executor reads besides name, url and key.
 
@@ -739,53 +641,6 @@ def apply_changes(plan, defs, call, secret=read_secret):
         changes.append({"action": "updated", "key": key["name"],
                         "drift": key.get("drift") or []})
     return {"changes": changes, "failed": failed, "models": models}
-
-
-def request(url, method="GET", body=None, headers=None, timeout=READ_TIMEOUT,
-            opener=None):
-    """One HTTP call that returns (status, payload) instead of raising on 4xx/5xx."""
-    data = None if body is None else json.dumps(body).encode()
-    merged = {"Content-Type": "application/json", "Accept": "application/json"}
-    merged.update(headers or {})
-    req = urllib.request.Request(url, data=data, method=method, headers=merged)
-    send = opener.open if opener is not None else urllib.request.urlopen
-    try:
-        with send(req, timeout=timeout) as response:
-            status, raw = response.status, response.read()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise Unreachable(f"{method} {url} failed: {e}") from e
-    text = raw.decode("utf-8", "replace") if raw else ""
-    try:
-        payload = json.loads(text) if text else None
-    except ValueError:
-        payload = {"raw": text[:200]}
-    return status, payload
-
-
-class Api:
-    """The dashboard API on the dashboard port, authenticated with a session cookie."""
-
-    def __init__(self, base, password, timeout=READ_TIMEOUT):
-        self.base = base.rstrip("/")
-        self.password = password
-        self.timeout = timeout
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
-
-    def login(self):
-        status, payload = request(f"{self.base}/api/auth/login", "POST",
-                                  {"password": self.password},
-                                  timeout=SHORT_TIMEOUT, opener=self.opener)
-        if status != 200:
-            raise Rejected(f"login answered {status}: {str(payload)[:200]}")
-
-    def call(self, method, path, body=None, timeout=None):
-        status, payload = request(f"{self.base}{path}", method, body,
-                                  timeout=timeout or self.timeout, opener=self.opener)
-        if status < 200 or status >= 300:
-            raise Rejected(f"{method} {path} answered {status}: {str(payload)[:200]}")
-        return payload
 
 
 def read_state(api, defs):
