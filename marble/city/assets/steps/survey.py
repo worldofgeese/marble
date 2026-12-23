@@ -146,6 +146,9 @@ STRIP = [(re.compile(p), r) for p, r in [
     (r"\d+", "<n>"),
     (r"\s+", " "),
     (r"^<ts> \w+ \[agent\] (?=<ts> )", ""),  # Zerobyte's agent copy of a server line
+    # gc logs an order failure twice, once with Go's log date and time and once
+    # without, so each failing order had two issues (#1182 and #1183).
+    (r"^<ts> <ts> (?=gc: )", ""),
 ]]
 
 

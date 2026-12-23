@@ -48,6 +48,12 @@ class PatternTest(unittest.TestCase):
         self.assertEqual(survey.pattern_of("[flac @ 0x7f0419add380] decode_frame() failed"),
                          "[flac @ <hex>] decode_frame() failed")
 
+    def test_a_gc_line_with_and_without_its_log_prefix_is_one_pattern(self):
+        self.same("2026/12/22 06:12:03 gc: order exec tdarr-import-commission failed: exit status 1",
+                  "gc: order exec tdarr-import-commission failed: exit status 1")
+        # Only gc's own prefix goes: another line keeps its timestamps.
+        self.assertTrue(survey.pattern_of("2026/12/22 06:12:03 tmux state cache: refresh failed")
+                        .startswith("<ts> <ts> "))
     def test_a_seekarr_title_is_one_pattern(self):
         line = ("2026-12-19 22:10:01 | WARNING | seekarr.webui | Smart Sonarr season search expanded "
                 "into 12 physical download queue items (12 episodes); stopping more season searches "
