@@ -56,6 +56,45 @@ SAMPLE_MODELS = [
 ]
 
 
+# Files that still run ssh without SshPeerAdapter. The adapter itself, then
+# call sites still to convert: tdarr-* and the files marked * belong to other
+# work in progress; the rest are small follow-ups.
+RAW_SSH = {
+    "marble_core/adapters/ssh_peer.py",
+    "backup_gate.py",  # *
+    "steps/factory-build.py",  # *
+    "checks/health.py",  # already wraps in host_command; takes a runner
+    "deadman-ping.py",
+    "fault-intake.py",
+    "omniroute_admin.py",
+    "tdarr-backlog.py",
+    "tdarr-import-commission.py",
+    "tdarr-intake-evidence.py",
+    "tdarr-original-language.py",
+    "tdarr-playback-sample.py",
+    "tdarr-recovery-inventory.py",
+    "tdarr-recovery-search.py",
+    "tdarr-runtime-probe.py",
+    "tdarr-watch.py",
+}
+
+
+def raw_ssh_lines(tree):
+    """Lines that build an ssh command: a list or tuple starting with "ssh",
+    or a call such as run("ssh", ...)."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            first = node.elts[0] if node.elts else None
+        elif isinstance(node, ast.Call):
+            first = node.args[0] if node.args else None
+        else:
+            continue
+        if isinstance(first, ast.Constant) and first.value == "ssh":
+            lines.append(node.lineno)
+    return lines
+
+
 class TestHexagonalBoundaries(unittest.TestCase):
     def test_domain_and_ports_have_zero_io_imports(self):
         core = ASSETS / "marble_core"
@@ -74,6 +113,23 @@ class TestHexagonalBoundaries(unittest.TestCase):
                     elif isinstance(node, ast.ImportFrom) and node.module:
                         top = node.module.split(".")[0]
                         self.assertNotIn(top, FORBIDDEN_PURE_IMPORTS, f"{path} imports I/O module {top}")
+
+    def test_ssh_goes_through_the_remote_peer_adapter(self):
+        """A new ssh call goes through SshPeerAdapter (RemotePeerPort): BatchMode,
+        ConnectTimeout, timeout(1) on the host, the step deadline. RAW_SSH lists
+        the files that still build an ssh command line themselves."""
+        found = {}
+        for path in sorted(ASSETS.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            lines = raw_ssh_lines(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+            if lines:
+                found[path.relative_to(ASSETS).as_posix()] = lines
+        new = sorted(set(found) - RAW_SSH)
+        self.assertEqual(new, [], f"raw ssh outside the adapter (use SshPeerAdapter): "
+                                  f"{ {name: found[name] for name in new} }")
+        self.assertEqual(sorted(RAW_SSH - set(found)), [], "converted: drop these from RAW_SSH")
+
 
 
     def test_git_runs_through_the_one_adapter(self):

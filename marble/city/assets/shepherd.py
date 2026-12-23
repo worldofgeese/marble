@@ -176,7 +176,7 @@ def ssh(alias, *words, timeout=SSH_TIMEOUT):
     command = " ".join(words)
     res = PEER.run(alias, command, timeout=timeout)
     if not res.ok:
-        raise subprocess.CalledProcessError(res.rc, ["ssh", alias, command], res.stdout, res.stderr)
+        raise subprocess.CalledProcessError(res.rc, f"ssh {alias} {command}", res.stdout, res.stderr)
     return res.stdout
 
 
