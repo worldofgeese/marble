@@ -1051,5 +1051,23 @@ class FloatingFreshness(unittest.TestCase):
         self.assertEqual(self.metadata["marble.holds"], 1)
 
 
+class SkillPinWithoutSource(unittest.TestCase):
+    def test_a_pin_without_a_source_is_an_error_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            (src / "marble" / "city" / ".agents" / "skills" / "x").mkdir(parents=True)
+            (src / "marble" / "Containerfile").write_text("FROM scratch\n")
+            (src / "marble" / "city" / ".agents" / "skills" / "x" / "SKILL.md").write_text(
+                '---\nmetadata:\n  version: "1.0.0"\n---\n')
+            (src / "marble" / "city" / "skills-lock.json").write_text(json.dumps(
+                {"skills": {"x": {"ref": "a" * 40}}}))
+            errors = []
+            with mock.patch.object(freshness, "SRC", src), mock.patch.object(freshness, "errors", errors), \
+                    mock.patch.object(freshness, "skipped_releases") as releases:
+                self.assertEqual(freshness.marble_tools(), [])
+            releases.assert_not_called()
+            self.assertEqual(errors, ["marble/city/skills-lock.json: the skill x names no source"])
+
+
 if __name__ == "__main__":
     unittest.main()

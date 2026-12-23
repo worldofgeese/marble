@@ -863,8 +863,12 @@ def marble_tools():
         except (OSError, AttributeError) as e:
             errors.append(f"the version of the skill {name}: {e}")
             continue
-        releases = skipped_releases(pin["source"], current)
-        out.append({"tool": f"skill {name}", "repo": f"github.com/{pin['source']}", "current": current,
+        source = pin.get("source") if isinstance(pin, dict) else None
+        if not source:
+            errors.append(f"marble/city/skills-lock.json: the skill {name} names no source")
+            continue
+        releases = skipped_releases(source, current)
+        out.append({"tool": f"skill {name}", "repo": f"github.com/{source}", "current": current,
                     "latest": releases[-1]["tag"] if releases else None, "skipped": releases})
     return out
 

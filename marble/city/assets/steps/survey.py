@@ -710,12 +710,16 @@ def main():
             continue
         try:
             issue = forgejo("POST", f"/repos/{REPO}/issues", {**issue_for(p), "labels": [label]})
+            number = issue["number"]
         except (HTTPError, URLError, OSError) as e:
             failed = e
             break
-        p["issue"] = issue["number"]
-        known[p["id"]] = issue["number"]
-        opened.append(issue["number"])
+        except (KeyError, TypeError):
+            failed = ValueError(f"Forgejo answered an issue with no number: {str(issue)[:200]}")
+            break
+        p["issue"] = number
+        known[p["id"]] = number
+        opened.append(number)
     write(patterns)
     mother_data = write_mother(mother_data, mother_patterns)
     paphos_data = write_paphos(paphos_data, paphos_patterns)
