@@ -41,6 +41,19 @@ class ImageRefTest(unittest.TestCase):
         self.assertEqual(ImageRef.parse(None).base, "")
 
 
+class OneLocalRule(unittest.TestCase):
+    def test_the_autoupdate_guard_and_the_freshness_sensor_agree(self):
+        import importlib.util
+        steps = Path(__file__).resolve().parents[1] / "assets" / "steps"
+        sys.path.insert(0, str(steps))
+        spec = importlib.util.spec_from_file_location("deploy_quadlet_test", steps / "deploy.py")
+        deploy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(deploy)
+        for image in ("marble/app:latest", "localhost/x", "docker.io/a/b:1", "app", "quay.io/a/b"):
+            with self.subTest(image=image):
+                self.assertEqual(deploy._is_local_image(image), ImageRef.parse(image).is_local)
+
+
 class SectionsTest(unittest.TestCase):
     BUNDLE = ("# FileName=web\n[Container]\nImage=a\nAutoUpdate=registry\n"
               "---\t\r\n"
@@ -62,6 +75,11 @@ class SectionsTest(unittest.TestCase):
 
     def test_not_a_bundle_is_one_section(self):
         self.assertEqual(quadlet.sections("x", bundle=False, name="a.container"), {"a.container": "x"})
+
+    def test_units_are_named_as_podman_quadlet_install_names_them(self):
+        self.assertEqual([u for u, _ in quadlet.units(self.BUNDLE)],
+                         ["web.service", "web-build.service", "db-volume.service"])
+        self.assertEqual(quadlet.units("# FileName=c\n"), [])
 
     def test_directives(self):
         part = "[Container]\nVolume=a:/a\nVolume = b:/b \r\nImage=\n"

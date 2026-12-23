@@ -221,8 +221,6 @@ class ParserTest(unittest.TestCase):
         for unit in mine:
             self.assertIn(unit, theirs, f"{unit}: the two parsers disagree")
 
-    def test_sections_keeps_the_quadlet_suffix_map_in_step(self):
-        self.assertEqual(backup_gate.QUADLET_UNITS, deploy.QUADLET_UNITS)
 
     def test_a_section_is_only_the_part_with_its_name_and_kind(self):
         text = ("# FileName=a\n[Container]\nImage=x\n---\n"

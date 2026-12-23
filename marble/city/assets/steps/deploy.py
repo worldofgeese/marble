@@ -99,7 +99,7 @@ from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host,
 import backup_gate  # noqa: E402
 import unit_claims  # noqa: E402
 import native_worktree as wt  # noqa: E402
-from marble_core.domain import lanes, owner_keep  # noqa: E402
+from marble_core.domain import lanes, owner_keep, quadlet  # noqa: E402
 
 from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SLUG, MARBLE_SRC, lanes_split, same_clone)
@@ -257,25 +257,20 @@ def _health_cmds(text):
     """HealthCmd= lines per unit: openclaw.quadlets holds many units, each
     named by its # FileName= line; any other file is one unit."""
     counts = {}
-    for part in re.split(r"^---\s*$", text or "", flags=re.M):
-        name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
-        key = name.group(1) if name else ""
+    for part in quadlet.parts(text):
+        key = quadlet.file_name(part) or ""
         counts[key] = counts.get(key, 0) + len(re.findall(r"^\s*HealthCmd=", part, flags=re.M))
     return counts
 
 
 
 def _is_local_image(image):
-    img = (image or "").strip()
-    if not img:
-        return False
-    first = img.split("/", 1)[0]
-    return first == "localhost" or "/" not in img or ("." not in first and ":" not in first)
+    return bool(image) and quadlet.ImageRef.parse(image).is_local
 
 
 def _local_autoupdate_violations(path, text):
     """Refuse AutoUpdate=registry on locally-built (localhost/* or unqualified) images."""
-    blocks = re.split(r"(?m)^(?=#\s*FileName=)", text) if path == "openclaw.quadlets" else [text]
+    blocks = quadlet.parts(text) if path == quadlet.BUNDLE else [text]
     hits = []
     for block in blocks:
         if "[Container]" not in block:
@@ -283,8 +278,7 @@ def _local_autoupdate_violations(path, text):
         auto = _directive(block, "AutoUpdate")
         img = _directive(block, "Image")
         if auto and auto.strip().lower() == "registry" and _is_local_image(img):
-            m = re.search(r"(?m)^#\s*FileName=(\S+)", block)
-            unit = m.group(1) if m else path
+            unit = quadlet.file_name(block) or path
             hits.append(f"sets AutoUpdate=registry on local image `{img}` in {unit}")
     return hits
 
@@ -371,9 +365,7 @@ def host_units(paths):
 # [Section], exactly as podman quadlet install does (see quadlet-drift.py).
 BUNDLE = "openclaw.quadlets"
 QUADLET_SUFFIXES = {"quadlets", "container", "volume", "network", "timer", "build", "image", "pod", "kube"}
-QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network": "-network.service",
-                 "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
-                 "kube": "-kube.service", "timer": ".timer"}
+QUADLET_UNITS = quadlet.UNIT_SUFFIXES
 # A unit's text names the stack's files through these directives; a Volume= or
 # Mount= host source is a file or a directory the container reads in place.
 UNIT_REF = re.compile(r"^(Volume|Mount|EnvironmentFile|SeccompProfile|ExecStartPre|ExecStartPost|"
@@ -401,11 +393,7 @@ def _quadlet_units(quadlet_dir):
             if unit:
                 yield path.name.removesuffix(path.suffix) + unit, text
             continue
-        for part in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
-            name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
-            kind = _quadlet_kind(part)
-            if name and kind:
-                yield name.group(1) + QUADLET_UNITS[kind.lower()], part
+        yield from quadlet.units(text)
 
 
 def _systemd_units(unit_dir):
@@ -494,8 +482,7 @@ def _references(text):
 
 def _directive(text, key):
     """The value of a unit's last Key= line, or None when it has none."""
-    values = re.findall(rf"^{key}[ \t]*=[ \t]*(.*?)\r?$", text, flags=re.M)
-    return (values[-1].strip() or None) if values else None
+    return quadlet.directive(text, key)
 
 
 def _unit_of_path(path):

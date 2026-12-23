@@ -124,6 +124,7 @@ from marble_core.domain import backup as _domain_backup
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.ssh_peer import host_command  # noqa: E402
 from marble_core.adapters.git import Git, GitError  # noqa: E402
+from marble_core.domain import quadlet  # noqa: E402
 # seconds, utc and flat live in the domain only; a local copy once shadowed them
 # with a different millisecond threshold (10**11 here, 10**12 there).
 from marble_core.domain.backup import MILLISECONDS, age_text, flat, seconds, utc  # noqa: F401
@@ -136,11 +137,7 @@ BUNDLE = "openclaw.quadlets"
 DETERMINATION = Path(__file__).resolve().parent / "migrating-units.json"
 JOBS_PATH = "/backups"
 SUCCESS_JOBS = {"success"}
-# Keep in step with podman quadlet install: a bundle part's unit name is its
-# # FileName= line plus the suffix of the section that defines it.
-QUADLET_UNITS = {"container": ".service", "volume": "-volume.service", "network": "-network.service",
-                 "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
-                 "kube": "-kube.service", "timer": ".timer"}
+QUADLET_UNITS = quadlet.UNIT_SUFFIXES
 UNIT = re.compile(r"^[\w@.-]+\.(service|timer|socket)$")
 # The state checkout whose bundle and history `check` reads. In the monorepo it
 # is the checkout this file sits in (the bundle three levels above assets/);
@@ -245,20 +242,9 @@ def load(path=None):
 
 
 def sections(text):
-    """unit -> its Quadlet section text, split as podman quadlet install does.
-
-    A section's unit name is its # FileName= line plus the suffix of the section
-    that defines it. deploy.py's _unit_texts() reads the same file the same way
-    for the units it acts on; test_backup_gate.py keeps the two in step.
-    """
-    found = {}
-    for part in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
-        name = re.search(r"^# FileName=(\S+?)\r?$", part, flags=re.M)
-        kind = next((k for k in re.findall(r"^\[(\w+)\]", part, flags=re.M)
-                     if k.lower() in QUADLET_UNITS), None)
-        if name and kind:
-            found[name.group(1) + QUADLET_UNITS[kind.lower()]] = part
-    return found
+    """unit -> its Quadlet section text, split as podman quadlet install does
+    (marble_core/domain/quadlet.py, which deploy reads the bundle with too)."""
+    return dict(quadlet.units(text))
 
 
 def jobs(call_fn=None, key_path=None):

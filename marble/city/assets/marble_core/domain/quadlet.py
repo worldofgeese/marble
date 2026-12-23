@@ -13,8 +13,12 @@ BUNDLE = "openclaw.quadlets"
 SECTION_BREAK = re.compile(r"^---[ \t]*\r?$", re.M)
 FILENAME = re.compile(r"^# FileName=(\S+?)\r?$", re.M)
 KIND = re.compile(r"^\[(\w+)\]", re.M)
-# The sections that make a part a Quadlet unit, as deploy.QUADLET_UNITS.
-KINDS = frozenset({"container", "volume", "network", "build", "image", "pod", "kube", "timer"})
+# A Quadlet section and the suffix podman quadlet install gives its systemd unit.
+UNIT_SUFFIXES = {"container": ".service", "volume": "-volume.service", "network": "-network.service",
+                 "build": "-build.service", "image": "-image.service", "pod": "-pod.service",
+                 "kube": "-kube.service", "timer": ".timer"}
+# The sections that make a part a Quadlet unit.
+KINDS = frozenset(UNIT_SUFFIXES)
 
 
 def parts(text: str | None) -> list[str]:
@@ -48,6 +52,18 @@ def sections(text: str | None, *, bundle: bool = True, name: str = "") -> dict[s
         named, k = file_name(part), kind(part)
         key = named + (f".{k}" if k else "") if named else name
         found[key] = found[key] + "\n" + part if key in found else part
+    return found
+
+
+def units(text: str | None) -> list[tuple[str, str]]:
+    """(systemd unit name, part) for each bundle part with a FileName and a
+    Quadlet section, in order: `a` with [Container] is a.service, with
+    [Build] a-build.service, as podman quadlet install names them."""
+    found = []
+    for part in parts(text):
+        named, k = file_name(part), kind(part)
+        if named and k:
+            found.append((named + UNIT_SUFFIXES[k], part))
     return found
 
 
