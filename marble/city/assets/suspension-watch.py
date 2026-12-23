@@ -35,6 +35,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 from workflows import CITY, deadline, run  # noqa: E402
 
 # The city's own agents: the two a pass needs. A pack agent is its own pack's
@@ -91,10 +92,9 @@ def load_state(field="agents"):
     """{agent: first seen} from the previous run; {} when absent or unreadable.
     field="faulted" reads {agent: the episode's first sighting} for each
     episode that already woke Marble."""
-    try:
-        data = json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        return {}
+    data, problem = files.read_json(STATE)
+    if problem:
+        print(f"suspension-watch: {problem}", file=sys.stderr)
     seen = {}
     for name, at in ((data.get(field) if isinstance(data, dict) else None) or {}).items():
         try:
@@ -107,12 +107,9 @@ def load_state(field="agents"):
 
 def save_state(seen, faulted=None):
     """Record first sightings, and the episodes that woke Marble, atomically."""
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(STATE.suffix + ".tmp")
-    tmp.write_text(json.dumps({"agents": {n: t.isoformat() for n, t in seen.items()},
-                               "faulted": {n: t.isoformat() for n, t in (faulted or {}).items()}},
-                              indent=2) + "\n")
-    tmp.replace(STATE)
+    files.write_json(STATE, {"agents": {n: t.isoformat() for n, t in seen.items()},
+                             "faulted": {n: t.isoformat() for n, t in (faulted or {}).items()}},
+                     indent=2)
 
 
 def holds(name):

@@ -36,6 +36,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import faults  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
 from workflows import CITY, deadline, run  # noqa: E402
@@ -85,10 +86,10 @@ def mtime(path):
 
 
 def load(path, default=None):
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {} if default is None else default
+    data, problem = files.read_json(path, default)
+    if problem:
+        print(f"scorecard: {problem}", file=sys.stderr)
+    return data
 
 
 def week_start(now):
@@ -112,10 +113,7 @@ def load_state():
 
 
 def save_state(state):
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
-    tmp.replace(STATE)
+    files.write_json(STATE, state)
 
 
 def fenced(source, text):

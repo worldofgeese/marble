@@ -44,5 +44,29 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), [])
 
 
+class ReadJson(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+    def test_a_missing_file_is_the_default_and_no_problem(self):
+        self.assertEqual(files.read_json(self.dir / "x.json"), ({}, None))
+        self.assertEqual(files.read_json(self.dir / "x.json", []), ([], None))
+    def test_a_good_file_is_read_whatever_its_shape(self):
+        (self.dir / "x.json").write_text("[1087]")
+        self.assertEqual(files.read_json(self.dir / "x.json"), ([1087], None))
+    def test_a_corrupt_file_is_kept_as_bad_and_named(self):
+        path = self.dir / "x.json"
+        path.write_text("{\"cursor\": ")
+        data, problem = files.read_json(path)
+        self.assertEqual(data, {})
+        self.assertIn("is not JSON", problem)
+        self.assertIn("kept as x.json.bad", problem)
+        self.assertFalse(path.exists())
+        self.assertEqual((self.dir / "x.json.bad").read_text(), "{\"cursor\": ")
+    def test_a_write_is_flushed_to_disk(self):
+        with mock.patch.object(files.os, "fsync", wraps=os.fsync) as fsync:
+            files.write_json(self.dir / "x.json", {"a": 1})
+        fsync.assert_called_once()
 if __name__ == "__main__":
     unittest.main()

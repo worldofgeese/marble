@@ -98,10 +98,10 @@ def parse(text):
 
 
 def load(path):
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
+    data, problem = files.read_json(path)
+    if problem:
+        print(f"shepherd: {problem}")
+    return data
 
 
 def save(path, data):

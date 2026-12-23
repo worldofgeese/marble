@@ -77,10 +77,10 @@ def parse(text):
 
 
 def load_state():
-    try:
-        return json.loads(STATE.read_text())
-    except (OSError, ValueError):
-        return {}
+    state, problem = files.read_json(STATE)
+    if problem:
+        print(f"fault-intake: {problem}", file=sys.stderr)
+    return state if isinstance(state, dict) else {}
 
 
 def save_state(state):
