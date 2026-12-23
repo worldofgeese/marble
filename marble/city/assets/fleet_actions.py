@@ -14,7 +14,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 import urllib.request
@@ -24,6 +23,10 @@ from pathlib import Path
 STEPS_DIR = Path(__file__).resolve().parent / "steps"
 if str(STEPS_DIR) not in sys.path:
     sys.path.insert(0, str(STEPS_DIR))
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
+
+# Each action's commands run through this: BatchMode, ConnectTimeout, timeout(1) on the host.
+PEER = SshPeerAdapter(connect_timeout=10)
 
 AUDIT_LOG = Path(os.environ.get("MARBLE_FLEET_ACTIONS_LOG") or "/srv/marble/state/fleet-actions.jsonl")
 MOTHER_COMPOSE_DIR = "/var/services/homes/taohansen/docker"
@@ -40,15 +43,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _ssh(host: str, command: str, timeout: int = 30) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+def _ssh(host: str, command: str, timeout: int = 30, peer=None) -> tuple[int, str, str]:
+    """(exit status, stdout, stderr) of command on host through PEER. The
+    command also ends on the host when its time is up; a timeout is exit 124
+    and a missing ssh exit 127, so the action records a failure instead of
+    dying with no audit entry."""
+    res = (peer or PEER).run(host, command, timeout=timeout)
+    return res.rc, res.stdout.strip(), res.stderr.strip()
 
 
 def record_audit(entry: dict, log_path: Path | None = None) -> None:

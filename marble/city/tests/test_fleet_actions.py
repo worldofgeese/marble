@@ -10,6 +10,8 @@ sys.path.insert(0, str(ASSETS))
 sys.path.insert(0, str(ASSETS / "steps"))
 
 import fleet_actions  # noqa: E402
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 
 class FleetActionsTest(unittest.TestCase):
@@ -74,6 +76,28 @@ class FleetActionsTest(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["after"]["is_disabled"], False)
 
+
+
+class SshTest(unittest.TestCase):
+    """fleet_actions._ssh goes through the ssh adapter."""
+
+    def test_output_is_stripped_and_the_timeout_passed(self):
+        peer = FakeRemotePeer(default=CommandResult(0, " running|healthy|0\n", " \n"))
+        self.assertEqual(fleet_actions._ssh("mother", "docker inspect x", timeout=15, peer=peer),
+                         (0, "running|healthy|0", ""))
+        self.assertEqual(peer.calls, [("mother", "docker inspect x")])
+        self.assertEqual(peer.options[0]["timeout"], 15)
+
+    def test_a_timed_out_restart_is_a_failure_with_an_audit_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            audit = Path(d) / "audit.jsonl"
+            peer = FakeRemotePeer(default=CommandResult(124, "", "timeout after 60s", kind="timed_out"))
+            with mock.patch.object(fleet_actions, "PEER", peer), \
+                    mock.patch.object(fleet_actions, "AUDIT_LOG", audit):
+                res = fleet_actions.paphos_restart_unit("forgejo.service", healthz_fn=lambda: False)
+            self.assertFalse(res["ok"])
+            self.assertTrue(audit.read_text().strip())
+        self.assertIn(("paphos", "sudo systemctl restart forgejo.service"), peer.calls)
 
 if __name__ == "__main__":
     unittest.main()
