@@ -26,8 +26,9 @@ class RemoteTimeoutTest(unittest.TestCase):
 
         with patch.object(gate.subprocess, "run", side_effect=fake_run):
             gate._ssh_host("systemctl show x", timeout=60)
-        self.assertEqual(seen["cmd"][:2], ["ssh", "host"])
-        self.assertTrue(seen["cmd"][2].startswith("timeout --kill-after=5 50 bash -c "), seen["cmd"][2])
+        self.assertEqual((seen["cmd"][0], seen["cmd"][-2]), ("ssh", "host"))
+        self.assertIn("BatchMode=yes", seen["cmd"])
+        self.assertTrue(seen["cmd"][-1].startswith("timeout --kill-after=5 50 bash -c "), seen["cmd"][2])
         self.assertEqual(seen["timeout"], 60)
 
 

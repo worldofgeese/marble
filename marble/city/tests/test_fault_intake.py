@@ -15,6 +15,8 @@ sys.path.insert(0, str(CITY / "assets"))
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("fault_intake", CITY / "assets" / "fault-intake.py")
 fi = importlib.util.module_from_spec(spec)
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 spec.loader.exec_module(fi)
 
 NOW = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
@@ -72,8 +74,6 @@ class FakeGc:
                 elif x == "-d":
                     bead["description"] = a[i + 1]
             return ""
-        if a[0] == "ssh":
-            return "2026-12-19T09:59 jellyfin[1]: config missing\n"
         if a[:3] == ["gc", "bd", "close"]:
             self.beads[a[3]]["status"] = "closed"
             self.beads[a[3]]["close_reason"] = a[a.index("--reason") + 1]
@@ -100,10 +100,12 @@ class IntakeTest(unittest.TestCase):
         def take(targets, holder, actor, now):
             self.taken.append((tuple(targets), holder))
             return ([], list(self.refused))
+        self.peer = FakeRemotePeer(default=CommandResult(0, "2026-12-19T09:59 jellyfin[1]: config missing\n", ""))
         for p in (mock.patch.object(fi, "run", self.gc), mock.patch.object(fi, "STATE", state),
                   mock.patch.object(fi, "LOCK", state.with_suffix(".lock")),
                   mock.patch.object(fi, "now_utc", lambda: NOW), mock.patch.object(fi, "deadline"),
-                  mock.patch.object(fi.unit_claims, "take", take)):
+                  mock.patch.object(fi.unit_claims, "take", take),
+                  mock.patch.object(fi, "PEER", self.peer)):
             p.start()
             self.addCleanup(p.stop)
         state.write_text(json.dumps({"cursor": 99}))
@@ -115,6 +117,11 @@ class IntakeTest(unittest.TestCase):
     def filed(self):
         return [b for b in self.gc.beads.values() if "description" in b]
 
+    def test_an_unreachable_host_is_said_not_a_traceback(self):
+        self.peer._default = CommandResult(255, "", "ssh: connect to host: timed out")
+        self.assertEqual(fi.journal("loving-kypris/jellyfin"),
+                         "\n\nJournal: could not read it (unreachable, exit 255).")
+
     def test_new_fault_files_claims_and_slings(self):
         self.gc.fault("jellyfin.service", "f-1")
         self.assertEqual(fi.main(), 0)
@@ -123,6 +130,8 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(bead["metadata"][fi.ATTEMPT], "1")
         self.assertIn("f-1", bead["description"])
         self.assertIn("config missing", bead["description"])
+        self.assertEqual(self.peer.calls, [("host", "journalctl --user -u jellyfin.service -n 20 "
+                                                   "--no-pager -o short-iso")])
         self.assertIn("Gates:", bead["description"])
         self.assertEqual(self.gc.slung, [bead["id"]])
         self.assertEqual(self.taken, [(("loving-kypris/jellyfin",), bead["id"])])

@@ -61,11 +61,8 @@ SAMPLE_MODELS = [
 # work in progress; the rest are small follow-ups.
 RAW_SSH = {
     "marble_core/adapters/ssh_peer.py",
-    "backup_gate.py",  # *
-    "steps/factory-build.py",  # *
     "checks/health.py",  # already wraps in host_command; takes a runner
     "deadman-ping.py",
-    "fault-intake.py",
     "omniroute_admin.py",
     "tdarr-backlog.py",
     "tdarr-import-commission.py",

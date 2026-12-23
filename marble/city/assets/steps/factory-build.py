@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import PASS, PASS_DIR, HTTPError, URLError, done, github, host  # noqa: E402
+from _common import PASS, PASS_DIR, PEER, HTTPError, URLError, done, github, host  # noqa: E402
 import native_worktree as wt  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
@@ -448,8 +448,8 @@ def main():
         if archive.returncode != 0:
             err = "git archive failed: " + archive.stderr.decode(errors="replace").strip()[-300:]
         else:
-            proc = subprocess.run(["ssh", "host", script], input=archive.stdout, capture_output=True,
-                                  timeout=BUILD_TIMEOUT)
+            # Under timeout(1) on the host too: a build ssh gave up on kept running there.
+            proc = PEER.process("host", script, timeout=BUILD_TIMEOUT, input=archive.stdout, text=False)
             err = (proc.stdout + proc.stderr).decode(errors="replace").strip()[-300:]
     except subprocess.TimeoutExpired as e:
         proc, err = None, f"{'the build' if e.cmd[0] == 'ssh' else 'git archive'} took over {e.timeout} s"

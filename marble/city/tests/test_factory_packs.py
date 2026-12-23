@@ -571,7 +571,7 @@ class FactoryBuildRetryTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, "", "")
             if args[:3] == ["git", "-C", str(self.worktree)] and args[3] == "archive":
                 return subprocess.CompletedProcess(args, 0, b"", b"")
-            if args[:2] == ["ssh", "host"]:
+            if args[0] == "ssh" and args[-2] == "host":
                 return subprocess.CompletedProcess(args, 1 if fail_build else 0, b"", b"build failed")
             raise AssertionError(f"unexpected subprocess call: {args}")
 

@@ -104,7 +104,7 @@ class FactoryLanesTest(unittest.TestCase):
 
     def build(self):
         def run(args, **kwargs):
-            if args[:2] == ["ssh", "host"]:
+            if args[0] == "ssh" and args[-2] == "host":
                 return subprocess.CompletedProcess(args, 0, b"", b"")
             if "archive" in args:
                 self.archives.append(args)
