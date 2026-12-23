@@ -295,6 +295,26 @@ class WatchTest(Base):
         self.assertEqual(fake.beads["ma-0"]["status"], "closed")
         self.assertEqual(fake.closed_sessions, ["s1"])
 
+    def test_two_timeouts_in_a_row_tell_tao(self):
+        # A round past its limit is ended in silence; two in a row mean nothing
+        # has watched the passes for over an hour.
+        sent = []
+        before = round_bead("ma-1", 100)
+        before["close_reason"] = "timed out: the shepherd had not closed the round after 40 minutes"
+        self.gc(FakeGc([before, round_bead("ma-2", 41, status="in_progress")]))
+        with mock.patch.object(sh.GcMailNotifier, "send", lambda self, notice: sent.append(notice)):
+            self.assertEqual(sh.watch(NOW), ["ma-2: timed out"])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("ma-1 and ma-2", sent[0].body)
+        self.assertEqual(sent[0].dedup, "shepherd-timeouts-ma-2")
+
+    def test_one_timeout_after_a_good_round_tells_no_one(self):
+        sent = []
+        self.gc(FakeGc([round_bead("ma-1", 100), round_bead("ma-2", 41, status="in_progress")]))
+        with mock.patch.object(sh.GcMailNotifier, "send", lambda self, notice: sent.append(notice)):
+            self.assertEqual(sh.watch(NOW), ["ma-2: timed out"])
+        self.assertEqual(sent, [])
+
     def test_a_go_limit_moves_the_round_to_free_for_five_hours(self):
         fake = self.gc(FakeGc([round_bead("ma-0", 5, status="in_progress",
                                           **{"gc.session_name": "s1", sh.MODEL: sh.GO})],

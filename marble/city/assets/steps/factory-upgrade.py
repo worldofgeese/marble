@@ -552,19 +552,33 @@ def marble_side(state):
     return receipt
 
 
+def push_main(state, git_fn, worktree, sha, what):
+    """Push worktree's HEAD (sha) to origin's main. A push that times out may
+    still have landed: fetch and look before calling it failed, so a retry
+    never has to ask a person whether main moved."""
+    try:
+        push = subprocess.run(["git", "-C", worktree, "push", "-q", "origin", "HEAD:main"],
+                              capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        try:
+            git_fn("fetch", "-q", "origin")
+            landed = on_main(git_fn, sha)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            landed = False
+        if landed:
+            return
+        fail_attempt(state, f"{what} did not finish in time, and {sha[:9]} is not on origin's main",
+                     "push_timeout", transient=True)
+    if push.returncode != 0:
+        fail_attempt(state, f"{what} failed: {push.stderr.strip()[-200:]}", "push_failed")
+
+
 def push_marble_side(state, marble_commit):
     """Push commit A to Marble's main from its own worktree, unless it is
     there already, then check that it is."""
     if not on_main(deploy.marble_git, marble_commit):
-        try:
-            push = subprocess.run(["git", "-C", deploy.MARBLE_WORKTREE, "push", "-q", "origin", "HEAD:main"],
-                                  capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            fail_attempt(state, "the push of the Containerfile commit to Marble's main did not finish in "
-                         "time; it may have reached main, so check it before a retry", "push_timeout")
-        if push.returncode != 0:
-            fail_attempt(state, f"the push of the Containerfile commit to Marble's main failed: "
-                         f"{push.stderr.strip()[-200:]}", "push_failed")
+        push_main(state, deploy.marble_git, deploy.MARBLE_WORKTREE, marble_commit,
+                  "the push of the Containerfile commit to Marble's main")
         deploy.marble_git("fetch", "-q", "origin")
     if not on_main(deploy.marble_git, marble_commit):
         fail_attempt(state, f"the Containerfile commit {marble_commit[:9]} is not on Marble's main",
@@ -652,14 +666,7 @@ def main():
         except RuntimeError:
             fail_attempt(state, f"the Containerfile commit {marble_commit[:9]} is not under the tag bump",
                          "marble_commit_not_on_main")
-    try:
-        push = subprocess.run(["git", "-C", deploy.WORKTREE, "push", "-q", "origin", "HEAD:main"],
-                              capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        fail_attempt(state, "the push did not finish in time; it may have reached main, so check "
-                     "origin/main before a retry", "push_timeout")
-    if push.returncode != 0:
-        fail_attempt(state, f"the push failed: {push.stderr.strip()[-200:]}", "push_failed")
+    push_main(state, deploy.git, deploy.WORKTREE, deploy.git("rev-parse", "HEAD"), "the push")
     try:
         wt.cleanup(worktree_bead, receipt=receipt, repo=deploy.CLONE)
         if marble_receipt is not None:

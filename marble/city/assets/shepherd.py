@@ -30,6 +30,8 @@ from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
 import workflows as wf
 from workflows import CITY, run
+from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
+from marble_core.ports.notify import Notice  # noqa: E402
 
 AGENT = "shepherd"
 LABEL = "marble-round"
@@ -605,6 +607,29 @@ def close_session(session):
         pass  # its idle timeout ends it
 
 
+TIMED_OUT = "timed out:"
+
+
+def tell_of_timeouts(bead):
+    """A round that times out right after another one did: the hourly
+    oversight has stopped while every round looks normal, so Tao hears of it.
+    One Notice per pair; the dedup key names the later round."""
+    closed = [b for b in rounds() if b.get("status") == "closed" and b["id"] != bead["id"]
+              and (started_at(b) or datetime.min.replace(tzinfo=timezone.utc))
+              < (started_at(bead) or datetime.max.replace(tzinfo=timezone.utc))]
+    if not closed or not str(closed[-1].get("close_reason") or "").startswith(TIMED_OUT):
+        return
+    try:
+        GcMailNotifier().send(Notice(
+            "shepherd rounds keep timing out",
+            f"Shepherd rounds {closed[-1]['id']} and {bead['id']} both ran past "
+            f"{int(TIME_LIMIT.total_seconds() // 60)} minutes and were ended. While rounds time "
+            "out, nothing watches the passes. Look at the shepherd's session and its model.",
+            True, f"shepherd-timeouts-{bead['id']}"))
+    except Exception as e:  # noqa: BLE001 - the watch goes on; the outbox keeps what it can
+        print(f"shepherd: cannot send the timeout notice: {e}")
+
+
 def watch(now):
     """Move a round off a spent Go allowance; end one past its time limit."""
     acted = []
@@ -613,10 +638,11 @@ def watch(now):
         session = meta.get("gc.session_id") or meta.get("gc.session_name")
         if now - (started_at(bead) or now) >= TIME_LIMIT:
             run("gc", "bd", "close", bead["id"], "--reason",
-                f"timed out: the shepherd had not closed the round after {int(TIME_LIMIT.total_seconds() // 60)} minutes")
+                f"{TIMED_OUT} the shepherd had not closed the round after {int(TIME_LIMIT.total_seconds() // 60)} minutes")
             if session:
                 close_session(session)
             acted.append(f"{bead['id']}: timed out")
+            tell_of_timeouts(bead)
             continue
         if bead.get("status") != "in_progress" or not session or meta.get(FAILOVER) == session:
             continue

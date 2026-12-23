@@ -373,8 +373,9 @@ def undo_side(cid, repo, order, units, kinds):
 def record_revert(cid, change, paths, units, revert, claimed):
     """Write the tombstone, the failed-pass capture and the model outcome for a
     reverted change. A handover is not a verdict on the change: no tombstone,
-    no model penalty. A tombstone that cannot be written is said on stderr,
-    because without it the next plan may pick the change it just reverted."""
+    no model penalty. A tombstone that cannot be written is said on stderr
+    and in a Notice, because without it the next plan may pick the change it
+    just reverted."""
     if claimed:
         return
     try:
@@ -387,6 +388,12 @@ def record_revert(cid, change, paths, units, revert, claimed):
         model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)
     except OSError as e:
         print(f"undo: could not record the revert of {cid}: {e}", file=sys.stderr)
+        # The tombstone is a plan gate (ADR-0014): without it the next pass
+        # may plan the change it just reverted, so Tao hears of it.
+        deploy.notice("a revert went unrecorded",
+                      f"Pass {PASS}: {change.get('title', cid)} was reverted, but its tombstone "
+                      f"could not be written ({e}). The next pass may plan it again; until a "
+                      f"tombstone for {cid} exists, hold it by hand.")
 
 
 def undo(cid, change, meta, feedback, claimed=""):

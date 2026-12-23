@@ -433,10 +433,13 @@ class RecordRevertTest(unittest.TestCase):
     def test_a_failed_tombstone_write_is_said(self):
         err = mock.MagicMock()
         with mock.patch.object(undo.tombstones, "record_tombstone", side_effect=OSError("disk full")), \
-             mock.patch.object(undo.sys, "stderr", err):
+             mock.patch.object(undo.sys, "stderr", err), \
+             mock.patch.object(undo.deploy, "notice") as notice:
             undo.record_revert("c1", {"title": "t"}, ["a.txt"], ["x.service"], "abc", "")
         self.assertIn("could not record the revert of c1: disk full",
                       "".join(c.args[0] for c in err.write.call_args_list))
+        notice.assert_called_once()
+        self.assertIn("disk full", notice.call_args.args[1])
 
     def test_a_handover_records_nothing(self):
         with mock.patch.object(undo.tombstones, "record_tombstone") as rec:

@@ -1286,11 +1286,20 @@ class MainTimeoutAndShipTest(unittest.TestCase):
         self.assertIn("the ship needs", summary)
         push.assert_not_called()
 
-    def test_a_push_timeout_is_hard_and_says_check_main(self):
+    def test_a_push_timeout_that_did_not_land_is_a_transient_fail(self):
         push = mock.Mock(side_effect=subprocess.TimeoutExpired("git", 120))
-        (_, summary, metadata), _ = self.run_main([self.ok(self.PROOF.encode())], push=push)
-        self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]), ("hard", "push_timeout"))
-        self.assertIn("may have reached main", summary)
+        with mock.patch.object(factory_upgrade, "on_main", return_value=False):
+            (_, summary, metadata), _ = self.run_main([self.ok(self.PROOF.encode())], push=push)
+        self.assertEqual((metadata["gc.failure_class"], metadata["gc.failure_reason"]),
+                         ("transient", "push_timeout"))
+        self.assertIn("is not on origin's main", summary)
+    def test_a_push_timeout_that_landed_goes_on_to_the_fast_forward(self):
+        # The push reached main before the timeout: no person has to look.
+        push = mock.Mock(side_effect=subprocess.TimeoutExpired("git", 120))
+        with mock.patch.object(factory_upgrade, "on_main", return_value=True):
+            (_, summary, metadata), _ = self.run_main(
+                [self.ok(self.PROOF.encode()), subprocess.TimeoutExpired("ssh", 120)], push=push)
+        self.assertEqual(metadata["gc.failure_reason"], "fast_forward_failed")
 
     def test_a_fast_forward_timeout_is_a_failed_fast_forward(self):
         (_, summary, metadata), _ = self.run_main(
