@@ -104,7 +104,8 @@ class OrderTable(unittest.TestCase):
                      ("pre-update-pass.toml", "order-check.py"),
                      ("post-update-pass.toml", "order-check.py"),
                      ("marble-request.toml", "order-check.py"),
-                     ("model-rank.toml", "model_rank.py")]:
+                     ("model-rank.toml", "model_rank.py"),
+                     ("combo-health.toml", "combo-health.py")]:
             self.assertIn(want, names)
 
     def test_each_script_declares_its_orders_timeout(self):

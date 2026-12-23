@@ -1,0 +1,20 @@
+# Read the gateway's own count of each marble-free member's answers.
+#
+# From 2026-12-19 to 12-23 the combo head answered none of 1401 requests: each
+# waited 20 s for headers, then 504. OmniRoute's lockout lapsed within about
+# 90 s, so every combo request paid 20-40 s before it fell through, and
+# nothing in Marble noticed. assets/combo-health.py asks the omniroute-admin@
+# unit (it holds the dashboard login) for the 24 h stats and stores them in
+# /srv/marble/state/models/gateway-health.json. model_rank.py then leaves out a
+# member that answered none of 10 or more requests, so the model-rank order
+# comes due and re-applies the combo without it.
+#
+# timeout: omniroute_admin.request waits ACTION_TIMEOUT (240 s) + 30 s for the
+# unit; 300 s leaves the deadline margin on top.
+[order]
+description = "Record the gateway's per-member answers for the free-model combo"
+exec = "assets/combo-health.py"
+trigger = "cooldown"
+interval = "2h"
+timeout = "300s"
+schema = 1
