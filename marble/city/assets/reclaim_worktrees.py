@@ -73,16 +73,19 @@ def reclaim_worktree(repo: Path, worktree: Path, *, active_passes: set[str] | No
     if rc_anc != 0:
         ref = f"refs/heads/marble-preserved/{name}"
         rc_push, _, err_push = runner(["git", "-C", str(worktree), "push", "origin", f"{head}:{ref}"])
-        if rc_push != 0:
+        rc_ls, ls_out, _ = runner(["git", "-C", str(repo), "ls-remote", "origin", ref])
+        # A refused push is fine when the ref already holds this head: an
+        # earlier or concurrent run preserved it (Forgejo refuses the second
+        # push with "reference already exists"). The ls-remote is the proof.
+        if rc_push != 0 and (rc_ls != 0 or head not in ls_out):
             return {"worktree": name, "action": "preserve_failed", "ok": False,
                     "error": f"push to {ref} failed: {err_push}"}
-        rc_ls, ls_out, _ = runner(["git", "-C", str(repo), "ls-remote", "origin", ref])
         if rc_ls != 0 or head not in ls_out:
             return {"worktree": name, "action": "verify_failed", "ok": False,
                     "error": f"preserved ref {ref} did not verify at {head}"}
         preserved_ref = ref
     rc_rm, _, err_rm = runner(["git", "-C", str(repo), "worktree", "remove", "--force", str(worktree)])
-    if rc_rm != 0:
+    if rc_rm != 0 and worktree.exists():
         return {"worktree": name, "action": "remove_failed", "ok": False,
                 "preserved_ref": preserved_ref, "error": err_rm}
     return {"worktree": name, "action": "reclaimed", "ok": True,

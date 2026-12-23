@@ -59,6 +59,50 @@ class BeadClosed(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+class RaceTolerance(unittest.TestCase):
+    """Two runs at once (the order and a hand run, 2026-12-23) must not fail
+    each other: the second push and the second remove find the work done."""
+
+    def runner(self, push_rc, remote, remove_rc):
+        def run(cmd, cwd=None, timeout=60):
+            if "rev-parse" in cmd:
+                return 0, "abc12345", ""
+            if "--is-ancestor" in cmd:
+                return 1, "", ""
+            if "push" in cmd:
+                return push_rc, "", "remote: error: cannot lock ref: reference already exists"
+            if "ls-remote" in cmd:
+                return 0, remote, ""
+            if "remove" in cmd:
+                return remove_rc, "", "fatal: is not a working tree"
+            return 0, "", ""
+        return run
+
+    def test_a_refused_push_of_a_ref_that_already_holds_the_head_is_preserved(self):
+        res = rw.reclaim_worktree(Path("/repo"), Path("/nowhere/gcg-1-upgrade"),
+                                  runner=self.runner(1, "abc12345\trefs/heads/marble-preserved/gcg-1-upgrade", 0))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "reclaimed")
+
+    def test_a_refused_push_with_another_head_on_the_ref_still_fails(self):
+        res = rw.reclaim_worktree(Path("/repo"), Path("/nowhere/gcg-1-upgrade"),
+                                  runner=self.runner(1, "fff00000\trefs/heads/marble-preserved/gcg-1-upgrade", 0))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["action"], "preserve_failed")
+
+    def test_a_worktree_already_gone_counts_as_reclaimed(self):
+        res = rw.reclaim_worktree(Path("/repo"), Path("/nowhere/gcg-1-upgrade"),
+                                  runner=self.runner(0, "abc12345\trefs/heads/marble-preserved/gcg-1-upgrade", 128))
+        self.assertTrue(res["ok"])
+
+    def test_a_failed_remove_of_a_worktree_still_there_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = rw.reclaim_worktree(Path("/repo"), Path(tmp),
+                                      runner=self.runner(0, "abc12345\tref", 128))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["action"], "remove_failed")
+
+
 class Sweep(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
