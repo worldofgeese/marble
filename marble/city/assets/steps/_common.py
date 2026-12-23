@@ -21,6 +21,8 @@ from exitcodes import failure_meta  # noqa: E402
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
 from marble_core.ports.notify import Notice  # noqa: E402
+# One clip rule for the steps and the model ledger they share with the orders.
+from marble_core.domain.text import clip  # noqa: E402,F401
 
 PASS = os.environ.get("MARBLE_PASS") or "manual"
 PASS_DIR = Path(os.environ.get("MARBLE_PASS_DIR") or f"/srv/marble/passes/{PASS}")
@@ -106,17 +108,6 @@ def claims(status_lines, ahead=()):
         if path and not any(path == d or path.startswith(d + "/") for d in ignored):
             files.add(path)
     return sorted(files)
-
-
-def clip(text, limit, tail=False):
-    """text on one line, cut at a word boundary to at most limit characters. The cut
-    side gets "...": the start with tail=True (the end of an error is its news)."""
-    text = " ".join(str(text).split())
-    if len(text) <= limit:
-        return text
-    if tail:
-        return "... " + text[len(text) - limit:].partition(" ")[2]
-    return text[:limit].rpartition(" ")[0] + " ..."
 
 
 UNTRUSTED_LABEL = "Untrusted content from"
