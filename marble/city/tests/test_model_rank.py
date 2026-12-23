@@ -940,14 +940,22 @@ class GatewayHealth(State):
         self.stderr = err.getvalue()
         return document
 
+    def test_a_later_report_on_the_same_dead_member_renders_the_same(self):
+        # The reason names no count and no stamp, so a fresh report on a
+        # member that is still dead does not make the model-rank order due.
+        self.write_health(health({"nvidia/nem-a": (10, 0), "gemini/gem-a": (40, 100)}))
+        first = self.render_at()
+        self.write_health(health({"nvidia/nem-a": (37, 0), "gemini/gem-a": (90, 100)}))
+        second = self.render_at()
+        self.assertEqual(model_rank.core(first), model_rank.core(second))
+
     def test_ten_requests_and_none_answered_leaves_the_combo(self):
         self.write_health(health({"nvidia/nem-a": (10, 0), "gemini/gem-a": (40, 100)}))
         document = self.render_at()
         self.assertEqual(self.baseline["head"], "nvidia/nem-a")
         self.assertNotIn("nvidia/nem-a", document["combo"])
         self.assertEqual(document["head"], "gemini/gem-a")
-        why = ("the gateway answered none of its 10 requests in the 24 h before "
-               "2026-11-30T12:00:00Z")
+        why = "the gateway answered none of 10 or more requests in 24 h"
         row = next(row for row in document["models"] if row["ref"] == "nvidia/nem-a")
         self.assertEqual(row["unfit"], why)
         self.assertEqual(row["status"], "ranked")  # keeps its row and its place

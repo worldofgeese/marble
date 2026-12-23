@@ -303,8 +303,11 @@ def not_answering(health):
         count, rate = row.get("requests"), row.get("successRate")
         if isinstance(count, int) and count >= DEAD_MIN_REQUESTS and rate == 0 \
                 and not isinstance(rate, bool):
-            out[ref] = (f"the gateway answered none of its {count} requests in the "
-                        f"{window} before {health.get('checkedAt')}")
+            # No count and no stamp in the reason: they change with every
+            # report, and a changed reason changes the render, so the
+            # model-rank order would re-rank every 2 h while nothing moved.
+            out[ref] = (f"the gateway answered none of {DEAD_MIN_REQUESTS} or more "
+                        f"requests in {window}")
     return out
 
 
