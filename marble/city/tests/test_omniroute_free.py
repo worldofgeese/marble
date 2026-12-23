@@ -1232,6 +1232,103 @@ class CatalogMembers(unittest.TestCase):
         # per-provider routes are not the combo's business.
         self.assertIn(gone, gateway.state["keys"][0]["allowedModels"])
 
+HEALTH_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "combo-health-24h.json"
+
+
+class ComboHealth(unittest.TestCase):
+    """--health: the gateway's per-member counts, read behind the dashboard login
+    (orders/combo-health.toml). The fixture is a real 24 h answer, trimmed."""
+
+    def payload(self):
+        return json.loads(HEALTH_FIXTURE.read_text())
+
+    def test_the_sample_reads_per_member_with_a_percentage_rate(self):
+        members = omniroute_free.combo_health(self.payload(), "marble-free")
+        combo = next(c for c in self.payload()["combos"] if c["comboName"] == "marble-free")
+        self.assertEqual(sorted(members), sorted(combo["models"]))
+        self.assertEqual(members["nvidia/nvidia/nemotron-3-ultra-550b-a55b"],
+                         {"requests": 1, "successRate": 100, "lastStatus": "ok",
+                          "lastUsedAt": "2026-12-23T14:24:50.153Z"})
+        self.assertEqual(members["gemini/gemini-3-flash-preview"],
+                         {"requests": 0, "successRate": 0, "lastStatus": None,
+                          "lastUsedAt": None})
+        # Another combo's members never leak in.
+        self.assertNotIn("cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast", members)
+
+    def test_a_ref_held_twice_is_merged_and_weighted(self):
+        payload = {"combos": [{"comboName": "marble-free", "targetHealth": [
+            {"model": "a/x", "requests": 10, "successRate": 0, "lastStatus": "error",
+             "lastUsedAt": "2026-12-23T10:00:00.000Z"},
+            {"model": "a/x", "requests": 30, "successRate": 50, "lastStatus": "ok",
+             "lastUsedAt": "2026-12-23T11:00:00.000Z"},
+            {"model": "a/y", "requests": True, "successRate": "100"},
+            "not a target", {"requests": 5}]}]}
+        members = omniroute_free.combo_health(payload, "marble-free")
+        self.assertEqual(members["a/x"], {"requests": 40, "successRate": 37.5,
+                                          "lastStatus": "ok",
+                                          "lastUsedAt": "2026-12-23T11:00:00.000Z"})
+        self.assertEqual(members["a/y"], {"requests": 0, "successRate": None,
+                                          "lastStatus": None, "lastUsedAt": None})
+        self.assertEqual(sorted(members), ["a/x", "a/y"])
+
+    def test_a_missing_combo_is_refused(self):
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_health(self.payload(), "no-such-combo")
+        with self.assertRaises(omniroute_free.Drift):
+            omniroute_free.combo_health({"error": "x"}, "marble-free")
+
+    def run_health(self, login=None, argv=("--health",)):
+        seen = []
+        payload = self.payload()
+
+        class Session:
+            def __init__(self_inner, base, password, timeout=None):
+                self_inner.base = base
+                self_inner.opener = None
+
+            def login(self_inner):
+                if login:
+                    raise login
+
+            def call(self_inner, method, path, body=None, timeout=None):
+                seen.append((method, path))
+                return payload
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(omniroute_free, "Api", Session), \
+                mock.patch.object(omniroute_free, "read_secret",
+                                  lambda name, root=None: PLACEHOLDER), \
+                mock.patch.object(sys, "argv", ["omniroute-free.py", *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = omniroute_free.main()
+        return code, out.getvalue(), err.getvalue(), seen
+
+    def test_main_prints_one_report_and_reads_one_path(self):
+        code, out, err, seen = self.run_health()
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [("GET", "/api/usage/combo-health?range=24h")])
+        report = json.loads(out)
+        self.assertEqual(sorted(report), ["checkedAt", "combo", "members", "ok", "range"])
+        self.assertEqual((report["ok"], report["range"], report["combo"]),
+                         (True, "24h", load_defs()["combo"]["name"]))
+        self.assertRegex(report["checkedAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        for row in report["members"].values():
+            self.assertEqual(sorted(row), ["lastStatus", "lastUsedAt", "requests", "successRate"])
+        self.assertNotIn(PLACEHOLDER, out + err)
+
+    def test_an_unreachable_gateway_is_a_tempfail_and_a_refused_login_is_one(self):
+        code, out, _err, seen = self.run_health(login=omniroute_free.Unreachable("down"))
+        self.assertEqual((code, out, seen), (omniroute_free.EX_TEMPFAIL, "", []))
+        code, out, _err, seen = self.run_health(login=omniroute_free.Rejected("401"))
+        self.assertEqual((code, out, seen), (omniroute_free.EX_REFUSED, "", []))
+
+    def test_health_does_not_combine(self):
+        for other in ("--apply", "--verify", "--check-free-only", "--check-opencode"):
+            with self.subTest(other=other):
+                code, _out, _err, seen = self.run_health(argv=("--health", other))
+                self.assertEqual((code, seen), (omniroute_free.EX_CONFIG, []))
+
+
 if __name__ == "__main__":
     unittest.main()
 

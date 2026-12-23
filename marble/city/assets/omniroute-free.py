@@ -22,6 +22,8 @@ maintain, and it keeps the provider connections that serve those models:
     omniroute-free.py --check-opencode
                                   the config's provider whitelists against the
                                   same allowlist (bead 832c.10.8)
+    omniroute-free.py --health    the gateway's own count of each combo member's
+                                  requests and successes over 24 h (read only)
 
 `--ranking FILE` (bead home-manager-832c.10.11) takes the combo's order from
 the model ranking the city renders (`/srv/marble/state/models/model-ranking.json`):
@@ -62,6 +64,13 @@ The one exception is the entry that reaches the gateway itself, named by
 `gateway_provider` in the definitions: its ids are the gateway's own routes
 (`omniroute/marble-free`), not upstream models, so they cannot join the combo
 the gateway serves.  It is skipped here and must never be a connection.
+
+`--health` reads `GET /api/usage/combo-health?range=24h` and prints, per
+combo member, the requests the gateway sent it and the share that succeeded.
+From 2026-12-19 to 12-23 the combo head answered none of 1401 requests and
+every combo request waited 20-40 s for it, while nothing in Marble noticed:
+assets/combo-health.py stores this report, and model_rank.py leaves out a
+member that answers nothing.  The report holds the gateway's numbers only.
 
 `marble/city/opencode.json` is the other consumer of the allowlist.  OpenCode
 needs a static file at startup, so the whitelists there are not generated at
@@ -113,6 +122,7 @@ it was 3 before bead home-manager-832c.11.16, usage 2).
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 # assets/exitcodes.py: the one exit-code contract (bead home-manager-832c.11.16).
@@ -150,6 +160,10 @@ PENDING_EXIT = 4
 # exists, so a plain `--apply` cannot revert the ranked order (bead 832c.10.12).
 RANKING_FILE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models") \
     / "model-ranking.json"
+# The combo-health window: the gateway takes 1h, 24h, 7d or 30d only, and
+# model_rank.py judges a member on one day of traffic.
+HEALTH_RANGE = "24h"
+HEALTH_PATH = "/api/usage/combo-health?range=" + HEALTH_RANGE
 # A connection test answering 200 can still refuse the key: the gateway reports
 # `{"valid": false, "diagnosis": {"type": "upstream_auth_error", ...}}`.
 AUTH_FAILURES = {"upstream_auth_error", "auth_failed", "invalid_api_key"}
@@ -312,6 +326,77 @@ def combo_model_refs(combo):
             if isinstance(ref, str):
                 refs.append(ref)
     return refs
+
+
+def _requests(value):
+    """A target's request count; anything but a count of zero or more is none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return 0
+    return int(value)
+
+
+def _rate(value):
+    """A target's success rate, a percentage 0-100, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+        return None
+    return value
+
+
+def combo_health(payload, name):
+    """ref -> {requests, successRate, lastStatus, lastUsedAt} for one combo.
+
+    The gateway keys its stats by the member's position, so a ref the combo
+    holds twice has two targets: their requests add up and the success rate is
+    weighted by them. Only these four gateway fields are kept.
+    """
+    combos = payload.get("combos") if isinstance(payload, dict) else None
+    if not isinstance(combos, list):
+        raise Drift("combo-health answered no combos list")
+    combo = next((item for item in combos
+                  if isinstance(item, dict) and item.get("comboName") == name), None)
+    if combo is None:
+        raise Drift(f"combo-health lists no combo {name}")
+    merged = {}
+    for target in combo.get("targetHealth") or []:
+        if not isinstance(target, dict):
+            continue
+        ref = target.get("model")
+        if not isinstance(ref, str) or not ref:
+            continue
+        count, rate = _requests(target.get("requests")), _rate(target.get("successRate"))
+        used = target.get("lastUsedAt") if isinstance(target.get("lastUsedAt"), str) else None
+        status = target.get("lastStatus") if isinstance(target.get("lastStatus"), str) else None
+        row = merged.setdefault(ref, {"requests": 0, "weighted": 0.0, "counted": 0,
+                                      "rates": [], "lastStatus": None, "lastUsedAt": None})
+        row["requests"] += count
+        if rate is not None:
+            row["rates"].append(rate)
+            row["weighted"] += rate * count
+            row["counted"] += count
+        # The gateway's stamps share one zone, so they sort as text: the newest
+        # use names the status.
+        if used is not None and (row["lastUsedAt"] is None or used > row["lastUsedAt"]):
+            row["lastUsedAt"], row["lastStatus"] = used, status
+        elif row["lastUsedAt"] is None and row["lastStatus"] is None:
+            row["lastStatus"] = status
+    members = {}
+    for ref, row in merged.items():
+        if len(row["rates"]) > 1 and row["counted"]:
+            rate = round(row["weighted"] / row["counted"], 2)
+        else:
+            rate = row["rates"][0] if row["rates"] else None
+        members[ref] = {"requests": row["requests"], "successRate": rate,
+                        "lastStatus": row["lastStatus"], "lastUsedAt": row["lastUsedAt"]}
+    return members
+
+
+def health_report(api, defs, now=None):
+    """The --health report: the gateway's numbers per member, nothing else."""
+    payload = api.call("GET", HEALTH_PATH)
+    name = defs["combo"]["name"]
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"ok": True, "checkedAt": stamp, "range": HEALTH_RANGE, "combo": name,
+            "members": combo_health(payload, name)}
 
 
 def ranking_models(path, allow):
@@ -805,6 +890,7 @@ def main():
     args = sys.argv[1:]
     defs_path, catalog_path, ranking_path, default_ranking = DEFS_FILE, None, None, RANKING_FILE
     apply, verify, check, check_config, gateway = False, False, False, False, None
+    health = False
     while args:
         arg = args.pop(0)
         if arg == "--apply":
@@ -815,6 +901,8 @@ def main():
             check = True
         elif arg == "--check-opencode":
             check_config = True
+        elif arg == "--health":
+            health = True
         elif arg == "--file" and args:
             defs_path = Path(args.pop(0))
         elif arg == "--catalog" and args:
@@ -828,9 +916,9 @@ def main():
         else:
             print(__doc__.strip(), file=sys.stderr)
             return EX_CONFIG
-    if sum((apply, check, check_config)) > 1:
-        print("omniroute-free: --apply, --check-free-only and --check-opencode do not combine",
-              file=sys.stderr)
+    if sum((apply, check, check_config, health)) > 1 or (health and verify):
+        print("omniroute-free: --apply, --check-free-only, --check-opencode and --health "
+              "do not combine", file=sys.stderr)
         return EX_CONFIG
     if check_config:
         try:
@@ -843,6 +931,20 @@ def main():
         print(json.dumps({"ok": not violations, "config": str(OPENCODE_CONFIG),
                           "violations": violations}, sort_keys=True))
         return EX_OK if not violations else EX_REFUSED
+    if health:
+        # Read only: no allowlist, no plan, no connection test.
+        try:
+            defs = read_defs(defs_path)
+            api = Api(gateway or defs["gateway"], read_secret(PASSWORD_SECRET))
+            api.login()
+            print(json.dumps(health_report(api, defs), sort_keys=True))
+            return EX_OK
+        except Unreachable as e:
+            print(f"omniroute-free: {e}", file=sys.stderr)
+            return EX_TEMPFAIL
+        except (Rejected, Drift, OSError, ValueError) as e:
+            print(f"omniroute-free: {e}", file=sys.stderr)
+            return EX_REFUSED
     try:
         defs = read_defs(defs_path)
         entries = read_providers(PROVIDERS_FILE)

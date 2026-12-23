@@ -1,0 +1,187 @@
+{
+ "timeRange": "24h",
+ "combos": [
+  {
+   "comboId": "77d7f24a-7f51-4300-bcd6-508ea7d56552",
+   "comboName": "marble-free",
+   "strategy": "priority",
+   "models": [
+    "gemini/gemini-3-flash-preview",
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "gemini/gemma-4-31b-it",
+    "gemini/gemini-3.5-flash-lite",
+    "gemini/gemini-3.1-flash-lite",
+    "nvidia/poolside/laguna-xs-2.1",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+    "kilo-gateway/kilo-auto/free"
+   ],
+   "targetHealth": [
+    {
+     "executionKey": "marble-free-model-1-gemini-gemini-3-flash-preview",
+     "stepId": "marble-free-model-1-gemini-gemini-3-flash-preview",
+     "model": "gemini/gemini-3-flash-preview",
+     "provider": "gemini",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-2-nvidia-nvidia-nemotron-3-ultra-550b-a55b",
+     "stepId": "marble-free-model-2-nvidia-nvidia-nemotron-3-ultra-550b-a55b",
+     "model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+     "provider": "nvidia",
+     "connectionId": null,
+     "label": null,
+     "requests": 1,
+     "successRate": 100,
+     "avgLatencyMs": 12591,
+     "lastStatus": "ok",
+     "lastUsedAt": "2026-12-23T14:24:50.153Z"
+    },
+    {
+     "executionKey": "marble-free-model-3-gemini-gemma-4-31b-it",
+     "stepId": "marble-free-model-3-gemini-gemma-4-31b-it",
+     "model": "gemini/gemma-4-31b-it",
+     "provider": "gemini",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-4-gemini-gemini-3-5-flash-lite",
+     "stepId": "marble-free-model-4-gemini-gemini-3-5-flash-lite",
+     "model": "gemini/gemini-3.5-flash-lite",
+     "provider": "gemini",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-5-gemini-gemini-3-1-flash-lite",
+     "stepId": "marble-free-model-5-gemini-gemini-3-1-flash-lite",
+     "model": "gemini/gemini-3.1-flash-lite",
+     "provider": "gemini",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-6-nvidia-poolside-laguna-xs-2-1",
+     "stepId": "marble-free-model-6-nvidia-poolside-laguna-xs-2-1",
+     "model": "nvidia/poolside/laguna-xs-2.1",
+     "provider": "nvidia",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-7-nvidia-nvidia-nemotron-3-5-super-vl-120b-a12b",
+     "stepId": "marble-free-model-7-nvidia-nvidia-nemotron-3-5-super-vl-120b-a12b",
+     "model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+     "provider": "nvidia",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-8-nvidia-nvidia-nemotron-3-5-lightning-30b-a3b",
+     "stepId": "marble-free-model-8-nvidia-nvidia-nemotron-3-5-lightning-30b-a3b",
+     "model": "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+     "provider": "nvidia",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    },
+    {
+     "executionKey": "marble-free-model-9-kilo-gateway-kilo-auto-free",
+     "stepId": "marble-free-model-9-kilo-gateway-kilo-auto-free",
+     "model": "kilo-gateway/kilo-auto/free",
+     "provider": "kilo-gateway",
+     "connectionId": null,
+     "label": null,
+     "requests": 0,
+     "successRate": 0,
+     "avgLatencyMs": 0,
+     "lastStatus": null,
+     "lastUsedAt": null
+    }
+   ],
+   "performance": {
+    "avgLatencyMs": 11933.01,
+    "successRate": 0.4342,
+    "totalRequests": 76
+   }
+  },
+  {
+   "comboId": "f3cad575-6132-4f01-bc74-e7d4330ed7c2",
+   "comboName": "plmail-chat",
+   "strategy": "priority",
+   "models": [
+    "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "groq/openai/gpt-oss-120b"
+   ],
+   "targetHealth": [
+    {
+     "executionKey": "plmail-chat-model-1-cloudflare-ai-cf-meta-llama-3-3-70b-instruct-fp8-fast",
+     "stepId": "plmail-chat-model-1-cloudflare-ai-cf-meta-llama-3-3-70b-instruct-fp8-fast",
+     "model": "cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+     "provider": "cloudflare-ai",
+     "connectionId": null,
+     "label": null,
+     "requests": 118,
+     "successRate": 99,
+     "avgLatencyMs": 700,
+     "lastStatus": "ok",
+     "lastUsedAt": "2026-12-23T14:12:12.779Z"
+    },
+    {
+     "executionKey": "plmail-chat-model-2-groq-openai-gpt-oss-120b",
+     "stepId": "plmail-chat-model-2-groq-openai-gpt-oss-120b",
+     "model": "groq/openai/gpt-oss-120b",
+     "provider": "groq",
+     "connectionId": null,
+     "label": null,
+     "requests": 1,
+     "successRate": 100,
+     "avgLatencyMs": 682,
+     "lastStatus": "ok",
+     "lastUsedAt": "2026-12-22T16:41:43.804Z"
+    }
+   ],
+   "performance": {
+    "avgLatencyMs": 796.76,
+    "successRate": 0.9919,
+    "totalRequests": 123
+   }
+  }
+ ]
+}

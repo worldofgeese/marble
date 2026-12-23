@@ -234,6 +234,20 @@ class AdminRequests(unittest.TestCase):
         self.assertIn("--apply", seen[0])
         self.assertIn("--ranking", seen[0])
 
+    def test_serve_health_runs_the_read_only_mode(self):
+        class Proc:
+            returncode = 0
+            stdout = '{"ok": true, "members": {}}\n'
+            stderr = ""
+        seen = []
+        def runner(args, **kwargs):
+            seen.append(args)
+            return Proc()
+        self.assertEqual(omniroute_admin.serve("health", self.reports, runner), 0)
+        self.assertEqual(seen[0][1:], [omniroute_admin.APPLIER, "--health"])
+        report = json.loads((self.reports / "health.json").read_text())
+        self.assertEqual(report["report"], {"ok": True, "members": {}})
+
     def test_request_reads_the_report_the_unit_wrote_after_the_call(self):
         def start(action, timeout):
             self.assertEqual(action, "plan")

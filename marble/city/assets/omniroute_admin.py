@@ -20,8 +20,10 @@ credential.
     omniroute_admin.py serve ACTION     inside the unit: run ACTION, write its report
     omniroute_admin.py ACTION           in the city: start the unit, print its report
 
-Actions: apply, plan, verify, check-free-only (assets/omniroute-free.py, with
-the ranking the city renders) and catalog (assets/model_catalog.py). The exit
+Actions: apply, plan, verify, check-free-only, health (assets/omniroute-free.py,
+with the ranking the city renders) and catalog (assets/model_catalog.py). health
+reads the gateway's per-member request counts for assets/combo-health.py: the
+counts sit behind the dashboard login, so only this unit can read them. The exit
 code is the action's own; 78 is usage, 75 means the unit did not answer
 (assets/exitcodes.py).
 """
@@ -52,6 +54,7 @@ ACTIONS = {
     "plan": [APPLIER, "--ranking", str(RANKING)],
     "verify": [APPLIER, "--verify", "--ranking", str(RANKING)],
     "check-free-only": [APPLIER, "--check-free-only"],
+    "health": [APPLIER, "--health"],
     "catalog": [str(ASSETS / "model_catalog.py")],
 }
 ACTION_TIMEOUT = 240
