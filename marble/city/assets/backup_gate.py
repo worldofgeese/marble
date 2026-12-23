@@ -123,6 +123,7 @@ if _ASSETS_DIR not in sys.path:
 from marble_core.domain import backup as _domain_backup
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.ssh_peer import host_command  # noqa: E402
+from marble_core.adapters.git import Git, GitError  # noqa: E402
 # seconds, utc and flat live in the domain only; a local copy once shadowed them
 # with a different millisecond threshold (10**11 here, 10**12 there).
 from marble_core.domain.backup import MILLISECONDS, age_text, flat, seconds, utc  # noqa: F401
@@ -679,11 +680,11 @@ def definition_time(unit, git_fn=None, reads=(), history=None):
 
 
 def _git(*args):
-    proc = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
-                          timeout=60)
-    if proc.returncode != 0:
-        raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-200:]}")
-    return proc.stdout
+    """git in the state clone; a failure keeps its exit code and the end of stderr."""
+    try:
+        return Git(REPO, timeout=60).output(*args)
+    except GitError as e:
+        raise RuntimeError(f"exit {e.rc}: {e.stderr_tail[-200:]}") from e
 
 
 # The host's share of the ssh budget: timeout(1) there ends the script a

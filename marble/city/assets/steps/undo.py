@@ -53,6 +53,7 @@ import unit_claims  # noqa: E402
 import deploy  # noqa: E402
 import settle  # noqa: E402
 from marble_core.adapters.state_repo import lane_clones, same_clone  # noqa: E402
+from marble_core.adapters.git import Git, GitError  # noqa: E402
 
 REQUEST = settle.REQUEST
 CITY = settle.CITY
@@ -66,11 +67,11 @@ class UndoError(Exception):
 
 def git(repo, *args):
     """git in repo, failing loudly: every undo step is checkable afterwards."""
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          timeout=180)
-    if proc.returncode != 0:
-        raise UndoError(f"git {args[0]} failed: {clip(proc.stderr or proc.stdout, 300, tail=True)}")
-    return proc.stdout
+    try:
+        return Git(repo, timeout=180).output(*args)
+    except GitError as e:
+        raise UndoError(f"git {args[0]} failed: "
+                        f"{clip(e.stderr_tail or e.stdout_tail, 300, tail=True)}") from e
 
 
 def read_history(repo):
