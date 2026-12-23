@@ -238,6 +238,23 @@ class TestFailing(unittest.TestCase):
         self.assertIn("health check failed after deploy", fails[0])
 
 
+class TestPassInputs(unittest.TestCase):
+    def claims(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "context.json").write_text(text)
+            with mock.patch.object(report, "PASS_DIR", Path(tmp)):
+                return report.pass_inputs()[0]
+
+    def test_claims_with_only_one_kind_read_the_other_as_empty(self):
+        self.assertEqual(self.claims(json.dumps({"claims": {"units": ["a.service"]}})),
+                         {"files": [], "units": ["a.service"]})
+        self.assertEqual(self.claims(json.dumps({"claims": {"files": ["x"], "units": None}})),
+                         {"files": ["x"], "units": []})
+
+    def test_claims_that_are_not_an_object_read_as_none(self):
+        self.assertEqual(self.claims(json.dumps({"claims": []})), {"files": [], "units": []})
+
+
 class TestPreviousFailed(unittest.TestCase):
     """Test previous_failed() logic - unchanged behavior."""
 

@@ -882,8 +882,12 @@ def pass_inputs():
     """(the claims context left alone, the log-pattern issues survey opened);
     each empty when its file is missing or broken."""
     try:
-        claims = json.loads((PASS_DIR / "context.json").read_text())["claims"]
-    except (OSError, ValueError, KeyError):
+        raw = json.loads((PASS_DIR / "context.json").read_text())["claims"]
+        # A claims object may name only files or only units: the other is
+        # empty, not a KeyError in the Report's own text.
+        claims = {"files": [str(f) for f in raw.get("files") or []],
+                  "units": [str(u) for u in raw.get("units") or []]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         claims = {"files": [], "units": []}
     try:
         opened = json.loads((PASS_DIR / "survey" / "opened.json").read_text())
