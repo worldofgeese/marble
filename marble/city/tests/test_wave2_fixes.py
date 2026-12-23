@@ -41,6 +41,13 @@ class Wave2FixesTests(unittest.TestCase):
         rs = load("run_step_w2", "marble/city/assets/run-step.py")
         for step in ("factory-packs", "factory-build", "factory-upgrade"):
             self.assertIn(step, rs.RUN_WITHOUT_MODEL)
+    def test_factory_build_input_runs_without_model(self):
+        # factory-build reads freshness/freshness.json; a pass with no model
+        # must still produce it, or the factory never ships on such a day.
+        rs = load("run_step_w2b", "marble/city/assets/run-step.py")
+        text = (ROOT / "marble/city/assets/steps/factory-build.py").read_text(encoding="utf-8")
+        self.assertIn('"freshness" / "freshness.json"', text)
+        self.assertIn("freshness", rs.RUN_WITHOUT_MODEL)
 
     def test_factory_upgrade_excludes_rotating_events_jsonl(self):
         text = (ROOT / "marble/city/assets/steps/factory-upgrade.py").read_text(encoding="utf-8")
