@@ -41,6 +41,7 @@ import native_worktree as wt  # noqa: E402
 from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SRC, lanes_split, same_clone)
 from marble_core.domain import lanes  # noqa: E402
+from marble_core.adapters.git import Git  # noqa: E402
 CLONE = STATE_REPO.clone
 MARBLE_CLONE = MARBLE_SRC
 BASE_REF = "origin/main"
@@ -48,10 +49,8 @@ CITY = Path(__file__).resolve().parents[2]
 
 
 def git(*args, repo=None):
-    proc = subprocess.run(["git", "-C", repo or CLONE, *args], capture_output=True, text=True, timeout=120)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:2])} failed in the clone: {proc.stderr.strip()[-300:]}")
-    return proc.stdout.strip()
+    """git in the clone (or repo); a failure raises GitError, a RuntimeError."""
+    return Git(repo or CLONE).run(*args).strip()
 
 
 def tidy_clone(repo, bead):

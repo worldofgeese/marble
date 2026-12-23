@@ -34,6 +34,7 @@ from _common import PASS, done  # noqa: E402
 import deploy  # noqa: E402
 
 from marble_core.adapters.state_repo import MARBLE_SRC  # noqa: E402
+from marble_core.adapters.git import Git  # noqa: E402
 # Every file this step pins (pack.toml, city.toml, packs.lock, the Containerfile)
 # is Marble's own, so it works in Marble's clone. Today that is the same clone
 # as deploy.CLONE in assets/steps/deploy.py.
@@ -70,11 +71,8 @@ def containerfile_gc_commit(clone=None):
 
 
 def upstream_head(repo):
-    proc = subprocess.run(["git", "ls-remote", repo, "refs/heads/main"], capture_output=True,
-                          text=True, timeout=NET_TIMEOUT)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git ls-remote {repo} failed: {proc.stderr.strip()[-200:]}")
-    for line in proc.stdout.splitlines():
+    out = Git(None, timeout=NET_TIMEOUT).output("ls-remote", repo, "refs/heads/main")
+    for line in out.splitlines():
         sha, sep, ref = line.partition("\t")
         if sep and ref.strip() == "refs/heads/main":
             if not re.fullmatch(r"[0-9a-f]{40}", sha):
@@ -115,11 +113,8 @@ def import_upgrade(city):
 
 
 def git(clone, *args):
-    proc = subprocess.run(["git", "-C", str(clone), *args], capture_output=True, text=True,
-                          timeout=GIT_TIMEOUT)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
-    return proc.stdout.strip()
+    """git in clone; a failure raises GitError, a RuntimeError."""
+    return Git(clone, timeout=GIT_TIMEOUT).run(*args).strip()
 
 
 def preflight():

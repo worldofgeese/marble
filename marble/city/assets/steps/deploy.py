@@ -94,6 +94,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _common  # noqa: E402
 from marble_core.adapters import files  # noqa: E402
+from marble_core.adapters.git import Git  # noqa: E402
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
 import unit_claims  # noqa: E402
@@ -194,11 +195,8 @@ MARBLE_WORKTREE = MARBLE_LANE[1]["path"] if MARBLE_LANE else None
 
 
 def git_at(worktree, *args, check=True):
-    """git in an explicit worktree."""
-    proc = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True, timeout=120)
-    if check and proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
-    return proc.stdout.strip()
+    """git in an explicit worktree; a failure raises GitError (a RuntimeError)."""
+    return Git(worktree).run(*args, check=check).strip()
 
 
 def git(*args, check=True):

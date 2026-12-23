@@ -41,6 +41,7 @@ import native_worktree as wt  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.adapters.state_repo import MARBLE_SRC, lanes_split, same_clone  # noqa: E402
+from marble_core.adapters.git import Git  # noqa: E402
 CLONE = Path(STATE_REPO.clone)
 # Marble's own clone when it is not the state clone (ADR-0015 step 6), else None.
 MARBLE_CLONE = None if same_clone(MARBLE_SRC, CLONE) else Path(MARBLE_SRC)
@@ -60,11 +61,8 @@ WORKTREE = CLONE
 
 
 def git_at(tree, *args):
-    """git in tree, failing loudly."""
-    proc = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True, timeout=120)
-    if proc.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
-    return proc.stdout.strip()
+    """git in tree, failing loudly: GitError, a RuntimeError."""
+    return Git(tree).run(*args).strip()
 
 
 def git(*args):
