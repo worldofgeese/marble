@@ -15,13 +15,18 @@ class FakeSecretStore:
 
 
 class FakeRemotePeer:
+    """Answers (target, command) from responses, else default. calls records
+    each (target, command); options records the keyword arguments of each call."""
     def __init__(self, responses: Optional[Dict[Tuple[str, str], CommandResult]] = None, default: Optional[CommandResult] = None):
         self._responses = dict(responses or {})
         self._default = default or CommandResult(rc=0, stdout="", stderr="")
         self.calls: List[Tuple[str, str]] = []
+        self.options: List[dict] = []
 
-    def run(self, target: str, command: str, *, timeout: int = 30, user: Optional[str] = None, port: Optional[int] = None) -> CommandResult:
+    def run(self, target: str, command: str, *, timeout: Optional[float] = 30, user: Optional[str] = None,
+            port: Optional[int] = None, **options) -> CommandResult:
         self.calls.append((target, command))
+        self.options.append(dict(options, timeout=timeout, user=user, port=port))
         return self._responses.get((target, command), self._default)
 
 

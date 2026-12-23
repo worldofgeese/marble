@@ -176,9 +176,9 @@ class ProcessGroupKillTest(unittest.TestCase):
 class RemoteScriptBoundTest(unittest.TestCase):
     """A killed ssh leaves no script running on the host (home-manager-832c.5.8.2).
 
-    A fake ssh runs the command the way the host's forced command does
-    (`bash -c "$cmd"`), in a session of its own as sshd would, so killing the
-    ssh client does not reach it."""
+    A fake ssh runs the command (its last argument) the way the host's forced
+    command does (`bash -c "$cmd"`), in a session of its own as sshd would, so
+    killing the ssh client does not reach it."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -186,7 +186,7 @@ class RemoteScriptBoundTest(unittest.TestCase):
         bindir = self.tmp / "bin"
         bindir.mkdir()
         ssh = bindir / "ssh"
-        ssh.write_text('#!/usr/bin/env bash\nsetsid bash -c "$2" &\nwait $!\n')
+        ssh.write_text('#!/usr/bin/env bash\nsetsid bash -c "${@: -1}" &\nwait $!\n')
         ssh.chmod(0o755)
         self.path = f"{bindir}:{os.environ['PATH']}"
         self.pidfile = self.tmp / "remote.pid"

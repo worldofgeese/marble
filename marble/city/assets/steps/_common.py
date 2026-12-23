@@ -142,7 +142,10 @@ def sentences(items):
 
 # One definition, in the ssh adapter (ADR-0011): steps, checks and the
 # Tdarr scripts import it from here.
-from marble_core.adapters.ssh_peer import HOST_KILL_GRACE, host_command  # noqa: E402,F401
+from marble_core.adapters.ssh_peer import HOST_KILL_GRACE, SshPeerAdapter, host_command  # noqa: E402,F401
+
+# Steps reach peers through this adapter: its waits end by the step's deadline.
+PEER = SshPeerAdapter(connect_timeout=10, budget=lambda timeout: budget(timeout))
 
 
 def host(script, timeout=180, slack=0):
@@ -159,11 +162,11 @@ def host(script, timeout=180, slack=0):
 
     slack: seconds ssh waits past the host's timeout, so the host's timeout(1)
     ends the script first and its output comes back (factory-upgrade, bead
-    home-manager-832c.28). Both stay within the step's deadline."""
-    wait = budget(None if timeout is None else timeout + slack)
-    remote = None if timeout is None else max(min(timeout, wait - slack), 0.1)
-    return subprocess.run(["ssh", "host", host_command(script, remote)],
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=wait)
+    home-manager-832c.28). Both stay within the step's deadline.
+
+    A thin wrapper over PEER (SshPeerAdapter.process): ssh's own TimeoutExpired
+    and OSError still reach the caller."""
+    return PEER.process("host", script, timeout=timeout, slack=slack, text=False)
 
 
 RETRYABLE_HTTP = frozenset({502, 503, 504})
