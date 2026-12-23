@@ -132,6 +132,9 @@ from marble_core.domain import changes as _domain_changes
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain import owner_keep
 from marble_core.adapters import files  # noqa: E402
+from marble_core.adapters.git import Git, GitError  # noqa: E402
+from marble_core.adapters.state_tree import DirTree, GitRefTree  # noqa: E402
+from marble_core.ports.state_tree import StateTree  # noqa: E402
 from marble_core.domain.changes import (
     clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
 )
@@ -242,7 +245,7 @@ class Unreachable(Exception):
 MAIN = "origin/main"
 
 
-class Main:
+class Main(GitRefTree):
     """The shared clone's `origin/main`, the tree plan paths are checked against.
 
     The clone's working tree is whatever a step last checked out, often behind
@@ -251,23 +254,15 @@ class Main:
     """
 
     def __init__(self, repo):
-        self.repo = Path(repo)
-        self._seen = {}
-
-    def has(self, path):
-        if path not in self._seen:
-            self._seen[path] = git(self.repo, "cat-file", "-e", f"{MAIN}:{path}") is not None
-        return self._seen[path]
+        super().__init__(Git(Path(repo), timeout=60), MAIN)
 
 
 def git(repo, *args, timeout=60):
     """git's stdout, or None when it fails or cannot run."""
     try:
-        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                              text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
+        return Git(repo, timeout=timeout).output(*args)
+    except (GitError, OSError, subprocess.SubprocessError):
         return None
-    return proc.stdout if proc.returncode == 0 else None
 
 
 def open_main(repo):
@@ -282,16 +277,24 @@ def open_main(repo):
     return Main(repo)
 
 
+def state_tree(repo):
+    """The StateTree plan paths are checked against: open_main's Main, or a
+    plain directory (a test's checkout) read from disk."""
+    return repo if isinstance(repo, StateTree) else DirTree(repo)
+
+
 def tree_has(repo, path):
-    """Whether this repository path exists: on origin/main for a Main, on disk
-    for a plain directory (a test's checkout)."""
-    if isinstance(repo, Main):
-        return repo.has(path)
-    return (Path(repo) / path).exists()
+    """Whether this repository path exists in the tree. git that cannot run
+    reads as "not there", as before."""
+    try:
+        return state_tree(repo).has(path)
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def repo_dir(repo):
-    return repo.repo if isinstance(repo, Main) else repo
+    """The repository's folder on disk, for holds.py."""
+    return repo.root if isinstance(repo, StateTree) else repo
 
 
 # clip, plan_digest, clean_path imported from marble_core.domain.changes
@@ -1159,13 +1162,10 @@ def owner_keeps(repo):
     checkout), none without a repository."""
     if repo is None:
         return []
-    if isinstance(repo, Main):
-        text = git(repo.repo, "show", f"{MAIN}:{BUNDLE}") or ""
-    else:
-        try:
-            text = (Path(repo) / BUNDLE).read_text(errors="replace")
-        except OSError:
-            text = ""
+    try:
+        text = state_tree(repo).read(BUNDLE) or ""
+    except (OSError, subprocess.SubprocessError):
+        text = ""
     return owner_keep.kept(text, name=BUNDLE)
 
 
