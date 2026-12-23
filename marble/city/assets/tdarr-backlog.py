@@ -1481,6 +1481,7 @@ def recovery_service_status(path, kind, now):
             "active-operation": "a recovery is already in progress",
             "allowance-or-active-operation": "previous run deferred the search",
             "preflight-budget-exhausted": "checked ten files and will try more next time",
+            "fingerprint-pending": "checking that the file is unchanged before searching",
             "no-eligible-item": "no film or episode is ready to search",
             "no-eligible-episode": "no episode is ready to search",
             "unknown": "search result uncertain, check before retrying",
