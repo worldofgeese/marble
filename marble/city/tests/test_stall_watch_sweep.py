@@ -69,5 +69,30 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+
+class AgentTest(unittest.TestCase):
+    """A scout step's nudge goes to the scout's session, not the maintainer's."""
+    def nudge(self, step):
+        listed, submitted = [], []
+        def fake_run(*args, timeout=90):
+            if args[:3] == ("gc", "session", "list"):
+                agent = args[args.index("--template") + 1]
+                listed.append(agent)
+                return json.dumps({"sessions": [{"id": f"ses-{agent}"}]})
+            if args[:3] == ("gc", "session", "submit"):
+                submitted.append(args[3])
+            return ""
+        with patch.object(watch, "run", side_effect=fake_run):
+            watch.nudge(step, 1, NOW)
+        return listed, submitted
+    def test_a_scout_step_nudges_the_scout(self):
+        listed, submitted = self.nudge({"id": "ma-1", "metadata": {"gc.run_target": "scout"}})
+        self.assertEqual((listed, submitted), (["scout"], ["ses-scout"]))
+    def test_a_step_without_a_known_target_nudges_the_maintainer(self):
+        for metadata in ({}, {"gc.run_target": "runner"}):
+            listed, submitted = self.nudge({"id": "ma-1", "metadata": metadata})
+            self.assertEqual((listed, submitted), (["maintainer"], ["ses-maintainer"]))
+
+
 if __name__ == "__main__":
     unittest.main()

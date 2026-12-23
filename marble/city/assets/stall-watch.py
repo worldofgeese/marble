@@ -175,6 +175,13 @@ def last_write(since):
 MODEL_AGENTS = ("maintainer", "scout")
 
 
+def agent_of(step):
+    """The model agent that runs step: its gc.run_target, else the maintainer.
+    A scout step's nudge, close or recovery must reach the scout's session."""
+    target = (step.get("metadata") or {}).get("gc.run_target")
+    return target if target in MODEL_AGENTS else "maintainer"
+
+
 def sessions(agent="maintainer"):
     listing = json.loads(run("gc", "session", "list", "--json", "--template", agent) or "{}")
     return [s["id"] for s in listing.get("sessions") or [] if not s.get("closed")]
@@ -182,7 +189,8 @@ def sessions(agent="maintainer"):
 
 def nudge(step, count, now):
     text = NUDGE.format(minutes=MINUTES, bead=step["id"])
-    target = (sessions() or ["maintainer"])[0]
+    agent = agent_of(step)
+    target = (sessions(agent) or [agent])[0]
     try:
         run("gc", "session", "submit", target, text, "--intent", "interrupt_now")
         sent = f"Nudge {count} of {NUDGES} sent to {target}"
@@ -198,7 +206,8 @@ def wrap_up_nudge(step, root, now, elapsed):
     """Send one non-interrupting follow_up nudge when classify nears MAX_STEP."""
     elapsed_m = int(elapsed.total_seconds() // 60)
     text = WRAP_UP_NUDGE.format(elapsed=elapsed_m, budget=MAX_STEP_MINUTES, bead=step["id"], root=root)
-    target = (sessions() or ["maintainer"])[0]
+    agent = agent_of(step)
+    target = (sessions(agent) or [agent])[0]
     try:
         run("gc", "session", "submit", target, text, "--intent", "follow_up")
         sent = f"Wrap-up nudge sent to {target} at {elapsed_m}m"
@@ -233,7 +242,7 @@ def classify_check_passed(root):
 
 def finish_checked_classify(step, root, now, reason):
     """Close a classify step whose classify-check.json already passed."""
-    for sid in sessions():
+    for sid in sessions(agent_of(step)):
         run("gc", "session", "close", sid)
     note = (f"{now:%H:%M} UTC: classify-check.json already passed for {root}, but the model "
             f"did not close {step['id']} ({reason}). Closed the session and step bead so the "
@@ -247,7 +256,7 @@ def finish_checked_classify(step, root, now, reason):
 def end_model_work(step, root, name, now, stalled=None, reason=None):
     """Stop the model, undo what it left, close the pass's model steps. stalled:
     the step that ended the pass's model work before, if any."""
-    for sid in sessions():
+    for sid in sessions(agent_of(step)):
         run("gc", "session", "close", sid)
     root_meta = [] if stalled else [f"marble.stalled={name}"]
     if step["metadata"].get("marble.change"):
@@ -335,14 +344,14 @@ def peek_quota(session_id):
     return None
 
 
-def quota_stuck():
+def quota_stuck(agent="maintainer"):
     """(session id, peek line) of the first session stuck on a long quota retry.
 
     The pane is the only place the retry is visible: a provider counting hours
     down has written no assistant part, so the quiet clock alone would nudge a
     model that cannot answer.
     """
-    for sid in sessions():
+    for sid in sessions(agent):
         line = peek_quota(sid)
         if line:
             return sid, line
@@ -426,10 +435,10 @@ def recover_quota(step, root, name, now, session_id, line):
             pick.use(replacement)  # writes /srv/marble/model, closes the stuck session
         except (subprocess.SubprocessError, OSError, ValueError, KeyError) as e:
             recovery["error"] = str(e)[:200]
-            for sid in sessions():
+            for sid in sessions(agent_of(step)):
                 run("gc", "session", "close", sid)
     else:
-        for sid in sessions():
+        for sid in sessions(agent_of(step)):
             run("gc", "session", "close", sid)
     record_recovery(root, recovery)
     blocked_note = (f"{blocked} is blocked until {until}." if until
@@ -573,7 +582,7 @@ def watch_step(step, now):
     elif quiet < QUOTA_QUIET:
         return []
     else:
-        stuck = quota_stuck()
+        stuck = quota_stuck(agent_of(step))
         if stuck:  # the provider is counting hours down: move, do not nudge
             acted.append(f"{step['id']}: " + recover_quota(step, root, name, now, *stuck))
         elif quiet < QUIET:

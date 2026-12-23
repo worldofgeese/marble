@@ -160,6 +160,10 @@ RETRYABLE_HTTP = frozenset({502, 503, 504})
 
 
 def _request(url, token_file, method="GET", body=None, accept="application/json", attempts=3):
+    """One API call, bounded by the step's deadline. A GET, PUT, PATCH or
+    DELETE is retried on a 502/503/504 or a network error. A POST is retried
+    only when the server cannot have acted on it (429, connection refused):
+    a POST that timed out may have made its comment, and a retry posts it twice."""
     with open(token_file) as f:
         token = f.read().strip()
     data = None if body is None else json.dumps(body).encode()
@@ -169,19 +173,26 @@ def _request(url, token_file, method="GET", body=None, accept="application/json"
         "User-Agent": "marble",
         **({} if body is None else {"Content-Type": "application/json"}),
     })
+    safe = method.upper() != "POST"
     for attempt in range(1, max(attempts, 1) + 1):
         try:
-            with urllib.request.urlopen(req, timeout=30) as res:
+            with urllib.request.urlopen(req, timeout=budget(30)) as res:
                 raw = res.read()
                 return json.loads(raw) if raw else None, res.headers
         except urllib.error.HTTPError as exc:
-            if exc.code not in RETRYABLE_HTTP or attempt >= attempts:
+            again = exc.code == 429 or (safe and exc.code in RETRYABLE_HTTP)
+            if not again or attempt >= attempts or not _time_for(2 * attempt):
                 raise
-            time.sleep(2 * attempt)
-        except urllib.error.URLError:
-            if attempt >= attempts:
+        except urllib.error.URLError as exc:
+            refused = isinstance(exc.reason, ConnectionRefusedError)
+            if not (safe or refused) or attempt >= attempts or not _time_for(2 * attempt):
                 raise
-            time.sleep(2 * attempt)
+        time.sleep(2 * attempt)
+
+
+def _time_for(wait):
+    """True when a wait of this many seconds and one more call fit before DEADLINE."""
+    return DEADLINE is None or DEADLINE - time.time() > wait + 5
 
 
 def forgejo(method, path, body=None):

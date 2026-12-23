@@ -134,7 +134,7 @@ class RecoveryCase(unittest.TestCase):
             patch.object(watch, "MODEL_FILE", self.model_file),
             patch.object(watch, "PASSES", self.tmp / "passes"),
             patch.object(watch, "pick_module", return_value=self.pick),
-            patch.object(watch, "sessions", side_effect=lambda: list(self.sessions)),
+            patch.object(watch, "sessions", side_effect=lambda agent="maintainer": list(self.sessions)),
             patch.object(watch, "end_model_work", return_value="ended the model work"),
             patch.object(watch, "run", side_effect=fake_run),
             # the notice goes through the notifier; its gc call lands in self.calls
