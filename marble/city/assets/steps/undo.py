@@ -26,12 +26,14 @@ When that judgement fails, this step puts the previous version back:
    with the same script, over the step's own attempts;
 5. it records what it did in `<pass dir>/<change>-undo.json` (the restored
    units, the check, the revert and the main commit it came back to). A later
-   attempt that finds main still at that commit rewrites only the request and
-   does not deploy again, so the check's attempts cannot restart the units on
-   every attempt.
+   attempt that finds that commit still on main, and the change still
+   reverted, rewrites only the request and does not deploy again, so the
+   check's attempts cannot restart the units on every attempt, even when
+   another agent pushed to main in between.
 
-Every failure (a revert that conflicts, a push that another agent's commit
-rejects, an install that fails) ends the change as undone-but-not-proven: the
+A push that another agent's commit rejects is fetched, rebased and pushed
+once more. Every failure (a revert that conflicts, a push rejected again or a
+rebase that conflicts, an install that fails) ends the change as undone-but-not-proven: the
 step fails with the reason, a loud Notice names it, and the Report reads the
 same evidence. The undo never reports success without the check's verdict.
 """
@@ -150,6 +152,35 @@ def drop(root, repo=None):
         git(repo or deploy.CLONE, "worktree", "remove", "--force", str(root))
     except UndoError:
         pass
+
+
+def push(root):
+    """Push root's revert commits to main and name the commit main is at now.
+    Another agent's push between our fetch and ours rejects it, so fetch,
+    rebase onto the new main and push once more: one retry wins that race,
+    and a second rejection or a conflict still fails the undo."""
+    try:
+        git(root, "push", "-q", "origin", "HEAD:main")
+    except UndoError as e:
+        print(f"undo: {e}; rebasing onto the new main and pushing again", file=sys.stderr)
+        git(root, "fetch", "-q", "origin")
+        git(root, "rebase", "-q", "origin/main")
+        git(root, "push", "-q", "origin", "HEAD:main")
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+def still_undone(cid, before, heads):
+    """True when an earlier attempt's undo still stands: each clone's main
+    still holds the commit the undo left it at (heads, by clone) and none of
+    the change's commits is applied again. Keyed on those commits, not on
+    main's head, so another agent's push after the undo does not make a later
+    check attempt redeploy and restart the units a second time."""
+    if before.get("status") != "undone" or not heads or not all(heads.values()):
+        return False
+    for repo, head in heads.items():
+        if head not in {sha for sha, _ in history(repo)} or applied_commits(cid, repo):
+            return False
+    return True
 
 
 def evidence_path(cid):
@@ -352,7 +383,7 @@ def undo_side(cid, repo, order, units, kinds):
     try:
         if order:
             paths, head = restore(order, root)
-            git(root, "push", "-q", "origin", "HEAD:main")
+            head = push(root)
             revert = head
         else:
             # The revert already landed on main; only the install is left.
@@ -421,7 +452,7 @@ def undo(cid, change, meta, feedback, claimed=""):
     # request only, so the attempts do not restart the units each time.
     done_before = evidence(cid)
     head_now = git(deploy.CLONE, "rev-parse", "origin/main").strip()
-    if done_before.get("status") == "undone" and done_before.get("head") == head_now:
+    if still_undone(cid, done_before, {str(deploy.CLONE): done_before.get("head")}):
         write_request(cid, change, meta, "applied", feedback)
         return done("pass", f"{change['title']}: already undone at {head_now[:9]}, the old "
                             f"version is being checked.",
@@ -437,7 +468,7 @@ def undo(cid, change, meta, feedback, claimed=""):
     try:
         if order:
             paths, head = restore(order, root)
-            git(root, "push", "-q", "origin", "HEAD:main")
+            head = push(root)
             revert = head
         else:
             # The revert already landed on main; only the install is left.
@@ -494,7 +525,7 @@ def undo_lanes(cid, change, meta, feedback, claimed=""):
     heads_now = {str(repo): git(repo, "rev-parse", "origin/main").strip() for repo in repos}
     head_now = heads_now[str(repos[0])]
     heads_before = done_before.get("heads") or {str(repos[0]): done_before.get("head")}
-    if done_before.get("status") == "undone" and heads_before == heads_now:
+    if still_undone(cid, done_before, heads_before):
         write_request(cid, change, meta, "applied", feedback)
         return done("pass", f"{change['title']}: already undone at {head_now[:9]}, the old "
                             f"version is being checked.",

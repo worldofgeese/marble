@@ -318,7 +318,7 @@ class UndoTest(unittest.TestCase):
 
     def test_a_failed_change_is_reverted_pushed_and_put_back(self):
         git, calls = stub_git([("fetch", ""), ("rev-parse origin/main", "main1"),
-                               ("push", "")],
+                               ("push", ""), ("rev-parse HEAD", "revert1")],
                               history=history(("c1sha", ["fix: x", "", "Marble-Change: p1/c1"])))
         orders = []
 
@@ -339,35 +339,81 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(record_["revert"], "revert1")
         self.assertEqual(record_["units"], ["a.service", "b.timer"])
 
-    def test_a_second_attempt_does_not_deploy_again(self):
-        git, _ = stub_git([("fetch", ""), ("rev-parse origin/main", "main1")])
+    REVERTED = (("revert1", ["Revert \"fix: x\"", "", "This reverts commit c1sha."]),
+                ("c1sha", ["fix: x", "", "Marble-Change: p1/c1"]))
+
+    def assert_not_redone(self, head_now, *commits):
+        git, _ = stub_git([("fetch", ""), ("rev-parse origin/main", head_now)],
+                          history=history(*commits))
         captured = self.run_undo(
             self.CHANGE, self.META, git,
             restore=lambda *a: self.fail("the worktree must not be used again"),
             redeploy=lambda *a: self.fail("the units must not be restarted again"),
-            evidence={"status": "undone", "head": "main1", "revert": "revert1"})
+            evidence={"status": "undone", "head": "revert1", "revert": "revert1"})
         self.assertEqual(captured[0][0], "pass")
         self.assertEqual(captured[0][2]["marble.undo"], "undone")
+        self.assertIn("already undone", captured[0][1])
         self.assertEqual(self.requests[0]["deploy"], "applied")
 
-    def test_a_push_another_agent_won_fails_the_undo(self):
+    def test_a_second_attempt_does_not_deploy_again(self):
+        self.assert_not_redone("revert1", *self.REVERTED)
+
+    def test_another_push_after_the_undo_does_not_deploy_again(self):
+        self.assert_not_redone("other1", ("other1", ["feat: y"]), *self.REVERTED)
+
+    def test_a_change_applied_again_after_the_undo_is_undone_again(self):
+        git, _ = stub_git([("fetch", ""), ("rev-parse", "again1"), ("push", "")],
+                          history=history(
+                              ("again1", ["Revert \"Revert \"fix: x\"\"", "",
+                                          "This reverts commit revert1."]), *self.REVERTED))
+        orders = []
+        self.run_undo(self.CHANGE, self.META, git,
+                      restore=lambda order, root: orders.append(order) or (["a.py"], "again2"),
+                      redeploy=lambda *a: None,
+                      evidence={"status": "undone", "head": "revert1", "revert": "revert1"})
+        self.assertEqual(orders, [["c1sha"]])
+
+    def push_race(self, pushes):
+        """An undo whose pushes answer in turn: True lands, False is rejected."""
+        answers = list(pushes)
+        calls = []
+
         def git(repo, *args):
             key = " ".join(args)
-            if key.startswith("fetch") or key.startswith("rev-parse origin/main"):
+            calls.append(key)
+            if key.startswith("fetch") or key.startswith("rebase"):
+                return ""
+            if key.startswith("rev-parse origin/main"):
                 return "main1"
+            if key.startswith("rev-parse HEAD"):
+                return "rebased1"
             if key.startswith("log --format="):
                 return history(("c1sha", ["fix: x", "", "Marble-Change: p1/c1"]))
             if key.startswith("push"):
+                if answers.pop(0):
+                    return ""
                 raise undo.UndoError("git push failed: non-fast-forward")
             raise AssertionError(key)
 
+        captured = self.run_undo(self.CHANGE, self.META, git,
+                                 restore=lambda order, root: (["a.py"], "revert1"),
+                                 redeploy=lambda *a: None)
+        return captured, calls
+
+    def test_a_push_another_agent_won_is_rebased_and_pushed_again(self):
+        captured, calls = self.push_race([False, True])
+        self.assertEqual(captured[0][2]["marble.undo"], "undone")
+        self.assertEqual(captured[0][2]["marble.revert"], "rebased1")
+        self.assertIn("rebase -q origin/main", calls)
+        self.assertEqual(sum(c.startswith("push") for c in calls), 2)
+
+    def test_a_push_rejected_twice_fails_the_undo(self):
         with self.assertRaises(undo.UndoError):
-            self.run_undo(self.CHANGE, self.META, git,
-                          restore=lambda order, root: (["a.py"], "revert1"),
-                          redeploy=lambda *a: None)
+            self.push_race([False, False])
 
     def test_an_install_that_fails_never_reports_success(self):
-        git, _ = stub_git([("fetch", ""), ("rev-parse origin/main", "main1"), ("push", "")],
+        git, _ = stub_git([("fetch", ""), ("rev-parse origin/main", "main1"), ("push", ""),
+                           ("rev-parse HEAD", "revert1")],
                           history=history(("c1sha", ["fix: x", "", "Marble-Change: p1/c1"])))
         with self.assertRaises(undo.UndoError):
             self.run_undo(self.CHANGE, self.META, git,
