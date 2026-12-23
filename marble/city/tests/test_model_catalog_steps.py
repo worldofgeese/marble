@@ -142,56 +142,51 @@ class RankReport(Temp):
         self.assertEqual(seen, [self.dir])
 
 
-class FakeApplier:
-    """The slice of omniroute-free.py that refresh() uses."""
+class FakeDashboard:
+    """The dashboard client and definitions reader refresh() uses, as fixtures."""
 
-    class Drift(Exception):
-        pass
+    def __init__(self, providers, login_error=None, defs_error=None):
+        self.providers = providers
+        self.login_error, self.defs_error = login_error, defs_error
 
-    class Rejected(Exception):
-        pass
+    def read_defs(self, path):
+        if self.defs_error:
+            raise self.defs_error
+        return {"gateway": "http://gw", "gateway_provider": "omniroute",
+                "connections": [{"provider": p, "secret": f"{p}_key"} for p, _ in self.providers]}
 
-    class Unreachable(Exception):
-        pass
-
-    PASSWORD_SECRET = "pw"
-
-    def __init__(self, providers, login_error=None):
-        self.providers, self.login_error = providers, login_error
-        applier = self
+    def patches(self):
+        dashboard = self
 
         class Api:
             def __init__(self, url, password):
                 self.url = url
 
             def login(self):
-                if applier.login_error:
-                    raise applier.login_error
-        self.Api = Api
-
-    def read_defs(self, path):
-        return {"gateway": "http://gw", "gateway_provider": "omniroute",
-                "connections": [{"provider": p, "secret": f"{p}_key"} for p, _ in self.providers]}
-
-    def read_providers(self):
-        return list(self.providers)
-
-    def read_secret(self, name, secrets):
-        return "not-a-real-password"
+                if dashboard.login_error:
+                    raise dashboard.login_error
+        return [mock.patch.object(model_catalog, "read_defs", self.read_defs),
+                mock.patch.object(model_catalog, "read_providers",
+                                  lambda: list(self.providers)),
+                mock.patch.object(model_catalog, "read_secret",
+                                  lambda name, secrets: "not-a-real-password"),
+                mock.patch.object(model_catalog, "Api", Api)]
 
 
 class Refresh(Temp):
-    def refresh(self, applier, gateway_answer, upstream=lambda p: (None, "down"), stored=None):
+    def refresh(self, dashboard, gateway_answer, upstream=lambda p: (None, "down"), stored=None):
         if stored is not None:
             (self.dir / "catalog.json").write_text(json.dumps(stored))
-        with mock.patch.object(model_catalog, "applier", lambda: applier), \
-                mock.patch.object(model_catalog, "fetch_gateway", lambda api, of: gateway_answer), \
-                mock.patch.object(model_catalog, "fetch_upstream",
-                                  lambda provider, secret, of, secrets: upstream(provider)):
+        with contextlib.ExitStack() as stack:
+            for patch in dashboard.patches() + [
+                    mock.patch.object(model_catalog, "fetch_gateway", lambda api: gateway_answer),
+                    mock.patch.object(model_catalog, "fetch_upstream",
+                                      lambda provider, secret, secrets: upstream(provider))]:
+                stack.enter_context(patch)
             return model_catalog.refresh(self.dir, moment=MOMENT)
 
     def test_the_gateway_answer_fills_the_catalog(self):
-        of = FakeApplier([("groq", ["a"]), ("nvidia", ["c"])])
+        of = FakeDashboard([("groq", ["a"]), ("nvidia", ["c"])])
         answer = ("/api/pricing/models", {"groq": ["a", "b"], "nvidia": ["c"]}, False)
         doc = self.refresh(of, answer)
         self.assertEqual(doc["providers"]["groq"]["models"], ["a", "b"])
@@ -199,7 +194,7 @@ class Refresh(Temp):
         self.assertEqual(doc["retry"], [])
 
     def test_an_upstream_that_does_not_answer_keeps_its_models(self):
-        of = FakeApplier([("groq", ["a"])])
+        of = FakeDashboard([("groq", ["a"])])
         stored = catalog(groq={"ok": True, "models": ["a", "z"], "source": "upstream"})
         stored["providers"]["groq"]["checked"] = "2026-11-20T00:00:00Z"  # due again
         doc = self.refresh(of, None, stored=stored)
@@ -211,19 +206,18 @@ class Refresh(Temp):
         self.assertIn("groq: no answer", doc["stale_reasons"])
 
     def test_a_provider_the_definitions_dropped_leaves_the_catalog(self):
-        of = FakeApplier([("groq", ["a"])])
+        of = FakeDashboard([("groq", ["a"])])
         stored = catalog(groq={"ok": True, "models": ["a"]}, gone={"ok": True, "models": ["q"]})
         doc = self.refresh(of, ("/api/pricing/models", {"groq": ["a"]}, False), stored=stored)
         self.assertNotIn("gone", doc["providers"])
 
     def test_a_refused_login_is_an_oserror_not_a_crash(self):
-        of = FakeApplier([("groq", ["a"])], login_error=FakeApplier.Rejected("401"))
+        of = FakeDashboard([("groq", ["a"])], login_error=model_catalog.Rejected("401"))
         with self.assertRaisesRegex(OSError, "dashboard login failed"):
             self.refresh(of, None)
 
     def test_unusable_definitions_are_unusable(self):
-        of = FakeApplier([])
-        of.read_defs = lambda path: (_ for _ in ()).throw(FakeApplier.Drift("bad defs"))
+        of = FakeDashboard([], defs_error=model_catalog.Drift("bad defs"))
         with self.assertRaises(model_catalog.Unusable):
             self.refresh(of, None)
 

@@ -123,6 +123,7 @@ from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
 ASSETS = Path(__file__).resolve().parent
 sys.path.insert(0, str(ASSETS))
 import model_providers  # noqa: E402
+import model_catalog  # noqa: E402
 # The dashboard client and the definitions reader model_catalog.py shares
 # (architecture review candidate 12).
 from marble_core.adapters.omniroute_dashboard import (  # noqa: E402,F401
@@ -412,13 +413,11 @@ def catalog_members(models, gateway, upstream):
 
 def live_catalogs(api, defs):
     """(gateway map or None, upstream fetcher) read live, credentials unprinted."""
-    import model_catalog  # here: model_catalog loads this file as its dashboard client
-    this = sys.modules[__name__]
-    found = model_catalog.fetch_gateway(api, this)
+    found = model_catalog.fetch_gateway(api)
     secrets = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
 
     def upstream(provider):
-        return model_catalog.fetch_upstream(provider, secrets.get(provider), this)
+        return model_catalog.fetch_upstream(provider, secrets.get(provider))
     return (found[1] if found else None), upstream
 
 

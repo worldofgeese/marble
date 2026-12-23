@@ -535,7 +535,6 @@ class Unlisted(unittest.TestCase):
             "cloudflare-ai": {"ok": False, "checked": "2026-11-30T00:00:00Z",
                               "source": "none", "models": [],
                               "error": "no upstream endpoint known"}}}))
-        of = model_catalog.applier()
         defs = {"gateway": "http://gw.invalid", "connections": [
             {"provider": "groq", "secret": "g"},
             {"provider": "cloudflare-ai", "secret": "c"}]}
@@ -553,10 +552,10 @@ class Unlisted(unittest.TestCase):
                 pass
 
         answer = ("/api/pricing/models", {"groq": ["gpt-oss"]}, False)
-        with mock.patch.object(of, "read_defs", return_value=defs), \
-                mock.patch.object(of, "read_providers", return_value=entries), \
-                mock.patch.object(of, "read_secret", return_value=PLACEHOLDER), \
-                mock.patch.object(of, "Api", Api), \
+        with mock.patch.object(model_catalog, "read_defs", return_value=defs), \
+                mock.patch.object(model_catalog, "read_providers", return_value=entries), \
+                mock.patch.object(model_catalog, "read_secret", return_value=PLACEHOLDER), \
+                mock.patch.object(model_catalog, "Api", Api), \
                 mock.patch.object(model_catalog, "fetch_gateway", return_value=answer), \
                 mock.patch.object(model_catalog, "fetch_upstream") as upstream:
             document = model_catalog.refresh(tmp, secrets=tmp)

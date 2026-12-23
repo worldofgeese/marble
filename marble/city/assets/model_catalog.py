@@ -33,7 +33,6 @@ No credential is ever printed or written: a credential only becomes the value
 of one request header or one query parameter, and an error carries the status
 code alone (docs/adr/0003).
 """
-import importlib.util
 import json
 import os
 import sys
@@ -48,8 +47,13 @@ from exitcodes import EX_CONFIG, EX_TEMPFAIL  # noqa: E402
 
 sys.dont_write_bytecode = True  # no __pycache__ in the city
 
-ASSETS = Path(__file__).resolve().parent
-DEFS_FILE = ASSETS / "omniroute-free.json"
+# The one dashboard client and definitions reader, shared with omniroute-free.py
+# (architecture review candidate 12).
+from marble_core.adapters.omniroute_dashboard import (  # noqa: E402
+    PASSWORD_SECRET, SHORT_TIMEOUT, Api, Rejected, Unreachable, read_secret, request)
+from marble_core.adapters.omniroute_definitions import (  # noqa: E402
+    DEFS_FILE, Drift, read_defs, read_providers)
+
 STATE = Path(os.environ.get("MARBLE_MODEL_STATE") or "/srv/marble/state/models")
 CATALOG_FILE = STATE / "catalog.json"
 SECRETS = Path("/run/secrets")
@@ -78,18 +82,6 @@ UNLISTED = "allowlist"
 
 class Unusable(Exception):
     """An input this script refuses to guess about (exit 78)."""
-
-
-def applier():
-    """omniroute-free.py holds the one dashboard client; reuse it, don't copy it."""
-    if "omniroute_free" in sys.modules:
-        return sys.modules["omniroute_free"]
-    spec = importlib.util.spec_from_file_location("omniroute_free",
-                                                 ASSETS / "omniroute-free.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules["omniroute_free"] = module
-    return module
 
 
 def now_utc():
@@ -171,11 +163,11 @@ def has_cost(payload):
     return False
 
 
-def fetch_gateway(api, of):
+def fetch_gateway(api):
     """(route, provider map, cost metadata present) or None when no route answers."""
     for route in GATEWAY_ROUTES:
-        status, payload = of.request(f"{api.base}{route}", timeout=of.SHORT_TIMEOUT,
-                                     opener=api.opener)
+        status, payload = request(f"{api.base}{route}", timeout=SHORT_TIMEOUT,
+                                  opener=api.opener)
         if status != 200:
             continue
         parsed = parse_gateway(payload)
@@ -184,7 +176,7 @@ def fetch_gateway(api, of):
     return None
 
 
-def fetch_upstream(provider, secret_name, of, secrets=SECRETS):
+def fetch_upstream(provider, secret_name, secrets=SECRETS):
     """A provider's own model list; ('upstream', ids) or (None, reason)."""
     spec = UPSTREAM.get(provider)
     if spec is None:
@@ -192,7 +184,7 @@ def fetch_upstream(provider, secret_name, of, secrets=SECRETS):
     if not secret_name:
         return None, "no credential for the upstream"
     try:
-        key = of.read_secret(secret_name, secrets)
+        key = read_secret(secret_name, secrets)
     except OSError:
         return None, "no credential mounted"
     url, headers = spec["url"], {"Accept": "application/json"}
@@ -201,8 +193,8 @@ def fetch_upstream(provider, secret_name, of, secrets=SECRETS):
     else:
         headers["Authorization"] = f"Bearer {key}"
     try:
-        status, payload = of.request(url, headers=headers, timeout=of.SHORT_TIMEOUT)
-    except of.Unreachable:
+        status, payload = request(url, headers=headers, timeout=SHORT_TIMEOUT)
+    except Unreachable:
         return None, "upstream unreachable"
     if status != 200:
         return None, f"upstream answered {status}"
@@ -287,25 +279,24 @@ def due(block, moment, hours=TTL_HOURS, retry_after=RETRY_MINUTES):
 
 def refresh(state=STATE, gateway=None, secrets=SECRETS, moment=None):
     """Fetch what is due and return the catalog document (no write)."""
-    of = applier()
     moment = moment or now_utc()
     try:
-        defs = of.read_defs(DEFS_FILE)
-        entries = of.read_providers()
-    except (of.Drift, OSError, ValueError) as e:
+        defs = read_defs(DEFS_FILE)
+        entries = read_providers()
+    except (Drift, OSError, ValueError) as e:
         raise Unusable(str(e)) from e
     stored = read_optional(Path(state) / "catalog.json", "catalog")
     try:
-        password = of.read_secret(of.PASSWORD_SECRET, secrets)
-        api = of.Api(gateway or defs["gateway"], password)
+        password = read_secret(PASSWORD_SECRET, secrets)
+        api = Api(gateway or defs["gateway"], password)
         api.login()
-    except (of.Rejected, OSError) as e:
+    except (Rejected, OSError) as e:
         raise OSError(f"dashboard login failed: {e}") from e
-    except of.Unreachable as e:
+    except Unreachable as e:
         raise OSError(f"gateway unreachable: {e}") from e
     try:
-        answer = fetch_gateway(api, of)
-    except of.Unreachable as e:
+        answer = fetch_gateway(api)
+    except Unreachable as e:
         raise OSError(f"gateway unreachable: {e}") from e
     declared = {conn["provider"] for conn in defs["connections"]}
     secrets_of = {conn["provider"]: conn.get("secret") for conn in defs["connections"]}
@@ -333,7 +324,7 @@ def refresh(state=STATE, gateway=None, secrets=SECRETS, moment=None):
                                    "models": list(block.get("models") or []),
                                    "retired": block.get("retired") or [], "error": None}
             continue
-        ids, why = fetch_upstream(provider, secrets_of.get(provider), of, secrets)
+        ids, why = fetch_upstream(provider, secrets_of.get(provider), secrets)
         if ids:
             held = sorted(set(block.get("models") or []) | set(ids))
             providers[provider] = {"ok": True, "checked": stamp(moment),
