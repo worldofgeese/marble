@@ -101,8 +101,10 @@ class GitTest(Scratch):
         self.assertEqual(seen, [(["git", "-C", "/r", "fetch"], 7), (["git", "-C", "/r", "fetch"], 3)])
 
     def test_real_timeout(self):
+        # A git alias that sleeps always outlasts the timeout; `git log` on a
+        # small clone sometimes finished inside 0.001 s.
         with self.assertRaises(subprocess.TimeoutExpired):
-            Git(self.clone, timeout=0.001).run("log", "--all")
+            Git(self.clone, timeout=0.2).run("-c", "alias.nap=!sleep 5", "nap")
 
     def test_subprocess_run_is_looked_up_at_call_time(self):
         # steps/_common.py patches subprocess.run with the step's deadline.
