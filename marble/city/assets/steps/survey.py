@@ -14,6 +14,8 @@ agent logs of a line. A counter that reads zero (`errors=0`, `0 failures`), a
 file name (`error.html`) and the value of a command-line option
 (`-o LogLevel=ERROR`, `--log-level=error`) are not problem lines; a
 key=value field that is not an option (`level=warning`) still counts.
+A JSON or logfmt record is first reduced to its level and message
+(structured()), so it is judged and keyed by what it says, not by its shape.
 
 Each new pattern gets one Forgejo issue labelled log-pattern, which holds
 the pattern but never a raw log line; a pattern that already has an issue,
@@ -183,8 +185,43 @@ STRIP = [(re.compile(p), r) for p, r in [
 ]]
 
 
+# A structured record is judged and keyed by its level and message (E2 and E3
+# of the log-pattern triage of 2026-12-23). STRIP's <q> rule replaced every key
+# and value of a JSON line, so a pattern kept only the record's shape: different
+# messages of one shape shared an issue (plMail's deprecations #843 and #849,
+# Mercure's #863 and #879) and an extra field split one message in two. A
+# logfmt line kept only `time=<q> level=<v> msg=<q>`, so every Podman warning
+# (#1151) and every dockerd message on mother (#695, #696) was one issue. And a
+# key name such as `errorClass` made an info record a problem line.
+PINO = {10: "trace", 20: "debug", 30: "info", 40: "warn", 50: "error", 60: "fatal"}
+LOGFMT = re.compile(r'\blevel=(\w+)\s+msg="((?:[^"\\]|\\.)*)"')
+
+
+def structured(text):
+    """`level message` of a JSON or logfmt record, else the text unchanged.
+
+    The capture is redacted as raw text, so a secret written with JSON escapes
+    (`\\u0073k-...`) passes it; decoding gives it back, so the message is
+    redacted again."""
+    s = text.lstrip()
+    if s.startswith("{"):
+        try:
+            obj = json.loads(s)
+        except (ValueError, RecursionError):
+            obj = None
+        message = (obj.get("message") or obj.get("msg")) if isinstance(obj, dict) else None
+        if isinstance(message, str):
+            level = obj.get("level_name") or obj.get("level") or ""
+            if isinstance(level, int):  # pino's numeric levels
+                level = PINO.get(level, level)
+            return redact(f"{level} {message}".strip())[0]
+    m = LOGFMT.search(text)
+    return redact(f"{m.group(1)} {m.group(2)}")[0] if m else text
+
+
 def is_problem(line):
     line = ANSI.sub("", line)  # a coloured level word (`\x1b[31merror`) counts too
+    line = structured(line)
     line = URL.sub("<url>", line)
     line = QUOTED_PATH.sub('""', line)
     for m in TOKEN.finditer(line):
@@ -200,7 +237,7 @@ def is_problem(line):
 
 
 def pattern_of(line):
-    text = ANSI.sub("", line)
+    text = structured(ANSI.sub("", line))
     for regex, placeholder in STRIP:
         text = regex.sub(placeholder, text)
     return text.strip()[:300]
@@ -417,6 +454,22 @@ BENIGN_HOST_PATTERNS = (
     ("home-assistant", re.compile(r"We found a custom integration tuya_local which has not been tested by Home Assistant")),
     # #885: OnlyOffice community build has no licence expiry.
     ("joshu", re.compile(r"notifyLicenseExpiration\(\): expiration date is not defined")),
+    # Patterns of JSON and logfmt records, in their `level message` form (structured()).
+    # #851 #853 #855 #862 #861: Gmail IMAP timeouts and Messenger retries (JSON copies of H22).
+    ("plmail-worker", re.compile(r"^(?:WARNING|ERROR) (?:ImapAccountSyncer: mailbox (?:structure )?sync failed|Could not list a folder in full|An IMAP conversation outlasted its deadline|Error thrown while handling message App\\Infrastructure\\Messaging\\Message\\Sync\w+Message|Skipped App\\Infrastructure\\Messaging\\Message\\SyncAccountMessage)")),
+    # #1149: JSON copy of #1150 (Graph idle timeout).
+    ("plmail-worker", re.compile(r"^ERROR GraphApiSyncer: delta failed$")),
+    # #863 #879: a browser tab holds an expired Mercure JWT; Mercure logs it at info.
+    ("plmail-worker", re.compile(r"^info Authorization error$")),
+    # #844 #877: Caddy cuts a Mercure SSE stream when the browser tab goes away.
+    ("plmail-web", re.compile(r"^warn aborting with incomplete response$")),
+    # #616: the combo falls back to the next model by design (pino level 40).
+    ("omniroute", re.compile(r"^warn Model <path> failed, trying next$")),
+    # The JSON form of the H15 lines above (#1008, #689, #643): the same messages, now
+    # `warn <message>` or `warn [<path>] [<n>]: <message>`.
+    ("omniroute", re.compile(r"^warn (?:\[<path>\] \[<n>\]: )?(?:You exceeded your current quota|This model is currently experiencing high demand|Upstream request did not return response headers after)")),
+    # #135: the Podman API is on the private network for DOCKER_HOST by design. #1151: IdleTracker noise.
+    ("podman-in-podman", re.compile(r"^warning (?:Using the Podman API service with TCP sockets without TLS|IdleTracker: StateClosed transition by connection marked un-managed)")),
 )
 
 

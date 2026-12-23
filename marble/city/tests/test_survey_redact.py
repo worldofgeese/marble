@@ -109,6 +109,17 @@ class RedactTest(unittest.TestCase):
         self.assertNotIn(SECRETS["json_key"], text)
         json.loads(text)
 
+    def test_a_json_escaped_secret_is_redacted_in_the_pattern(self):
+        # The capture redacts raw text, where `\u0073k-` hides the key's prefix;
+        # survey.structured() decodes the record, so it redacts the message again.
+        key = SECRETS["openai"]
+        escaped = "\\u%04x" % ord(key[0]) + key[1:]
+        line = json.dumps({"level": "error", "msg": f"rejected {key}"}).replace(key, escaped)
+        raw, _ = _redact.redact(line)
+        self.assertIn(escaped, raw)  # the raw redaction misses it
+        self.assertNotIn(key, survey.pattern_of(raw))
+        self.assertTrue(survey.is_problem(raw))
+
     def test_linear_on_hyphenated_runs(self):
         # blot's 27 MB log took 14 s when the field regex scanned a lazy key
         # prefix from every `-`; a capture must stay well inside the step.

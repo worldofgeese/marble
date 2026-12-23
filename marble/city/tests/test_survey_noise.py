@@ -276,5 +276,165 @@ class TriageBenignTest(unittest.TestCase):
             self.assertFalse(self.mother_benign(pattern), pattern)
 
 
+class StructuredTest(unittest.TestCase):
+    """A JSON or logfmt record is judged and keyed by its level and message
+    (E2, E3 and E4 of the log-pattern triage of 2026-12-23). Lines from the
+    live logs, shortened."""
+    MERCURE = ('{"level":"info","ts":%s,"logger":"http.handlers.mercure","msg":"Authorization error",'
+               '"error":"invalid JWT: token has invalid claims: token is expired by 30h6m52s"}')
+    COMBO = ('{"level":40,"time":"2026-12-23T11:36:40.824Z","service":"omniroute","module":"sse",'
+             '"tag":"COMBO","status":504,"errorBody":"Model nvidia/minimaxai/minimax-m3.1-flash timed out",'
+             '"msg":"Model nvidia/minimaxai/minimax-m3.1-flash failed, trying next"}')
+    IDLE = ('time="2026-12-23T00:21:32Z" level=warning msg="IdleTracker: StateClosed transition by '
+            'connection marked un-managed" X-Reference-Id=0x352bba58cf90')
+    TLS = ('time="2026-12-23T00:21:32Z" level=warning msg="Using the Podman API service with TCP '
+           'sockets without TLS is not recommended, please see `podman system service` manpage for details"')
+    ABORT = ('{"level":"warn","ts":1797965827.4130206,"logger":"http.handlers.reverse_proxy",'
+             '"msg":"aborting with incomplete response","upstream":"mercure:80","duration":0.275691025}')
+    IMAP = ('{"message":"An IMAP conversation outlasted its deadline and was closed","context":'
+            '{"seconds":300,"connections":1},"level":300,"level_name":"WARNING","channel":"app",'
+            '"datetime":"2026-12-23T22:44:00.123456+00:00","extra":{}}')
+    DELTA = ('{"message":"GraphApiSyncer: delta failed","context":{"accountId":14,"error":"Idle '
+             'timeout reached"},"level":400,"level_name":"ERROR","channel":"app","datetime":'
+             '"2026-12-23T10:00:00+00:00","extra":{}}')
+    DOCTRINE = ('{"message":"User Deprecated: Passing string as $order to Doctrine\\\\ORM\\\\QueryBuilder'
+                '::orderBy() is deprecated, use an instance of SortDirection instead.","context":{},'
+                '"level":200,"level_name":"INFO","channel":"php","datetime":"2026-12-23T10:00:00+00:00"}')
+
+    def test_records_become_level_and_message(self):
+        self.assertEqual(survey.pattern_of(self.MERCURE % "1797964858.838922"), "info Authorization error")
+        self.assertEqual(survey.pattern_of(self.COMBO), "warn Model <path> failed, trying next")
+        self.assertEqual(survey.pattern_of(self.IDLE),
+                         "warning IdleTracker: StateClosed transition by connection marked un-managed")
+        self.assertEqual(survey.pattern_of(self.IMAP),
+                         "WARNING An IMAP conversation outlasted its deadline and was closed")
+        self.assertEqual(survey.pattern_of(self.DELTA), "ERROR GraphApiSyncer: delta failed")
+
+    def test_an_epoch_time_no_longer_splits_a_pattern(self):
+        # #863 and #879: `"ts":<hex>.<hex>` and `"ts":<hex>.<n>` by the digits of the fraction.
+        self.assertEqual(survey.pattern_of(self.MERCURE % "1797964858.838922"),
+                         survey.pattern_of(self.MERCURE % "1797964858.8"))
+
+    def test_two_messages_of_one_shape_are_two_patterns(self):
+        other = self.ABORT.replace("aborting with incomplete response", "upstream connection lost")
+        self.assertNotEqual(survey.pattern_of(self.ABORT), survey.pattern_of(other))
+
+    def test_an_info_record_with_a_problem_key_is_not_a_problem(self):
+        for line in ('{"level":30,"msg":"combo trace done","errorClass":"none","failures":2}',
+                     '{"level":"info","msg":"request handled","errorCount":3}',
+                     'time="2026-12-23T00:21:32Z" level=info msg="sync done" error_budget=4'):
+            self.assertFalse(survey.is_problem(line), line)
+
+    def test_a_record_with_a_real_error_still_counts(self):
+        for line in ('{"level":50,"msg":"database connection lost"}',
+                     '{"level":"info","msg":"upload failed, retrying"}',
+                     '{"message":"Payment capture failed","level":400,"level_name":"ERROR"}',
+                     self.DELTA, self.DOCTRINE, self.IDLE,
+                     'time="2026-12-23T00:21:32Z" level=error msg="container exited"'):
+            self.assertTrue(survey.is_problem(line), line)
+        self.assertEqual(survey.pattern_of('{"level":50,"msg":"database connection lost"}'),
+                         "error database connection lost")
+
+    def test_a_line_that_only_looks_structured_is_unchanged(self):
+        for line in ('{not json} error at start', '{"level":"error","code":7}',
+                     '["error", "x"]', '{"msg": ["error"]}', "plain error line"):
+            self.assertEqual(survey.structured(line), line)
+
+    def test_post_fix_patterns_are_benign(self):
+        # Section C entries written against the `level message` form.
+        for container, line in (("plmail-worker", self.MERCURE % "1797964858.838922"),
+                                ("plmail-worker", self.IMAP), ("plmail-worker", self.DELTA),
+                                ("plmail-web", self.ABORT), ("omniroute", self.COMBO),
+                                ("podman-in-podman", self.IDLE), ("podman-in-podman", self.TLS)):
+            self.assertTrue(survey.benign_host(container, survey.pattern_of(line)), (container, line))
+        # The deprecations are upstream bugs to report (#843, #849): they keep an issue.
+        self.assertFalse(survey.benign_host("plmail-worker", survey.pattern_of(self.DOCTRINE)))
+
+
+class StructuredTest(unittest.TestCase):
+    """A JSON or logfmt record is judged and keyed by its level and message
+    (E2 and E3 of the log-pattern triage of 2026-12-23)."""
+    MERCURE = ('{"level":"info","ts":%s,"logger":"http.handlers.mercure","msg":"Authorization error",'
+               '"error":"invalid JWT: token has invalid claims: token is expired by 30h6m52s"}\n')
+
+    def test_a_json_record_keeps_its_message(self):
+        self.assertEqual(survey.pattern_of(self.MERCURE % "1797964858.838922"),
+                         "info Authorization error")
+
+    def test_a_float_timestamp_no_longer_splits_a_pattern(self):
+        # #1155 and #1156: `<hex>.<hex>` against `<hex>.<n>` (E4).
+        self.assertEqual(survey.pattern_of(self.MERCURE % "1797964858.838922"),
+                         survey.pattern_of(self.MERCURE % "1797964859.8"))
+
+    def test_two_messages_of_one_shape_are_two_patterns(self):
+        # #843 and #849 were one shape before.
+        a = '{"message":"User Deprecated: Twig macro","level":200,"level_name":"INFO"}'
+        b = '{"message":"User Deprecated: Doctrine orderBy","level":200,"level_name":"INFO"}'
+        self.assertNotEqual(survey.pattern_of(a), survey.pattern_of(b))
+
+    def test_pino_levels_are_named(self):
+        line = ('{"level":40,"time":"2026-12-23T11:36:40.824Z","service":"omniroute","status":504,'
+                '"errorBody":"Model nvidia/x timed out","msg":"Model nvidia/x failed, trying next"}')
+        self.assertEqual(survey.pattern_of(line), "warn Model <path> failed, trying next")
+
+    def test_a_key_name_is_not_a_problem(self):
+        self.assertFalse(survey.is_problem('{"level":30,"msg":"request handled","errorCount":3}'))
+        self.assertFalse(survey.is_problem('{"level":"info","msg":"combo trace","errorClass":"x"}'))
+
+    def test_a_real_error_still_counts(self):
+        for line in ('{"level":50,"msg":"database connection lost"}',
+                     '{"level":"info","msg":"upload failed, retrying"}',
+                     '{"message":"Payment declined","level":400,"level_name":"ERROR"}',
+                     'time="2026-12-23T00:21:32Z" level=error msg="cannot remove container"'):
+            self.assertTrue(survey.is_problem(line), line)
+        self.assertEqual(survey.pattern_of('{"message":"Payment declined","level_name":"ERROR"}'),
+                         "ERROR Payment declined")
+
+    def test_a_logfmt_record_keeps_its_message(self):
+        line = ('time="2026-12-23T00:21:32Z" level=warning msg="IdleTracker: StateClosed '
+                'transition by connection marked un-managed" X-Reference-Id=0x352bba58cf90\n')
+        self.assertEqual(survey.pattern_of(line),
+                         "warning IdleTracker: StateClosed transition by connection marked un-managed")
+
+    def test_other_lines_are_unchanged(self):
+        for line in ("{not json", '{"level":"info"}', '["a", "b"]', "plain ERROR line",
+                     '{"msg": 3, "level": "error"}'):
+            self.assertEqual(survey.structured(line), line)
+
+    # Post-fix forms of the section C entries for JSON and logfmt records.
+    POST_FIX = [
+        ("plmail-worker", MERCURE % "1797964858.838922"),  # #863 #879
+        ("plmail-worker", '{"message":"An IMAP conversation outlasted its deadline and was closed",'
+                          '"context":{"seconds":300},"level":300,"level_name":"WARNING"}'),  # #851
+        ("plmail-worker", '{"message":"GraphApiSyncer: delta failed","context":{"accountId":14},'
+                          '"level":400,"level_name":"ERROR"}'),  # #1149
+        ("plmail-web", '{"level":"warn","ts":1797965827.4130206,"logger":"http.handlers.reverse_proxy",'
+                       '"msg":"aborting with incomplete response","upstream":"mercure:80"}'),  # #844
+        ("omniroute", '{"level":40,"service":"omniroute","msg":"Model nvidia/x failed, trying next"}'),  # #616
+        ("omniroute", '{"level":40,"msg":"Upstream request did not return response headers after '
+                      '30000ms (nvidia/x)"}'),  # #1008
+        ("omniroute", '{"level":40,"msg":"[gemini/x] [503]: This model is currently experiencing high '
+                      'demand. Please try again later. (reset after 30s)"}'),  # #689
+        ("podman-in-podman", 'time="2026-12-23T00:21:32Z" level=warning msg="IdleTracker: StateClosed '
+                             'transition by connection marked un-managed" X-Reference-Id=0x352b'),  # #1151
+        ("podman-in-podman", 'time="2026-12-23T00:21:32Z" level=warning msg="Using the Podman API service '
+                             'with TCP sockets without TLS is not recommended, please see `podman system '
+                             'service` manpage for details"'),  # #135
+    ]
+
+    def test_post_fix_entries_are_benign(self):
+        for container, line in self.POST_FIX:
+            self.assertTrue(survey.is_problem(line), line)
+            self.assertTrue(survey.benign_host(container, survey.pattern_of(line)), line)
+
+    def test_post_fix_entries_keep_real_records(self):
+        for container, line in (
+                ("plmail-worker", '{"message":"GraphApiSyncer: delta failed for good",'
+                                  '"level_name":"ERROR"}'),
+                ("omniroute", '{"level":50,"msg":"Every model failed"}'),
+                ("podman-in-podman", 'level=error msg="IdleTracker: cannot close connection"')):
+            self.assertFalse(survey.benign_host(container, survey.pattern_of(line)), line)
+
+
 if __name__ == "__main__":
     unittest.main()
