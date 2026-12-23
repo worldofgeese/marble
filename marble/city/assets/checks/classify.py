@@ -67,6 +67,9 @@ form, docs/adr/0003 "free inference only"):
   directories and the system trees (`/dev`, `/proc`, `/run`, `/etc`, ...); a
   container's file is read with `podman exec`, a log with `podman logs` or
   `journalctl` (bead home-manager-832c.11.33, live pass ma-e5fhd);
+- a check that runs `podman image inspect` with a `--format` template uses
+  only fields podman image inspect can evaluate: `.Tag` is not one, so the
+  check fails whatever the change did (pass gcg-612353, change c2);
 - a check writes no `or true`: `or` is not shell syntax, so the words become
   arguments to the command before them, and the check tests the wrong thing and
   fails a working change (pass gcg-195194);
@@ -234,6 +237,15 @@ OPENERS = {"for", "while", "until", "if", "case", "select", "{"}
 CLOSERS = {"done", "fi", "esac", "}"}
 # Commands whose first positional argument is a pattern or a program.
 PATTERN_FIRST = {"grep", "egrep", "fgrep", "zgrep", "rg", "sed", "awk", "jq", "yq"}
+# `podman image inspect --format` template fields podman image inspect can
+# evaluate (podman-image-inspect(1)); `.Tag` is not one.
+INSPECT_TEMPLATE_FIELDS = frozenset("""
+    Annotations Architecture Author Comment Config Created Digest GraphDriver HealthCheck
+    History ID Labels ManifestType NamesHistory Os Parent RepoDigests RepoTags RootFS
+    Size User Version VirtualSize
+""".split())
+INSPECT_TEMPLATE_FIELD = re.compile(r"\{\{\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+INSPECT_RUN = re.compile(r"\b(?:[/\w.-]*/)?podman\s+image\s+inspect\b")
 
 
 class Missing(Exception):
@@ -963,10 +975,33 @@ def spelled_or(check):
         return None
 
 
-def check_problems(label, check, repo):
-    """Why this check cannot prove the change works: it cannot fail, or it
-    reads a host path nothing says exists."""
+def image_inspect_template_problems(label, check):
+    """Why a check cannot use a `podman image inspect --format` template field
+    podman image inspect cannot evaluate."""
     problems = []
+    for run in INSPECT_RUN.finditer(check):
+        rest = check[run.end():]
+        cut = re.search(r"[\n;|&)]", rest)
+        command = rest[:cut.start()] if cut else rest
+        marker = command.find("--format")
+        if marker < 0:
+            continue
+        for field in INSPECT_TEMPLATE_FIELD.finditer(command[marker:]):
+            if field.group(1) not in INSPECT_TEMPLATE_FIELDS:
+                names = ", ".join(f"`{f}`" for f in sorted(INSPECT_TEMPLATE_FIELDS))
+                problems.append(f"{label}: the check runs `podman image inspect` with a --format "
+                                f"template field `.{field.group(1)}`, which podman image inspect "
+                                f"cannot evaluate; the valid --format fields for podman image "
+                                f"inspect are {names}.")
+    return problems
+
+
+def check_problems(label, check, repo):
+    """Why this check cannot prove the change works: it cannot fail, it uses a
+    `podman image inspect` --format template field podman image inspect cannot
+    evaluate, or it reads a host path nothing says exists."""
+    problems = []
+    problems += image_inspect_template_problems(label, check)
     spelled = spelled_or(check)
     if spelled:
         command, words = spelled
