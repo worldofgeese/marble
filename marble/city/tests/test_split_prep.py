@@ -170,7 +170,11 @@ class SplitFreshnessTest(Clones):
 
         def request(url, token):
             asked.append(url)
-            return [], {"X-Total-Count": "3"}
+            # Forgejo on paphos ignores `since` and sends no usable total, so
+            # freshness counts the listed commits newer than the cutoff (98e0de0).
+            fresh = (self.since + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            stale = (self.since - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return [{"created": fresh}] * 3 + [{"created": stale}], {}
 
         context = "https://paphos.hound-celsius.ts.net/kypris/marble.git#main:marble"
         with mock.patch.object(freshness._common, "_request", side_effect=request):

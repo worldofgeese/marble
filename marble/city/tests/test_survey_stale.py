@@ -110,6 +110,12 @@ def run_main(root, client, current_ids, dry_run=False):
                            lambda logs_dir, containers: (list(current_ids), {})), \
          mock.patch.object(survey, "survey_mother",
                            lambda logs_dir: ({"host": "mother", "reached": True, "commands": []}, [])), \
+         mock.patch.object(survey.kypris, "survey_host",
+                           lambda logs_dir, containers: {"host": "loving-kypris", "unmanaged": [], "boot": None}), \
+         mock.patch.object(survey, "survey_paphos",
+                           lambda: ({"host": "paphos", "reached": True, "commands": []}, [])), \
+         mock.patch.object(survey, "survey_router",
+                           lambda: ({"host": "router", "reached": True, "commands": []}, [])), \
          mock.patch.object(survey, "forgejo", client.forgejo), \
          mock.patch.object(survey, "forgejo_all", client.forgejo_all), \
          mock.patch.object(survey, "done", stop):
