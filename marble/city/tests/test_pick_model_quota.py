@@ -29,6 +29,19 @@ def _allowed(provider):
 
 
 NVIDIA = _allowed("nvidia")[0]
+# Most cases here exercise a provider whose one limit covers all its free
+# models, with Zen in that part. providers.json no longer says Zen is shared
+# (each Zen model has its own limit, 2026-12-23), so those cases pin the rows.
+REAL_ROWS = list(pick.PROVIDERS)
+SHARED_ZEN = [(name, label, True if name == "opencode" else shared, models)
+              for name, label, shared, models in REAL_ROWS]
+
+
+def pin_rows(case, rows=SHARED_ZEN):
+    for patch in (mock.patch.dict(ledger._ROWS, {"rows": rows}),
+                  mock.patch.object(pick, "PROVIDERS", rows)):
+        patch.start()
+        case.addCleanup(patch.stop)
 NVIDIA_OTHER = _allowed("nvidia")[1]
 # The pass reaches NVIDIA through the gateway (bead home-manager-832c.10.23):
 # the probe and the model file name the route, the quota blocks the plain id.
@@ -233,6 +246,7 @@ class MainCase(unittest.TestCase):
         self.tmp = Path(temp.name)
         self.model_file = self.tmp / "model"
         self.model_file.write_text(DEEPSEEK + "\n")
+        pin_rows(self)
 
     def record_done(self, outcome, summary, metadata=None, root_metadata=None):
         self.result = DoneCalled(outcome, summary, metadata or {}, root_metadata or {})
@@ -512,6 +526,7 @@ class NextFreeModelTest(unittest.TestCase):
     """The stall order's choice comes from the ledger's provider rows and quota blocks."""
 
     def setUp(self):
+        pin_rows(self)
         self.models = {"opencode": free(DEEPSEEK, ZEN_OTHER),
                        "omniroute": free(GATEWAY),
                        "nvidia": free(NVIDIA, NVIDIA_OTHER)}
@@ -519,6 +534,14 @@ class NextFreeModelTest(unittest.TestCase):
     def pick_next(self, quotas, gone=()):
         return ledger.next_free_model(quotas, gone,
                                       lister=lambda provider: listing(self.models, provider))
+
+    def test_a_blocked_zen_model_moves_to_the_next_zen_model(self):
+        # Pass gcg-602113: DeepSeek on Zen was out of free usage while
+        # nemotron on Zen answered; Zen's free models have their own limits.
+        pin_rows(self, REAL_ROWS)
+        self.assertFalse(next(shared for name, _, shared, _ in REAL_ROWS if name == "opencode"))
+        model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6))})
+        self.assertEqual((model, provider), (ZEN_OTHER, "opencode"))
 
     def test_a_blocked_shared_provider_moves_to_the_gateway(self):
         model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6))})

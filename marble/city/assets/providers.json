@@ -5,9 +5,9 @@
     {
       "id": "opencode",
       "label": "OpenCode Zen",
-      "shared": true,
+      "shared": false,
       "models": null,
-      "why": "OpenCode's own provider, reached with no key. Without a key OpenCode lists only free Zen models, so every model it lists may be used (models null). One free limit covers all of them: shared."
+      "why": "OpenCode's own provider, reached with no key. Without a key OpenCode lists only free Zen models, so every model it lists may be used (models null). Each free model has its own limit, not one shared limit: on 2026-12-23 deepseek-v4.1-flash-free answered \"Free usage exceeded\" at 11:36 UTC while nemotron-3.5-lightning-free and flint-v1.1-free answered the benchmark at 12:40 and nemotron answered a probe at 13:58. Pass gcg-602113 skipped all of Zen on the shared rule and found no model."
     },
     {
       "id": "omniroute",
