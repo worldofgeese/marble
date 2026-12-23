@@ -8,11 +8,10 @@ Checks four live signals:
   4. 7-day OpenCode MCP & tool telemetry (`/home/marble/.local/share/opencode/opencode.db`)
 
 Writes `/srv/marble/state/capability-scorecard.json` and optionally posts a
-silent Telegram summary via `telegram-relay.py`.
+silent notice to Tao (gc mail; ADR-0014).
 """
 import argparse
 from datetime import datetime, timezone
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -25,6 +24,8 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflows import deadline  # noqa: E402
+from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
+from marble_core.ports.notify import Notice  # noqa: E402
 
 ORDER_TIMEOUT = 90
 
@@ -321,24 +322,12 @@ def format_report(scorecard: dict) -> str:
     return "\n".join(lines)
 
 
-def send_telegram(text: str) -> bool:
-    try:
-        relay_path = Path(__file__).resolve().parent / "telegram-relay.py"
-        token_path = Path("/run/secrets/factory_telegram_bot_token")
-        if not (relay_path.is_file() and token_path.is_file()):
-            return False
-        spec = importlib.util.spec_from_file_location("telegram_relay", relay_path)
-        relay = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(relay)
-        token = token_path.read_text().strip()
-        if token and hasattr(relay, "send"):
-            relay.send(token, text, silent=True)
-            return True
-    except Exception as e:  # noqa: BLE001 - the scorecard is written either way
-        print(f"capability-scorecard: Telegram note not sent: {type(e).__name__}: {str(e)[:200]}",
-              file=sys.stderr)
-    return False
-
+def send_digest(text: str, notifier=None) -> str:
+    """The scorecard as a silent notice to Tao, through the one notice path
+    (ADR-0014): kept and resent later when gc mail cannot take it now."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return (notifier or GcMailNotifier()).send(
+        Notice(subject="Capability scorecard", body=text, loud=False, dedup=f"capability-scorecard-{today}"))
 
 
 def check_dag(city_dir: Path = CITY_DIR):
@@ -386,7 +375,7 @@ def build_scorecard(window_days: int = 7, city_dir: Path = CITY_DIR, state_dir: 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Marble Capability Scorecard")
     ap.add_argument("--window-days", type=int, default=7)
-    ap.add_argument("--no-notify", action="store_true", help="Skip silent Telegram digest")
+    ap.add_argument("--no-notify", action="store_true", help="Skip the silent digest notice")
     ap.add_argument("--json", action="store_true", help="Print full JSON instead of summary text")
     args = ap.parse_args(argv)
 
@@ -394,12 +383,12 @@ def main(argv=None):
     try:
         SCORECARD_OUT.parent.mkdir(parents=True, exist_ok=True)
         SCORECARD_OUT.write_text(json.dumps(sc, indent=2) + "\n", encoding="utf-8")
-    except OSError:
-        pass
+    except OSError as e:
+        print(f"capability-scorecard: cannot write {SCORECARD_OUT}: {e}", file=sys.stderr)
 
     text = format_report(sc)
     if not args.no_notify:
-        send_telegram(text)
+        send_digest(text)
     if args.json:
         print(json.dumps(sc, indent=2))
     else:

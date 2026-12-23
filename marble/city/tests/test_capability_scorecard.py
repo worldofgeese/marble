@@ -149,6 +149,16 @@ class TestCapabilityScorecard(unittest.TestCase):
         self.assertEqual(stalled[0]["id"], "ma-old")
         self.assertEqual(stalled[0]["order"], "dominion-patrol")
 
+class DigestTest(unittest.TestCase):
+    def test_the_digest_is_a_silent_notice(self):
+        sc = _load_scorecard()
+        sent = []
+        notifier = type("N", (), {"send": lambda self, notice: sent.append(notice) or "sent"})()
+        self.assertEqual(sc.send_digest("all fine", notifier=notifier), "sent")
+        self.assertEqual((sent[0].subject, sent[0].body, sent[0].loud), ("Capability scorecard", "all fine", False))
+        self.assertTrue(sent[0].dedup.startswith("capability-scorecard-"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

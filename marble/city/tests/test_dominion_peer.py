@@ -93,11 +93,19 @@ class ProfileAndWhisperTest(unittest.TestCase):
 
     def test_whisper_reads_df_on_each_peer(self):
         peer = FakeRemotePeer(default=CommandResult(0, "", ""))
-        with mock.patch("importlib.util.spec_from_file_location", side_effect=OSError("no porkbun")), \
-                contextlib.redirect_stderr(io.StringIO()):
-            whisper.run_step(self.peers, self.tmp / "out.json", peer=peer)
+        whisper.run_step(self.peers, self.tmp / "out.json", peer=peer, renewals=list)
         self.assertEqual(peer.calls, [("pixel-fold", whisper.DF), ("gone", whisper.DF)])
         self.assertEqual(peer.options[0]["port"], 8022)
+
+
+    def test_whisper_reports_without_porkbun(self):
+        def down(*_args, **_kwargs):
+            raise OSError("down")
+        broken = type("P", (), {"call_api": staticmethod(down)})
+        err = io.StringIO()
+        with mock.patch.dict(sys.modules, {"porkbun": broken}), contextlib.redirect_stderr(err):
+            self.assertEqual(whisper.renewals(), [])
+        self.assertIn("no renewal check: OSError: down", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -109,9 +109,22 @@ STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
 STATE_OUT = Path("/srv/marble/state/dominion-whisper.json")
 
 
-def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, peer=None):
-    import importlib.util
+def renewals():
+    """Porkbun's renewal alerts, or [] with a line on stderr when Porkbun
+    cannot be read: the report goes out without them."""
+    try:
+        import porkbun  # steps/porkbun.py, next to this step
+        res = porkbun.call_api("domain/listAll", dry_run=False)
+        if res.get("status") == "SUCCESS":
+            return porkbun.check_renewals(res.get("domains") or [])
+        print(f"dominion-whisper: Porkbun answered {res.get('status')!r}; no renewal check",
+              file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - the report goes out without renewals
+        print(f"dominion-whisper: no renewal check: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
+    return []
 
+
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, peer=None, renewals=renewals):
     peers = []
     try:
         peers = (json.loads(Path(peers_file).read_text()).get("peers") or [])
@@ -130,24 +143,10 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, peer=None):
         if warning:
             disk_warnings.append(warning)
 
-    renewal_alerts = []
-    try:
-        pb_path = Path(__file__).resolve().parent / "porkbun.py"
-        spec = importlib.util.spec_from_file_location("porkbun", pb_path)
-        pb = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(pb)
-        res = pb.call_api("domain/listAll", dry_run=False)
-        if res.get("status") == "SUCCESS":
-            renewal_alerts = pb.check_renewals(res.get("domains") or [])
-        else:
-            print(f"dominion-whisper: Porkbun answered {res.get('status')!r}; no renewal check",
-                  file=sys.stderr)
-    except Exception as e:  # noqa: BLE001 - the report goes out without renewals
-        print(f"dominion-whisper: no renewal check: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
-
+    alerts = renewals()
     report = {
         "disk_warnings": disk_warnings,
-        "renewal_alerts": renewal_alerts,
+        "renewal_alerts": alerts,
     }
     try:
         Path(out_file).parent.mkdir(parents=True, exist_ok=True)
@@ -156,14 +155,14 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, peer=None):
         pass
     summary = (
         f"Predictive whisper: {len(disk_warnings)} disk warning(s), "
-        f"{len(renewal_alerts)} domain renewal alert(s)."
+        f"{len(alerts)} domain renewal alert(s)."
     )
     return {
         "outcome": "pass",
         "summary": summary,
         "metadata": {
             "marble.whisper_disk_warnings": str(len(disk_warnings)),
-            "marble.whisper_renewal_alerts": str(len(renewal_alerts)),
+            "marble.whisper_renewal_alerts": str(len(alerts)),
         },
         "root_metadata": {},
     }
