@@ -49,6 +49,20 @@ class Wave2FixesTests(unittest.TestCase):
         self.assertIn('"freshness" / "freshness.json"', text)
         self.assertIn("freshness", rs.RUN_WITHOUT_MODEL)
 
+    def test_a_pass_with_no_model_still_reads_the_stack(self):
+        # Pass gcg-602113 had no free model: survey and context were skipped,
+        # so stale log-pattern issues stayed open and verify and freshness had
+        # no context map to check against. Every step before classify (the
+        # first model step) only reads the stack.
+        import tomllib
+        rs = load("run_step_w2c", "marble/city/assets/run-step.py")
+        steps = tomllib.loads((ROOT / "marble/city/formulas/maintenance-pass.toml").read_text())["steps"]
+        ids = [s["id"] for s in steps]
+        readers = ids[ids.index("pick-model") + 1:ids.index("classify")]
+        self.assertEqual(readers, ["survey", "context", "freshness"])
+        for step in readers:
+            self.assertIn(step, rs.RUN_WITHOUT_MODEL)
+
     def test_factory_upgrade_excludes_rotating_events_jsonl(self):
         text = (ROOT / "marble/city/assets/steps/factory-upgrade.py").read_text(encoding="utf-8")
         self.assertIn("--exclude=./city/.gc/events.jsonl.rotating-*", text)

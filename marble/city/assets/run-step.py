@@ -55,8 +55,10 @@ KILL_GRACE = 5
 # freshness only reads, and factory-build builds from its reading: without it,
 # a day with no free model (pass gcg-602113) also kept the factory's next
 # image, which needs no model, from shipping.
-RUN_WITHOUT_MODEL = {"count", "verify", "report", "freshness", "factory-packs", "factory-build",
-                     "factory-upgrade"}
+# The steps that only read the stack or ship the factory: a pass with no free
+# model still surveys, maps and checks the stack, and builds the factory.
+RUN_WITHOUT_MODEL = {"survey", "context", "freshness", "count", "verify", "report", "factory-packs",
+                     "factory-build", "factory-upgrade"}
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 ATTEMPT_REF = re.compile(r"(?:\.attempt\.\d+)+$")
 sys.dont_write_bytecode = True  # no __pycache__ in the city
@@ -493,9 +495,9 @@ def main():
             return 1
         return 0
     # A pass whose model pick failed (marble.failure) skips its other steps,
-    # except the request count, verify and report (they need no model: the
-    # stack's health and the Report still matter when no free model answered,
-    # bead home-manager-832c.11.38) and an approved settled teardown; its model
+    # except RUN_WITHOUT_MODEL (they need no model: the stack's health and the
+    # Report still matter when no free model answered, bead
+    # home-manager-832c.11.38) and an approved settled teardown; its model
     # steps are closed here too.
     closed = pass_bead.get("status") == "closed"
     failure = (pass_bead.get("metadata") or {}).get("marble.failure")
