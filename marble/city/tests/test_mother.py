@@ -17,6 +17,8 @@ sys.path.insert(0, str(STEPS))
 sys.dont_write_bytecode = True
 
 import mother  # noqa: E402
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("survey_mother", STEPS / "survey.py")
 survey = importlib.util.module_from_spec(spec)
@@ -141,6 +143,33 @@ class Collect(unittest.TestCase):
         data, _ = mother.collect(dsm()[0], clock=lambda: next(ticks))
         self.assertTrue(any(c.get("skipped") == "budget" for c in data["commands"]))
         self.assertIn("skipped (time budget)", mother.reach_line(data))
+
+
+class Ssh(unittest.TestCase):
+    """mother.ssh() goes through the ssh adapter (timeout(1) on mother)."""
+
+    def test_output_and_exit_status_pass_through(self):
+        peer = FakeRemotePeer(default=CommandResult(3, b"caf\xc3\xa9\n", b"warn"))
+        self.assertEqual(mother.ssh("cat /etc/VERSION", peer=peer), (3, "caf\u00e9\n", "warn"))
+        self.assertEqual(peer.calls, [("mother", "cat /etc/VERSION")])
+        self.assertEqual((peer.options[0]["timeout"], peer.options[0]["text"]), (mother.CALL_TIMEOUT, False))
+
+    def test_journalctl_and_tail_carry_the_shims_sudo(self):
+        peer = FakeRemotePeer(default=CommandResult(0, b"", b""))
+        for command in ("journalctl -u sshd -n 200 --no-pager", "tail -n 200 /var/log/messages",
+                        "docker logs --tail 200 plex"):
+            mother.ssh(command, peer=peer)
+        self.assertEqual([c for _, c in peer.calls], [
+            "sudo -n journalctl -u sshd -n 200 --no-pager", "sudo -n tail -n 200 /var/log/messages",
+            "docker logs --tail 200 plex"])
+
+    def test_a_timeout_or_no_ssh_has_no_exit_status_but_unreachable_keeps_255(self):
+        cases = ((CommandResult(124, b"", b"", kind="timed_out"), (None, "", "timed out after 15s")),
+                 (CommandResult(127, b"", b"No such file", kind="unreachable"), (None, "", "No such file")),
+                 (CommandResult(255, b"", b"refused"), (255, "", "refused")))
+        for result, want in cases:
+            with self.subTest(rc=result.rc):
+                self.assertEqual(mother.ssh("cat /proc/uptime", peer=FakeRemotePeer(default=result)), want)
 
 
 class Findings(unittest.TestCase):

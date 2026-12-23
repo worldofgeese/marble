@@ -28,8 +28,10 @@ lines() renders the Report's mother section from survey/mother.json.
 """
 import json
 import re
-import subprocess
 import time
+
+from _common import PEER
+from marble_core.ports.shell import TIMED_OUT, UNREACHABLE
 
 HOST = "mother"
 UNITS = ("pkg-ContainerManager-dockerd", "sshd", "nginx", "synoscgi")
@@ -56,18 +58,21 @@ DISK_USED_MAX = 90
 MOUNTS = ("/", "/volume1")
 
 
-def ssh(command, timeout=CALL_TIMEOUT):
-    """One request through mother's forced command. (exit status, stdout, stderr)."""
-    try:
-        proc = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
-                               HOST, command], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+def ssh(command, timeout=CALL_TIMEOUT, peer=None):
+    """One request through mother's forced command, under timeout(1) on mother
+    (_common.PEER). (exit status, stdout, stderr); the status is None when the
+    request ran out of time or ssh could not start.
+
+    The shim runs a command whose first word is journalctl or tail as
+    `sudo -n <command>`. Under timeout(1) the first word is timeout, so that
+    sudo is written here."""
+    remote = f"sudo -n {command}" if command.split()[:1] in (["journalctl"], ["tail"]) else command
+    res = (peer or PEER).run(HOST, remote, timeout=timeout, text=False)
+    if res.kind == TIMED_OUT:
         return None, "", f"timed out after {timeout}s"
-    except OSError as e:
-        return None, "", str(e)
-    return (proc.returncode, proc.stdout.decode(errors="replace"),
-            proc.stderr.decode(errors="replace"))
+    if res.kind == UNREACHABLE and res.rc != 255:  # ssh did not start
+        return None, "", res.stderr.decode(errors="replace")
+    return res.rc, res.stdout.decode(errors="replace"), res.stderr.decode(errors="replace")
 
 
 def parse_version(text):
