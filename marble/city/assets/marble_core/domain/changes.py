@@ -7,6 +7,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from .quadlet import ImageRef
+
 # Files every change may touch, whatever its plan names (home-manager-832c.6.7.1).
 ALWAYS_ALLOWED = frozenset({"AGENTS.md", "GLOSSARY.md", "docs/ARCHITECTURE.md"})
 
@@ -32,15 +34,12 @@ def clean_path(path: object) -> str | None:
 
 
 def image_base(image: object) -> str:
-    """An image reference without its tag or digest. A registry port is not a
-    tag: registry:5000/app stays registry:5000/app."""
-    s = str(image or "").split("@")[0]
-    return s.rsplit(":", 1)[0] if ":" in s.rsplit("/", 1)[-1] else s
+    """An image reference without its tag or digest (quadlet.ImageRef)."""
+    return ImageRef.parse(image).base
 
 
 def image_tag(image: object) -> str:
-    s = str(image or "").split("@")[0]
-    return s.rsplit(":", 1)[1] if ":" in s.rsplit("/", 1)[-1] else ""
+    return ImageRef.parse(image).tag
 
 
 def unit_of(name: str, units: dict) -> str | None:

@@ -53,6 +53,7 @@ import holds  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC  # noqa: E402
 from marble_core.domain import lanes  # noqa: E402
+from marble_core.domain.quadlet import ImageRef  # noqa: E402
 CLONE = Path(STATE_REPO.clone)
 SRC = Path(MARBLE_SRC)  # Marble's own files: Containerfile, sources.toml, skills
 BLOT = ("davidmerfield/blot", "master")  # blot/build.sh builds upstream master
@@ -342,11 +343,9 @@ def iso_seconds(stamp):
 
 
 def split_ref(image):
-    base, _, _digest = image.partition("@")
-    name, _, tag = base.rpartition(":")
-    if not name or "/" in tag:
-        return base, "latest"
-    return name, tag
+    """(name, tag) of an image reference; the tag is `latest` when it names none."""
+    ref = ImageRef.parse(image)
+    return ref.base, ref.tag_or_latest
 
 
 def docker_hub(image):
@@ -966,7 +965,7 @@ def main():
     exact_tags = {}
     for c in containers:
         image = c["Image"]
-        if image.startswith("localhost/") or "/" not in image:
+        if ImageRef.parse(image).is_local:
             continue
         name, tag = split_ref(image)
         if tag in CHANNEL_TAGS or not re.search(r"\d", tag):

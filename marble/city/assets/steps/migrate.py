@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import PASS, PASS_DIR, host  # noqa: E402
 from marble_core.adapters import files  # noqa: E402
+from marble_core.domain.quadlet import ImageRef  # noqa: E402
 import backup_gate  # noqa: E402
 import time_budget  # noqa: E402
 
@@ -105,8 +106,7 @@ def _body(section):
 
 
 def _tag(image):
-    name = image.rsplit("/", 1)[-1]
-    return name.split("@", 1)[0].partition(":")[2].lower()
+    return ImageRef.parse(image).tag.lower()
 
 
 def shape(before, after, database, paths):

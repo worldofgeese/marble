@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .quadlet import sections  # noqa: F401  (callers read owner_keep.sections)
+
 PREFIX = "owner-keep:"
 # A marker starts its line, as a Quadlet comment does: an indented or quoted
 # `# owner-keep:` (the runbook's example, this docstring) is not one.
@@ -30,11 +32,6 @@ MARKER = re.compile(r"^#[ \t]*owner-keep:[ \t]*(.*?)[ \t]*\r?$", re.M)
 REASON = re.compile(r'(?:^|\s)reason="([^"]*)"')
 DECIDED = re.compile(r"(?:^|\s)decided=(\S+)")
 WORD = re.compile(r'"([^"]*)"|(\S+)')
-SECTION_BREAK = re.compile(r"^---[ \t]*\r?$", re.M)
-FILENAME = re.compile(r"^# FileName=(\S+?)\r?$", re.M)
-KIND = re.compile(r"^\[(\w+)\]", re.M)
-# The sections that make a part a Quadlet unit, as deploy.QUADLET_UNITS.
-KINDS = frozenset({"container", "volume", "network", "build", "image", "pod", "kube", "timer"})
 REFUSED = "owner_keep_refused"
 # Words a plan uses when it takes a setting out. Narrower than classify's
 # REMOVE: "without" and "no longer" also describe keeping something.
@@ -68,28 +65,6 @@ def parse(body: str) -> Marker:
 def markers(text: str) -> list[Marker]:
     """Every owner-keep marker in a section's text, in order."""
     return [parse(body) for body in MARKER.findall(text or "")]
-
-
-def sections(text: str, *, bundle: bool = True, name: str = "") -> dict[str, str]:
-    """Section name -> its text.
-
-    In the Quadlet bundle a section is a part between `---` lines, named by its
-    `# FileName=` line and its first Quadlet section ([Container], [Build], ...), as the file
-    podman quadlet install writes (`foundryvtt.container`), so a .container and a
-    .build that share a FileName stay apart. A part with no FileName is named
-    `name`. Any other file is one section named `name`.
-    """
-    if not bundle:
-        return {name: text or ""}
-    found: dict[str, str] = {}
-    for part in SECTION_BREAK.split(text or ""):
-        file_name = FILENAME.search(part)
-        kind = next((k.lower() for k in KIND.findall(part) if k.lower() in KINDS), None)
-        key = name
-        if file_name:
-            key = file_name.group(1) + (f".{kind}" if kind else "")
-        found[key] = found[key] + "\n" + part if key in found else part
-    return found
 
 
 def _settings(text: str) -> list[str]:

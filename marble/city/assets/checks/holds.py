@@ -39,6 +39,7 @@ from pathlib import Path
 
 if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/marble_core
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from marble_core.domain import quadlet  # noqa: E402
 
 FORGEJO_WEB = "https://paphos.hound-celsius.ts.net"
 FORGEJO_API = FORGEJO_WEB + "/api/v1"
@@ -57,7 +58,6 @@ LINE = re.compile(r"^[ \t]*#[ \t]*marble-hold:[ \t]*(?P<rest>\S.*?)[ \t]*$", re.
 HEAD = re.compile(r"^(?P<unit>\S+)[ \t]+<(?P<cap>\d+)\b[ \t]*(?P<url>https?://\S+)?")
 FIELD = re.compile(r"(?P<key>[a-z][a-z0-9_-]*)=(?:\"(?P<quoted>[^\"]*)\"|(?P<bare>\S+))")
 IMAGE_LINE = re.compile(r"^[ \t]*(?:Image|ImageTag)=", re.M)
-PART_SEP = re.compile(r"^---[ \t]*$", re.M)
 FORGEJO_ISSUE = re.compile(re.escape(FORGEJO_WEB)
                            + r"/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)/(?:issues|pulls)/(?P<n>\d+)")
 GITHUB_ISSUE = re.compile(r"^https?://(?:www\.)?github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)"
@@ -70,9 +70,6 @@ def numbers(text):
     return tuple(int(n) for n in re.findall(r"\d+", str(text or "")))
 
 
-def image_base(image):
-    """An image reference without its tag or digest."""
-    return str(image or "").split("@")[0].rsplit(":", 1)[0]
 
 
 def clip_line(text, limit=90):
@@ -337,7 +334,7 @@ def read(units, repo, factory=True, factory_root=None):
                 hold["known"] = bool(hold.get("unit")) and hold.get("unit") in known
                 if image:
                     hold["image"] = image
-                    hold["repo"] = image_base(image)
+                    hold["repo"] = quadlet.ImageRef.parse(image).base
             else:
                 hold["known"] = True
             found.append(hold)
@@ -347,7 +344,7 @@ def read(units, repo, factory=True, factory_root=None):
         text = bundle.read_text(errors="replace")
     except OSError:
         text = ""
-    for part in PART_SEP.split(text):
+    for part in quadlet.parts(text):
         add(part, BUNDLE)
     if root.is_dir():
         for path in sorted(root.iterdir()):
