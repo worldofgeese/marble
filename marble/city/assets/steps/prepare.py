@@ -54,6 +54,32 @@ def git(*args, repo=None):
     return proc.stdout.strip()
 
 
+def tidy_clone(repo, bead):
+    """Keep the shared clone clean and current; return what was done, or "".
+
+    Model sessions have twice written into the shared clone instead of their
+    worktree (survey.py on 2026-12-21, report.py and its test on 2026-12-22).
+    The stray edits blocked the clone's fast-forward, so `city-apply.sh
+    --check` reported drift each shepherd round. Edits to tracked files are
+    stashed, never dropped, under a message naming this pass; untracked files
+    (the rig's .gc/, .beads/) are left alone. Then main fast-forwards to
+    origin/main when it can.
+    """
+    done_ = []
+    if git("status", "--porcelain", "--untracked-files=no", repo=repo):
+        git("stash", "push", "-q", "-m", f"marble prepare {bead}: stray edits in the shared clone",
+            repo=repo)
+        done_.append("stashed stray edits to tracked files (git stash list)")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", repo=repo)
+    if branch == "main" and git("rev-list", "--count", "HEAD..origin/main", repo=repo) != "0":
+        try:
+            git("merge", "-q", "--ff-only", "origin/main", repo=repo)
+            done_.append("fast-forwarded main to origin/main")
+        except RuntimeError as e:
+            done_.append(f"could not fast-forward main: {str(e)[:150]}")
+    return f"{repo}: " + "; ".join(done_) if done_ else ""
+
+
 def change_lanes():
     """This change's files by lane, from plan.json: {lane: [paths]}.
 
@@ -161,6 +187,9 @@ def main():
             if not any(same_clone(clone, seen) for seen in fetched):
                 git("fetch", "-q", "origin", repo=clone)
                 fetched.append(clone)
+                tidied = tidy_clone(clone, bead)
+                if tidied:
+                    print(f"prepare: {tidied}", file=sys.stderr)
         for lane_bead, _, clone in plan:
             receipts.append(wt.worktree_for(lane_bead, base_ref=BASE_REF, repo=clone))
         receipt = receipts[0]

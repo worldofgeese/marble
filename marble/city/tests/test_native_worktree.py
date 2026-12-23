@@ -290,6 +290,12 @@ class PrepareTest(unittest.TestCase):
 
     def fake_git(self, *args, repo=None):
         self.calls.append(args)
+        if args[:1] == ("status",):
+            return ""  # a clean shared clone: tidy_clone stashes nothing
+        if args[:2] == ("rev-parse", "--abbrev-ref"):
+            return "main"
+        if args[:1] == ("rev-list",):
+            return "0"  # and current: nothing to fast-forward
         return "abc1234"
 
     def test_prepare_uses_native_receipt_without_destructive_git(self):
@@ -299,8 +305,12 @@ class PrepareTest(unittest.TestCase):
         meta = caught.exception.metadata
         self.assertEqual(meta["marble.worktree_path"], str(self.root / "worktrees" / "m1-apply"))
         self.assertEqual(meta["marble.worktree_attempt_id"], "attempt-1")
-        self.assertEqual([list(c) for c in self.calls], [["fetch", "-q", "origin"],
-                                                         ["rev-parse", "--short", "origin/main"]])
+        self.assertEqual([list(c) for c in self.calls], [
+            ["fetch", "-q", "origin"],
+            ["status", "--porcelain", "--untracked-files=no"],
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            ["rev-list", "--count", "HEAD..origin/main"],
+            ["rev-parse", "--short", "origin/main"]])
         self.assertFalse(any("reset" in str(c) or "clean" in str(c) for c in self.calls))
 
     def test_prepare_hands_exact_receipt_identity_to_apply_and_deploy(self):
