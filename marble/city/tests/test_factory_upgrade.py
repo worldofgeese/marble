@@ -1097,9 +1097,13 @@ class LaunchTest(StubRehearsal):
         run = next(i for i, l in enumerate(lines) if l.startswith("systemd-run "))
         self.assertLess(stop, run)
         call = lines[run]
+        # The launcher subtracts the seconds bash's SECONDS counted before
+        # systemd-run, so on a busy host the stop and reset-failed can cross a
+        # second boundary: 100 - margin, or one less (seen 2026-12-23).
+        allowed = {f"-p RuntimeMaxSec={100 - factory_upgrade.LAUNCH_MARGIN - lag} " for lag in (0, 1)}
+        self.assertTrue(any(part in call for part in allowed), call)
         for part in ("--user", "--wait", "--pipe", "--collect", "--expand-environment=no",
-                     "--unit=marble-rehearsal.service",
-                     f"-p RuntimeMaxSec={100 - factory_upgrade.LAUNCH_MARGIN} ", "-p KillSignal=SIGKILL",
+                     "--unit=marble-rehearsal.service", "-p KillSignal=SIGKILL",
                      f"-p ExecStopPost=-/bin/bash -c '{factory_upgrade.UNIT_CLEANUP}'"):
             self.assertIn(part, call)
         self.assert_cleaned_after(lines, "unit stopped 0")
