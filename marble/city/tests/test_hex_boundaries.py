@@ -1,5 +1,6 @@
 """Architectural fitness tests for marble_core Hexagonal Architecture & tiered model routing."""
 import ast
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -34,6 +35,7 @@ FORBIDDEN_PURE_IMPORTS = {
     "os",
 }
 
+SUBPROCESS_RUNS = {"run", "Popen", "call", "check_call", "check_output"}
 SAMPLE_LIMITS = {
     "groq/openai/gpt-oss-120b": {"max_input": 8000},
     "groq/qwen/qwen3.8-27b": {"max_input": 7000},
@@ -73,6 +75,26 @@ class TestHexagonalBoundaries(unittest.TestCase):
                         top = node.module.split(".")[0]
                         self.assertNotIn(top, FORBIDDEN_PURE_IMPORTS, f"{path} imports I/O module {top}")
 
+
+    def test_git_runs_through_the_one_adapter(self):
+        """A git(), _git(), git_at() or marble_git() helper calls
+        marble_core.adapters.git.Git; it never runs git itself with its own
+        timeout and error (architecture review candidate 6). Tdarr scripts
+        are another agent's and are not checked here."""
+        name = re.compile(r"^_?(marble_)?git(_at)?$")
+        own = ASSETS / "marble_core" / "adapters" / "git.py"
+        for path in sorted(ASSETS.rglob("*.py")):
+            if path == own or path.name.startswith("tdarr-"):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not name.match(fn.name):
+                    continue
+                for node in ast.walk(fn):
+                    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                            and node.value.id == "subprocess" and node.attr in SUBPROCESS_RUNS):
+                        self.fail(f"{path.relative_to(ASSETS)}:{node.lineno} {fn.name}() runs "
+                                  f"subprocess.{node.attr}; use marble_core.adapters.git.Git")
 
 class TestTieredModelsDomain(unittest.TestCase):
     def test_fast_tier_prioritizes_groq_then_overflow(self):
