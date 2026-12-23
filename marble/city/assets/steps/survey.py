@@ -177,6 +177,9 @@ STRIP = [(re.compile(p), r) for p, r in [
     (r"\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{20,}", "<token>"),
     (r"\b(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{7,}\b", "<hex>"),
     (r"\d+", "<n>"),
+    # Node's MaxListeners warning names its event: one leak, four issues (#1062 to
+    # #1065, `unpipe`, `error`, `close`, `finish`). After <n>, which it follows.
+    (r"(?<=<n> )\w+(?= listeners added to )", "<event>"),
     (r"\s+", " "),
     (r"^<ts> \w+ \[agent\] (?=<ts> )", ""),  # Zerobyte's agent copy of a server line
     # gc logs an order failure twice, once with Go's log date and time and once

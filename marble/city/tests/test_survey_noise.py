@@ -436,5 +436,15 @@ class StructuredTest(unittest.TestCase):
             self.assertFalse(survey.benign_host(container, survey.pattern_of(line)), line)
 
 
+class ListenerEventTest(unittest.TestCase):
+    def test_one_pattern_for_every_event(self):
+        # E10: #1062-#1065 were one MaxListeners leak, split by event name.
+        warn = ("(node:7) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. "
+                "11 {} listeners added to [Socket]. MaxListeners is 10.")
+        self.assertEqual({survey.pattern_of(warn.format(e)) for e in ("unpipe", "error", "close", "finish")},
+                         {survey.pattern_of(warn.format("drain"))})
+        self.assertIn("<n> <event> listeners added to", survey.pattern_of(warn.format("close")))
+
+
 if __name__ == "__main__":
     unittest.main()
