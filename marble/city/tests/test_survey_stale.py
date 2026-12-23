@@ -233,6 +233,17 @@ class StaleTest(unittest.TestCase):
         self.assertEqual({a["result"] for a in store["actions"]}, {"dry-run"})
 
 
+class WriteStaleTest(unittest.TestCase):
+    def test_a_failed_write_leaves_no_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "survey" / "stale.json"
+            with mock.patch.object(survey, "stale_path", return_value=out), \
+                    mock.patch.object(survey.files.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    survey.write_stale([], [], [])
+            self.assertEqual(list(out.parent.iterdir()), [])
+
+
 class Killed(BaseException):
     """run-step's timeout: the process dies mid-call, no except clause runs."""
 

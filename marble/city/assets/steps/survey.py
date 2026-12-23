@@ -65,6 +65,7 @@ import mother  # noqa: E402
 import paphos  # noqa: E402
 import router  # noqa: E402
 from _redact import redact, redact_bytes  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 
 LABEL = "log-pattern"
 KEEP_CAPTURES = 10
@@ -554,17 +555,14 @@ def write_stale(actions, skipped, errors, deferred=(), state="complete"):
     apply_actions writes it before its first Forgejo call (state "running",
     every action "pending") and again after every step of every action, so a
     step killed mid-drain still leaves the record of what it did. Atomic: a
-    kill during the write leaves the previous record, never half a file."""
-    out = stale_path()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(json.dumps({
+    kill during the write leaves the previous record, never half a file, and a
+    write that fails leaves no stale.json.tmp beside it (files.write_text)."""
+    files.write_text(stale_path(), json.dumps({
         "pass": PASS, "dry_run": DRY_RUN, "state": state,
         "actions": [record_of(a) for a in actions],
         "deferred": [{"action": a["action"], "issue": a["issue"], "id": a["id"]}
                      for a in deferred],
         "skipped": skipped, "errors": errors}, indent=1) + "\n")
-    tmp.replace(out)
 
 
 def earlier_results():
