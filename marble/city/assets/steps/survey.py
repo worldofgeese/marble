@@ -311,6 +311,112 @@ BENIGN_HOST_PATTERNS = (
     ("tracearr", re.compile(r"^error: HttpClientError: github request failed: <n>$")),  # #1127: rate limit
     ("omniroute", re.compile(r"Function id <q>: DEGRADED function cannot be invoked")),  # #1133: falls back
     ("tdarr-node", re.compile(r"Auto update not supported in Docker")),
+    # From the log-pattern triage of 2026-12-23 (section C): each regex was
+    # checked against the pattern of every open issue and matches only its own
+    # container's issues named in its comment.
+    # --- blot ---
+    # #40: a 404 for a missing CDN asset, the client's problem.
+    ("blot", re.compile(r"^Error: Not Found status=<v> statusCode=<v> at httpError \(")),
+    # #161: a browser asks for a .map source map Blot does not ship; answered 404.
+    ("blot", re.compile(r"^Error: ENOENT: no such file or directory, stat <q> status=<v> statusCode=<v> code=<v>")),
+    # #1026: git probed a non-repo folder once during a crawl; no follow-on fault.
+    ("blot", re.compile(r"^fatal: not a git repository \(or any of the parent directories\): \.git$")),
+    # --- cloudflared ---
+    # #53 #55 #60 #1163: edge connection churn; cloudflared redials on its own (WAN blip 2026-12-21 07:04).
+    ("cloudflared", re.compile(r"ERR (?:Failed to dial a quic connection|Connection terminated|Serve tunnel error|Register tunnel error from server side) error=")),
+    # --- docktail ---
+    # #61 #62: Tailscale API timeouts; the next sync succeeds.
+    ("docktail", re.compile(r"ERR Failed to sync (?:individual service definition|service definitions to Tailscale API) error=")),
+    # #1080: a container vanished between list and inspect (recreate race).
+    ("docktail", re.compile(r"WRN Failed to parse container, skipping error=")),
+    # --- hermes / hermes-dashboard ---
+    # #70 #71 #73 #75 #76 #82 #362 #363 #81: Telegram adapter connect/reconnect chatter, logged at WARNING.
+    ("hermes", re.compile(r"\[Telegram\] (?:Discovering Telegram API fallback IPs|Connecting to Telegram \(attempt|Connected to Telegram \(polling mode\)|Telegram polling degraded|Telegram network error|Telegram polling reconnect failed: Timed out)")),
+    # #77 #79 #80: python-telegram-bot bootstrap retry loop and its traceback lines.
+    ("hermes", re.compile(r"Network Retry Loop \(Bootstrap delete Webhook\): Timed out|^raise TimedOut from err$|^telegram\.error\.TimedOut: Timed out$")),
+    # #936: sessions.json housekeeping after an unclean stop.
+    ("hermes", re.compile(r"gateway\.session: pruning stale sessions\.json entry")),
+    # #1164: the dashboard image runs without s6 as PID 1 and falls back as designed.
+    ("hermes-dashboard", re.compile(r"WARNING: container entrypoint is not PID <n>; skipping s<n>-overlay")),
+    # --- marble (gc) ---
+    # #150 #152 #700 #706 #707: tmux not up yet in the first seconds after the container starts.
+    ("marble", re.compile(r"tmux server unreachable: no tmux server running|listing runtime sessions partially failed for closed-bead reap|tmux state cache: refresh (?:failed in .*no tmux|recovered after <n> failed attempts)|tmux liveness: reporting unknown for sessions")),
+    # #778: the "(none)" runner agent has no harness that takes MCP servers; by design.
+    ("marble", re.compile(r"gc: warning: city <q>: agent <q> starts without MCP servers ")),
+    # #752: gc's own deprecation notice says to leave the key set until the next release.
+    ("marble", re.compile(r"nudge_poll_interval is deprecated")),
+    # --- nogon ---
+    # #566 #585 #1189: pages/PDFs nogon has no extractor for (Stripe billing pages, broken PDFs).
+    ("nogon", re.compile(r"> (?:Failed to extract content|failed to create index|failed to index pdf) error=<q> ")),
+    # --- omniroute (free-tier router: it falls back to the next provider by design) ---
+    # #639 #641: per-provider egress status line.
+    ("omniroute", re.compile(r"^\[ProxyEgress\] [\w-]+ status=<v>$")),
+    # #643 #689 #1008: provider quota / overload / slow-header errors the combo falls back from.
+    ("omniroute", re.compile(r"^\[ERROR\] \[<n>\]: (?:You exceeded your current quota|This model is currently experiencing high demand|Upstream request did not return response headers after)")),
+    # --- openclaw-gateway ---
+    # #770: a second plugins.reload during startup; the caller retries.
+    ("openclaw-gateway", re.compile(r"plugins\.reload <n>ms errorCode=<v> errorMessage=<v> plugin or config operation is already running")),
+    # --- openclaw-tailscale ---
+    # #119 #651 #824 #825: logtail upload retries (the existing #1119 entry only covers "compressed").
+    ("openclaw-tailscale", re.compile(r"logtail: upload: log upload of <n> bytes not-compressed failed")),
+    # #826: success line after retries, with a minutes part the existing entry misses.
+    ("openclaw-tailscale", re.compile(r"logtail: upload succeeded after <n> failures and (?:<n>m)?<n>(?:\.<n>)?m?s$")),
+    # #286 #611: control-plane long-poll reset; tailscaled reconnects.
+    ("openclaw-tailscale", re.compile(r"(?:Received error: PollNetMap|control: lite map update error after <n>ms): ")),
+    # #133 #154 #535 #587: client-side aborts during TLS handshake or proxying.
+    ("openclaw-tailscale", re.compile(r"http: TLS handshake error from .*(?:: EOF|connection reset by peer)$|httputil: ReverseProxy read error during body copy: unexpected EOF|http: proxy error: context canceled$")),
+    # --- plmail-* ---
+    # #1199: folder map refreshes on the next folder sync.
+    ("plmail-worker", re.compile(r"GraphFolderResolver: unknown folder id, will map on next folder sync")),
+    # #852 #854 #856 #857 #860: Gmail IMAP timeouts; Messenger retries.
+    ("plmail-worker", re.compile(r"ImapAccountSyncer: mailbox (?:structure )?sync failed|An IMAP conversation outlasted its deadline|\[messenger\] Error thrown while handling message App\\Infrastructure\\Messaging\\Message\\Sync(?:Account|ImapMailbox)Message")),
+    # #1150: Graph delta sync hit an idle timeout; the next sync resumes from the delta link.
+    ("plmail-worker", re.compile(r"GraphApiSyncer: delta failed \[")),
+    # #1198: Postgres cancels autovacuum when a lock is needed; normal.
+    ("plmail-db", re.compile(r"ERROR: canceling autovacuum task$")),
+    # #845: Caddy access log; "error" is in the Www-Authenticate header value.
+    ("plmail-web", re.compile(r"INFO http\.log\.access\.log<n> handled request ")),
+    ("radicale", re.compile(r"\[ERROR\] Logging level set to: <q>$")),
+    # --- readeck ---
+    # #1161 #1162: a bookmarked page's resource 404s / an extractor payload mismatch.
+    ("readeck", re.compile(r"ERR (?:cannot load resource @id=|not matching payloads operation=)")),
+    # --- seekarr ---
+    # #1153: an info message logged at WARNING.
+    ("seekarr", re.compile(r"Smart Sonarr season search expanded into <n> physical download queue items")),
+    # --- spacebot ---
+    # #138: sqlx slow-statement notice.
+    ("spacebot", re.compile(r"WARN sqlx::query: message=<v> statement: execution time exceeded alert threshold")),
+    # #139 #140: Discord shard websocket reset, auto-reconnect at INFO.
+    ("spacebot", re.compile(r"INFO run:recv_event:handle_event: serenity::gateway::shard: ")),
+    # #142 #459: INFO lines; the problem word is inside last_error=None / MCP server instructions.
+    ("spacebot", re.compile(r"INFO (?:spacebot: message=<v> warmup pass finished|serve_inner: rmcp::service: message=<v> initialized as client)")),
+    # --- tdarr-node ---
+    # #419 #420 #596 #597: mother's Tdarr server restarted (2026-12-23 12:08); the node reconnects.
+    ("tdarr-node", re.compile(r"Tdarr_Node - (?:Node connection error to: <url>|<q>$|Error: Connection (?:refused|reset by peer))")),
+    # --- tracearr ---
+    # #146: Plex/Jellyfin image 404, cached-skip for 24h.
+    ("tracearr", re.compile(r"^\[ImagePrecache\] <path>\?tag=<v> failed \(HTTP <n> ")),
+    # #288 #289 #422 #423: mother unreachable for a few minutes (2026-12-23 07:48); next poll works.
+    ("tracearr", re.compile(r"^(?:Error polling server mother: \[TypeError: fetch failed\]|\[Downloads\] Activity log poll failed for mother: \[TypeError: fetch failed\]|\[cause\]: Error: (?:getaddrinfo EAI_AGAIN mother|connect ECONNREFUSED <n>\.<n>\.<n>\.<n>:<n>))")),
+    # --- tincan-relay ---
+    # #986: ReadOnly=true container; the relay is upgraded by image rebuild, not self-upgrade.
+    ("tincan-relay", re.compile(r"tincan relay-upgrade will fail on this relay until this is fixed: the relay cannot replace its own bi")),
+    # --- vaultwarden ---
+    # #653-#658 #661 #662 #667-#670 #683 #823: website-icon fetches (404, DNS, bad certs, private IPs)
+    # and the continuation lines of the multi-line reqwest Debug dump.
+    ("vaultwarden", re.compile(r"\[vaultwarden::api::icons\]\[WARN\] (?:Unable to download icon: |IP <n>\.<n>\.<n>\.<n> for domain <q> is not a global IP!|Blocked address: )|\[rustls_platform_verifier::verification::others\]\[ERROR\] failed to verify TLS certificate")),
+    ("vaultwarden", re.compile(r"^(?:\[CAUSE\] reqwest::Error \{|source: hyper_util::client::legacy::Error\(|ConnectError\(|<q>,|DnsError \{|error: Custom \{|error: InvalidCertificate\()$")),
+    # #774: a wrong master password at login; this is the audit trail, not a fault.
+    ("vaultwarden", re.compile(r"\[vaultwarden::api::identity\]\[ERROR\] Username or password is incorrect\. Try again\. IP: ")),
+    # --- foundry / home-assistant / joshu ---
+    # #242 #243: the preserve-config option we set on purpose.
+    ("foundry", re.compile(r"\[warn\] CONTAINER_PRESERVE_CONFIG is set: Not updating (?:admin\.txt|options\.json)")),
+    # #83: s6 notes an empty optional source file at boot.
+    ("home-assistant", re.compile(r"s<n>-rc-compile: warning: source <path> is empty$")),
+    # #84: HA's standard banner for any custom integration.
+    ("home-assistant", re.compile(r"We found a custom integration tuya_local which has not been tested by Home Assistant")),
+    # #885: OnlyOffice community build has no licence expiry.
+    ("joshu", re.compile(r"notifyLicenseExpiration\(\): expiration date is not defined")),
 )
 
 
@@ -381,6 +487,34 @@ BENIGN_MOTHER_PATTERNS = (
     re.compile(r"Restart VPN on healthcheck failure:", re.I),
     re.compile(r"Auto update not supported in Docker", re.I),
     re.compile(r"Cannot do update: Auto update not supported", re.I),
+    # From the log-pattern triage of 2026-12-23 (section C), checked like the
+    # loving-kypris entries above.
+    # #715 #718: mother's cloudflared edge churn.
+    re.compile(r"WRN (?:Serve tunnel error|Connection terminated) error=<q> connIndex=<v>"),
+    # #722 #724 #1056 #768: Dockhand update checks and Telegram alerts hit timeouts / private images.
+    re.compile(r"\[Registry\] Failed to get bearer token: <redacted> operation was aborted due to timeout|\[EnvUpdateCheck\] Error: Registry (?:denied access|unreachable)|\[Notifications\] container_exited -> .*Telegram connection failed: The operation was aborted due to timeout"),
+    # #1154 #1155: MusicBrainz rate limiting.
+    re.compile(r"MusicBrainz web server is currently busy|AlbumMetadataService: Error in MusicBrainz for "),
+    # #1169 #1170: ffmpeg notes on damaged media during probe/transcode.
+    re.compile(r"^\[flac @ <hex>\] decode_frame\(\) failed$|UDTA parsing failed retrying raw$"),
+    # #1061: Synology DSM's bundled redis; overcommit is a DSM kernel setting.
+    re.compile(r"synodrive-redis\[<n>\]: WARNING Memory overcommit must be enabled!"),
+    # #743: openspeedtest image's nginx cannot write its PID file; it serves anyway.
+    re.compile(r"^failed to open PID file <q>, reason: Permission denied$"),
+    # #1157 #1158 #1194 #1201: *arr retry/queue chatter.
+    re.compile(r"ProcessDownloadDecisions: Couldn't add release <q> from Indexer|^\[Error\] TaskExtensions: Task Error$|^\[Error\] EventAggregator: TaskManager failed while processing \[CommandExecutedEvent\]$"),
+    # #772 #1195: Seerr polls Radarr/Sonarr while they restart.
+    re.compile(r"\[error\]\[Download Tracker\]: Unable to get queue from (?:Radarr|Sonarr) server"),
+    # #1193: a lab Sonarr without internet cannot fetch Sonarr's news feed.
+    re.compile(r"^\[Error\] ServerSideNotificationService: Failed to retrieve notifications$"),
+    # #1200: Sonarr deletes in place because no recycle bin is configured (intended).
+    re.compile(r"RecycleBinProvider: Recycling Bin has not been configured, deleting permanently"),
+    # #1185 #1186: DSM Container Manager UI probe of a missing project file.
+    re.compile(r"synoscgi_SYNO\.Docker\.Project_<n>_get\[<n>\]: api_container\.cpp:<n> \[<n>\] Fail "),
+    # #769: Synology log analyzer cannot parse one of its own events.
+    re.compile(r"synologand\[<n>\]: analyzer\.cpp:<n> Fail to analyze event"),
+    # #1196 #1202: Tdarr INFO lines (plugin-update summary; a queued file whose name holds a problem word).
+    re.compile(r"\[INFO\] Tdarr_Server - (?:\[Plugin Update\] Failures during update: <n>|tv_lib: File detected, adding to queue:)"),
 )
 CAUSAL_KYPRIS_PATTERNS = (
     re.compile(r"Node\s+LovingKypris\s+deregistered", re.I),

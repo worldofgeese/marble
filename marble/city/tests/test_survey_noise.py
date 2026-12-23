@@ -168,5 +168,113 @@ class UnmanagedTest(unittest.TestCase):
         self.assertEqual(dict(lines), {"tdarr-node": 1})
 
 
+class TriageBenignTest(unittest.TestCase):
+    """The section C entries of the log-pattern triage of 2026-12-23: one
+    pattern of each issue they cover is benign, and real faults stay issues."""
+    SAMPLES = [
+        ('blot', 'Error: Not Found status=<v> statusCode=<v> at httpError (<path>:<n>:<n>) < <path>:<n>:<n> < Layer.handleRequest (<path>:<n>:<n>)'),
+        ('blot', 'Error: ENOENT: no such file or directory, stat <q> status=<v> statusCode=<v> code=<v>'),
+        ('blot', 'fatal: not a git repository (or any of the parent directories): .git'),
+        ('cloudflared', '<ts> ERR Register tunnel error from server side error=<q> connIndex=<v> event=<v> ip=<v>'),
+        ('docktail', '<ts> ERR Failed to sync service definitions to Tailscale API error=<q>'),
+        ('docktail', '<ts> WRN Failed to parse container, skipping error=<q> container_id=<v> container_name=<v>'),
+        ('hermes', '<ts> WARNING hermes_plugins.platforms__telegram.adapter: [Telegram] Telegram network error, scheduling reconnect: Bad Gateway'),
+        ('hermes', 'telegram.error.TimedOut: Timed out'),
+        ('hermes', '<ts> WARNING gateway.session: gateway.session: pruning stale sessions.json entry <q> -> <token> (end_reason=<q>); left by a crashed gateway'),
+        ('hermes-dashboard', '[hermes] WARNING: container entrypoint is not PID <n>; skipping s<n>-overlay <path> and falling back to direct bootstrap. Supervised services are unavailable in this runtime, but the requested command will still run.'),
+        ('marble', '<ts> <ts> tmux state cache: refresh recovered after <n> failed attempts (<n> reads suppressed since the last attempt)'),
+        ('marble', 'gc: warning: city <q>: agent <q> starts without MCP servers <q> (http, from the city pack), <q> (stdio, from the city pack), <q> (stdio, from the city pack): its provider runs on the <q> harness, which cannot receive MCP'),
+        ('marble', '<ts> <ts> conversation-lanes: warning: [session] nudge_poll_interval is deprecated: the conversation lane delivers message, interrupt, respond here, and the key is retired when legacy delivery is removed in a future release; leave it set until then, since it still governs legacy delivery here (queue'),
+        ('nogon', '<ts> | ERROR | <path>:<n> > failed to index pdf error=<q> URL=<url>'),
+        ('omniroute', '[ProxyEgress] cloudflare-ai status=<v>'),
+        ('omniroute', '[ERROR] [<n>]: Upstream request did not return response headers after <n>ms (<path>)'),
+        ('openclaw-gateway', '<ts> [ws] ⇄ res ✗ plugins.reload <n>ms errorCode=<v> errorMessage=<v> plugin or config operation is already running; retry when it completes. bytes=<v> conn=<v> id=<v>'),
+        ('openclaw-tailscale', '<ts> <ts> logtail: upload: log upload of <n> bytes not-compressed failed <n>: failed to persist logs'),
+        ('openclaw-tailscale', '<ts> <ts> logtail: upload succeeded after <n> failures and <n>m<n>s'),
+        ('openclaw-tailscale', '<ts> <ts> control: lite map update error after <n>ms: Post <q>: read tcp <n>.<n>.<n>.<n>:<n>-><n>.<n>.<n>.<n>:<n>: read: connection reset by peer'),
+        ('openclaw-tailscale', '<ts> <ts> http: TLS handshake error from %!s(<nil>): read tcp [fd<n>a:<n>c:a<n>e<n>::<n>b:<n>aaf]:<n>: connection reset by peer'),
+        ('plmail-worker', '<ts> WARNING [app] GraphFolderResolver: unknown folder id, will map on next folder sync [<q> => <n>,<q> => <q>]'),
+        ('plmail-worker', '<ts> ERROR [app] ImapAccountSyncer: mailbox structure sync failed [<q> => <n>,<q> => <q>,<q> => App\\Infrastructure\\ImapClient\\Exception\\ImapTimeoutException { …}]'),
+        ('plmail-worker', '<ts> ERROR [app] GraphApiSyncer: delta failed [<q> => <n>,<q> => <q>,<q> => <q><url> => Symfony\\Component\\HttpClient\\Exception\\TimeoutException { …}]'),
+        ('plmail-db', '<ts> UTC [<n>] ERROR: canceling autovacuum task'),
+        ('plmail-web', '<ts> <ts> INFO http.log.access.log<n> handled request {<q>: {<q>: <q>, <q>: <q>, <q>: <q>, <q>: <q>, <q>: <q>, <q>: <q>, <q>: <q>, <q>: {<q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<q>], <q>: [<'),
+        ('radicale', '[<ts> +<n>] [<n>] [ERROR] Logging level set to: <q>'),
+        ('readeck', '<ts> ERR not matching payloads operation=<v> <n>} event=<v>'),
+        ('seekarr', '<ts> | WARNING | seekarr.webui | Smart Sonarr season search expanded into <n> physical download queue items (<n> episodes); stopping more season searches for this run: <title>'),
+        ('spacebot', '<ts> WARN sqlx::query: message=<v> statement: execution time exceeded alert thresholdsummary=<q>db.statement=<q>rows_affected=<v>'),
+        ('spacebot', '<ts> INFO run:recv_event:handle_event: serenity::gateway::shard: message=<v> { id: ShardId(<n>), total: <n> }] Will attempt to auto-reconnect event=<v>)))'),
+        ('spacebot', '<ts> INFO serve_inner: rmcp::service: message=<v> initialized as clientpeer_info=<v> { protocol_version: ProtocolVersion(<q>), capabilities: ServerCapabilities { experimental: None, extensions: None, logging: Some({}), completions: None, prompts: None, resources: None, tools: Some(ToolsCapability { '),
+        ('tdarr-node', '[<ts>] [ERROR] Tdarr_Node - <q>'),
+        ('tracearr', '[ImagePrecache] <path>?tag=<v> failed (HTTP <n> (<path>)), skipping it for <n>h'),
+        ('tracearr', '[cause]: Error: connect ECONNREFUSED <n>.<n>.<n>.<n>:<n>'),
+        ('tincan-relay', '<ts> warning: tincan relay-upgrade will fail on this relay until this is fixed: the relay cannot replace its own binary: <path> is not writable by the relay user (read-only file system). Self-upgrade needs the relay user to own its binary; for a root-owned binary, keep upgrading by hand'),
+        ('vaultwarden', '[<ts>][vaultwarden::api::icons][WARN] Unable to download icon: Empty response or unable find a valid icon. nemlog-in.mitid.dk'),
+        ('vaultwarden', 'error: InvalidCertificate('),
+        ('vaultwarden', '[<ts>][vaultwarden::api::identity][ERROR] Username or password is incorrect. Try again. IP: <n>.<n>.<n>.<n>. Username: <email>.'),
+        ('foundry', 'Launcher | <ts> | [warn] CONTAINER_PRESERVE_CONFIG is set: Not updating admin.txt'),
+        ('home-assistant', 's<n>-rc-compile: warning: source <path> is empty'),
+        ('home-assistant', '<ts> WARNING (SyncWorker_<n>) [homeassistant.loader] We found a custom integration tuya_local which has not been tested by Home Assistant. This component might cause stability problems, be sure to disable it if you experience issues with Home Assistant'),
+        ('joshu', '[<ts>] [WARN] [localhost] [docId] [userId] nodeJS - notifyLicenseExpiration(): expiration date is not defined'),
+    ]
+    MOTHER_SAMPLES = [
+        '<ts> WRN Connection terminated error=<q> connIndex=<v>',
+        '<ts> INFO [EnvUpdateCheck] Error: Registry unreachable: lscr.io (ECONNREFUSED)',
+        'MetaBrainz.Common.HttpError: The MusicBrainz web server is currently busy. Please try again later.',
+        '[flac @ <hex>] decode_frame() failed',
+        '<ts> mother synodrive-redis[<n>]: WARNING Memory overcommit must be enabled! Without it, a background save or replication may fail under low memory condition. Being disabled, it can can also cause failures without low memory condition, see <url> To fix this issue add <q> to <path> and then reboot or',
+        'failed to open PID file <q>, reason: Permission denied',
+        '[Error] EventAggregator: TaskManager failed while processing [CommandExecutedEvent]',
+        '<ts> [error][Download Tracker]: Unable to get queue from Radarr server: Radarr',
+        '[Error] ServerSideNotificationService: Failed to retrieve notifications',
+        '[Info] RecycleBinProvider: Recycling Bin has not been configured, deleting permanently. <path> <path>',
+        '<ts> <ts> mother synoscgi_SYNO.Docker.Project_<n>_get[<n>]: api_container.cpp:<n> [<n>] Fail <path>=<path>, <q>: <q>',
+        '<ts> mother synologand[<n>]: analyzer.cpp:<n> Fail to analyze event [{<q>:<q>,<q>:{<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>},<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>,<q>:<q>}].',
+        '[<ts>] [INFO] Tdarr_Server - tv_lib: File detected, adding to queue:<q>',
+    ]
+
+    # Section A items: real faults a person fixes, so they must keep their issues.
+    REAL = [
+        ("blot", "[<ts> +-<n>] [<path>] Error downloading the GeoIP database Error: EACCES: "
+                 "permission denied, mkdir <q> code=<v>"),  # #794
+        ("plmail-worker", "<ts> WARNING [app] GraphCalendarPush: Microsoft refused a subscription "
+                          "call, staying on polling [<q> => <n>,<q> => <q>,<q> => <n>,<q> => "
+                          "<q>error<q>code<q>InvalidRequest<q>message<q>Failed to resolve domain "
+                          "plmail.hound-celsius.ts.net: No such host is known<q>"),  # #903
+        ("openclaw-gateway", "<ts> [gateway] security warning: dangerous config flags enabled: "
+                             "plugins.entries.acpx.config.permissionMode=<v> Run <q>."),  # #113
+        ("cloudflared", "<ts> ERR error=<q> connIndex=<v> event=<v> ingressRule=<v> "
+                        "originService=<url>"),  # #58
+        ("cloudflared", "<ts> ERR Request failed error=<q> connIndex=<v> dest=<url> event=<v> "
+                        "ip=<v> type=<v>"),  # #59
+        ("blot", "Warning: No user found for uid: user_K<n>KBS<n>ED<n>XN"),  # #46
+    ]
+    REAL_MOTHER = [
+        "[WARNING] Blocking Tweaknews (news.tweaknews.eu) for <n> sec",  # #737
+        "<ts> - app.app (<hex>) : WARNING (app:<n>) - general.trusted_proxy is empty, so "
+        "X-Forwarded-Proto is accepted from any client.",  # #1167
+    ]
+
+    def mother_benign(self, pattern):
+        kept, suppressed = survey.filter_mother_patterns(
+            [{"id": "v1:x", "container": "mother/x", "pattern": pattern, "lines": 1}])
+        return [s["reason"] for s in suppressed] == ["benign-noise"]
+
+    def test_samples_are_benign(self):
+        for container, pattern in self.SAMPLES:
+            self.assertTrue(survey.benign_host(container, pattern), (container, pattern))
+        for pattern in self.MOTHER_SAMPLES:
+            self.assertTrue(self.mother_benign(pattern), pattern)
+
+    def test_a_sample_is_benign_only_in_its_own_container(self):
+        for _, pattern in self.SAMPLES:
+            self.assertFalse(survey.benign_host("some-new-app", pattern), pattern)
+
+    def test_real_faults_are_not_benign(self):
+        for container, pattern in self.REAL:
+            self.assertFalse(survey.benign_host(container, pattern), (container, pattern))
+        for pattern in self.REAL_MOTHER:
+            self.assertFalse(self.mother_benign(pattern), pattern)
+
+
 if __name__ == "__main__":
     unittest.main()
