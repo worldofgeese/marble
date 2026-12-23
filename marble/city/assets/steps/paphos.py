@@ -31,13 +31,13 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
 from _common import budget
+from marble_core.adapters.ssh_peer import SshPeerAdapter
 
 HOST = "paphos"
 WEB = "https://paphos.hound-celsius.ts.net"
@@ -324,19 +324,18 @@ def reach_line(data):
     return line + f"; no SSH (ADR-0005 decision 4); token: {data.get('token') or 'none'}."
 
 
-def collect_ssh(timeout=10):
-    """Best-effort SSH probe of Paphos root disk and Forgejo backup directory (ADR-0007, 12.4.2)."""
-    try:
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", f"-o", f"ConnectTimeout={min(timeout, 8)}",
-             HOST, "df -Pk / && echo ===BACKUPS=== && ls -1t /var/lib/forgejo/backups /var/backup/forgejo 2>/dev/null | head -n 3 || true"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"reached": False, "error": str(exc)}
-    if proc.returncode != 0:
-        return {"reached": False, "error": (proc.stderr or f"exit {proc.returncode}").strip()}
-    df_part, _, bk_part = proc.stdout.partition("===BACKUPS===")
+SSH_PROBE = ("df -Pk / && echo ===BACKUPS=== && "
+             "ls -1t /var/lib/forgejo/backups /var/backup/forgejo 2>/dev/null | head -n 3 || true")
+
+
+def collect_ssh(timeout=10, peer=None):
+    """Best-effort SSH probe of Paphos root disk and Forgejo backup directory (ADR-0007, 12.4.2).
+    Through the ssh adapter: the probe also ends on Paphos when its time is up."""
+    peer = peer or SshPeerAdapter(connect_timeout=min(timeout, 8), budget=budget)
+    res = peer.run(HOST, SSH_PROBE, timeout=timeout)
+    if not res.ok:
+        return {"reached": False, "error": (res.stderr or f"exit {res.rc}").strip()}
+    df_part, _, bk_part = res.stdout.partition("===BACKUPS===")
     disk_root = {}
     df_lines = [l.split() for l in df_part.splitlines() if l.strip()]
     if len(df_lines) >= 2 and len(df_lines[-1]) >= 5:

@@ -18,6 +18,8 @@ sys.path.insert(0, str(STEPS))
 sys.dont_write_bytecode = True
 
 import paphos  # noqa: E402
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("survey_paphos", STEPS / "survey.py")
 survey = importlib.util.module_from_spec(spec)
@@ -122,6 +124,26 @@ class Collect(unittest.TestCase):
             path, label = paphos.token_file()
         self.assertEqual(path, paphos.WRITE_TOKEN)
         self.assertIn("home-manager-832c.12.4.3", label)
+
+
+class CollectSsh(unittest.TestCase):
+    """The disk and backup probe goes through the ssh adapter."""
+
+    def test_disk_and_backups_are_read(self):
+        out = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+               "/dev/sda1 100 93 7 93% /\n===BACKUPS===\nforgejo-2026-12-22.zip\n")
+        peer = FakeRemotePeer({("paphos", paphos.SSH_PROBE): CommandResult(0, out, "")})
+        self.assertEqual(paphos.collect_ssh(peer=peer), {
+            "reached": True, "disk_root": {"avail_kb": 7, "used_pct": 93},
+            "backups": ["forgejo-2026-12-22.zip"]})
+        self.assertEqual(peer.options[0]["timeout"], 10)
+
+    def test_unreachable_or_timed_out_is_not_reached(self):
+        for result, error in ((CommandResult(255, "", "ssh: no route\n"), "ssh: no route"),
+                              (CommandResult(124, "", ""), "exit 124")):
+            with self.subTest(rc=result.rc):
+                self.assertEqual(paphos.collect_ssh(peer=FakeRemotePeer(default=result)),
+                                 {"reached": False, "error": error})
 
 
 class Findings(unittest.TestCase):
