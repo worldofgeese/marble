@@ -485,7 +485,7 @@ def stale_actions(issues, patterns, history, unsurveyed=()):
     current = {p["id"]: p for p in patterns}
     actions, skipped = [], []
     for issue in issues:
-        if issue.get("pull_request"):
+        if issue.get("pull_request") or not isinstance(issue.get("number"), int):
             continue
         pid = next(iter(MARKER.findall(issue.get("body") or "")), None)
         if pid is None:
@@ -692,7 +692,8 @@ def main():
             if not i.get("pull_request")]
         for issue in listed:
             for pid in MARKER.findall(issue.get("body") or ""):
-                known.setdefault(pid, issue["number"])
+                if isinstance(issue.get("number"), int):
+                    known.setdefault(pid, issue["number"])
     except (HTTPError, URLError, RuntimeError, OSError) as e:
         write(patterns)
         done("fail", f"Survey captured {len(containers)} containers but cannot read "

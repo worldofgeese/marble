@@ -58,4 +58,6 @@ install -m 0600 /etc/marble/supervisor.toml "$HOME/.gc/supervisor.toml"
 # checks) to stderr, which Podman's journald driver files at priority err: ~21,000
 # lines a day drowned journalctl -p err. Its log goes to stdout, priority info;
 # `gc supervisor logs` and `podman logs` are unchanged (bead home-manager-832c.11.19).
+# A unit that overrides the command with nothing still starts the supervisor.
+[ "$#" -gt 0 ] || set -- gc supervisor run
 exec "$@" 2>&1

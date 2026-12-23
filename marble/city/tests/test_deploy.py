@@ -764,6 +764,10 @@ class LiveClaimsTest(unittest.TestCase):
         self.assertEqual(files, {"openclaw.quadlets"})
         self.assertEqual(units, {"foo.service"})
 
+    def test_a_drift_check_that_cannot_run_is_not_a_clean_checkout(self):
+        with mock.patch.object(deploy, "host", HostStub(returncode=1, stderr=b"Traceback: boom")):
+            with self.assertRaises(RuntimeError):
+                deploy.live_claims()
     def test_the_claim_read_asks_git_for_its_ignored_entries(self):
         stub = HostStub()
         with mock.patch.object(deploy, "host", stub):

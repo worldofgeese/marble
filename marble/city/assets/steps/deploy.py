@@ -93,6 +93,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _common  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
 import unit_claims  # noqa: E402
@@ -963,10 +964,7 @@ def push_record_path(cid):
 
 
 def write_push_record(cid, **fields):
-    path = push_record_path(cid)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"pass": PASS, "change": cid, **fields}, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    files.write_json(push_record_path(cid), {"pass": PASS, "change": cid, **fields})
 
 
 def read_push_record(cid):

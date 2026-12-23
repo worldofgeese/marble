@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _common import PASS, PASS_DIR, host  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 import backup_gate  # noqa: E402
 import time_budget  # noqa: E402
 
@@ -77,9 +78,7 @@ def write_record(cid, **fields):
         if key not in fields:
             record.pop(key, None)
     path = record_path(cid)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    files.write_json(path, record)
     return record
 
 

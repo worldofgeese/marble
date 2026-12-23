@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, clip, done  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 REQUEST = CITY.parent / "state" / "settle-request.json"
@@ -70,10 +71,7 @@ def deploy_record(cid, run=subprocess.run):
 
 def write_request(request):
     """Write the request where the check reads it, atomically."""
-    REQUEST.parent.mkdir(parents=True, exist_ok=True)
-    tmp = REQUEST.with_name(REQUEST.name + ".tmp")
-    tmp.write_text(json.dumps(request, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, REQUEST)
+    files.write_json(REQUEST, request, indent=2)
 
 
 def main():

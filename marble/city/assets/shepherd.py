@@ -25,6 +25,7 @@ from pathlib import Path
 import scorecard
 import unit_claims
 from marble_core.domain import owner_keep
+from marble_core.adapters import files  # noqa: E402
 from marble_core.adapters.state_repo import (  # noqa: E402
     LOCATION as STATE_REPO, MARBLE_SRC, lane_clones, same_clone)
 import workflows as wf
@@ -102,10 +103,7 @@ def load(path):
 
 
 def save(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    files.write_json(path, data)
 
 
 # --- the Go harness -------------------------------------------------------
@@ -574,7 +572,8 @@ def start_round(now):
     signed_in = ensure_auth()
     model, why = choose_model(now, signed_in)
     use_model(model)
-    since = started_at(beads[-1]) if beads else now - timedelta(hours=1)
+    # A round bead with no readable start stamp reads as "an hour ago", not None.
+    since = (started_at(beads[-1]) if beads else None) or now - timedelta(hours=1)
     text = digest(now, since, beads, reason, f"{model} ({why})")
     meta = {STARTED: stamp(now), REASON: reason, MODEL: model}
     created = json.loads(run("gc", "bd", "create", f"shepherd round {stamp(now)}", "-t", "task",

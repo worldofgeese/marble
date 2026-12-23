@@ -131,6 +131,7 @@ if _ASSETS_DIR not in sys.path:
 from marble_core.domain import changes as _domain_changes
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain import owner_keep
+from marble_core.adapters import files  # noqa: E402
 from marble_core.domain.changes import (
     clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
 )
@@ -309,9 +310,7 @@ def read_claims(pass_dir):
 
 
 def write_json(path, data):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    files.write_json(path, data, indent=2)
 
 
 def resolve_pass_dir():

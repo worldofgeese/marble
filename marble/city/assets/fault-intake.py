@@ -25,7 +25,6 @@ marble.attempt. The agent closes it; the claim sweep then frees its claims.
 import fcntl
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -36,6 +35,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 import faults  # noqa: E402
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 from marble_core.domain import owner_keep  # noqa: E402
+from marble_core.adapters import files  # noqa: E402
 import unit_claims  # noqa: E402
 from workflows import CITY, deadline, run  # noqa: E402
 
@@ -84,10 +84,7 @@ def load_state():
 
 
 def save_state(state):
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_name(STATE.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
-    os.replace(tmp, STATE)
+    files.write_json(STATE, state)
 
 
 def new_faults(cursor):

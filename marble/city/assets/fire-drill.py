@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from marble_core.adapters import files  # noqa: E402
 sys.dont_write_bytecode = True
 from workflows import deadline  # noqa: E402
 
@@ -133,10 +134,7 @@ def run_fire_drill(backup_root: Path = BACKUP_ROOT, proof_path: Path = RESTORE_P
         "db_restore_proof": proof,
         "dolt_restore_drill": dolt,
     }
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_file.with_name(out_file.name + ".tmp")
-    tmp.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    os.replace(tmp, out_file)
+    files.write_json(out_file, report, indent=2)
     return report
 
 

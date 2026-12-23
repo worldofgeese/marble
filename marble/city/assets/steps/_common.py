@@ -79,6 +79,18 @@ def done(outcome, summary, metadata=None, root_metadata=None, transient=None, re
     sys.exit(0)
 
 
+def git_path(text):
+    """A path as git status prints it. A path with a quote, a backslash, a
+    control or a non-ASCII character comes C-quoted ("caf\\303\\251.txt"):
+    stripping the quotes alone kept the escapes, so the claim named a file that
+    does not exist and the guard missed the real one."""
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        import codecs
+        raw = codecs.escape_decode(text[1:-1].encode("ascii", "backslashreplace"))[0]
+        return raw.decode("utf-8", "surrogateescape")
+    return text
+
+
 def claims(status_lines, ahead=()):
     """The files another agent is working on: every uncommitted path and every
     path in its unpushed commits. An ignored path is build output, not a claim,
@@ -90,7 +102,7 @@ def claims(status_lines, ahead=()):
     for line in status_lines:
         if line.startswith("!! ") or len(line) < 4:
             continue
-        path = line[3:].split(" -> ")[-1].strip('"')
+        path = git_path(line[3:].split(" -> ")[-1])
         if path and not any(path == d or path.startswith(d + "/") for d in ignored):
             files.add(path)
     return sorted(files)

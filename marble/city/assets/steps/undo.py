@@ -278,8 +278,11 @@ def main():
     try:
         change = next(c for c in json.loads((PASS_DIR / "plan.json").read_text())["changes"]
                       if c["change_id"] == cid)
-    except (OSError, ValueError, StopIteration, KeyError) as e:
+    except (OSError, ValueError, StopIteration, KeyError, TypeError) as e:
         return done("fail", f"Change {cid!r} is not in plan.json: {e}")
+    # Every message below names the change by its title; a change without one
+    # must still reach its fail message instead of a KeyError.
+    change = {**change, "title": str(change.get("title") or cid)}
 
     verdict, error = settle_result(cid)
     if error:

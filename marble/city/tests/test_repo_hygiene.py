@@ -73,6 +73,12 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(common.claims(status, ["ahead.md"]),
                          ["ahead.md", "moved.toml", "new-step.py"])
 
+    def test_a_quoted_path_is_unquoted(self):
+        status = ['?? "caf\\303\\251.txt"', '?? "a\\"b.txt"', '?? "plain name.txt"',
+                  'R  "old name.txt" -> "new name.txt"']
+        self.assertEqual(common.claims(status),
+                         ['a"b.txt', "café.txt", "new name.txt", "plain name.txt"])
+
     def test_context_gathers_the_ignored_entries_it_drops(self):
         self.assertIn("--ignored=matching", context.GATHER)
 
