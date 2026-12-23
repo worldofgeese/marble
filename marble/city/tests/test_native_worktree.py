@@ -273,6 +273,8 @@ class PrepareTest(unittest.TestCase):
         }
         for patch in (
             mock.patch.object(prepare.wt, "RECEIPTS", self.root / "receipts"),
+            # prepare records limits.json in its pass dir; never the live one.
+            mock.patch.object(prepare, "PASS_DIR", self.root / "pass"),
             mock.patch.object(prepare.wt, "write_receipt",
                               side_effect=lambda b, r: self.root.joinpath("receipts").mkdir(exist_ok=True)),
             mock.patch.object(prepare.wt, "read_receipt", return_value=receipt),

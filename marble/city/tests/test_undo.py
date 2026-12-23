@@ -278,6 +278,18 @@ class UndoTest(unittest.TestCase):
         holder = mock.patch.object(undo, "PASS_DIR", self.pass_dir)
         holder.start()
         self.addCleanup(holder.stop)
+        # A revert writes a tombstone, a failed-pass capture and a model
+        # outcome. Run in the container, these tests once wrote 14 fake
+        # reverts of omniroute/marble-free into the live ledgers, which
+        # demote that model; each ledger goes to scratch here.
+        scratch = self.pass_dir / "state"
+        holder = mock.patch.dict(os.environ, {
+            "MARBLE_TOMBSTONES": str(scratch / "tombstones.json"),
+            "MARBLE_FAILED_CAPTURES": str(scratch / "failed-passes"),
+            "MARBLE_MODEL_OUTCOMES": str(scratch / "model-outcomes.json"),
+        })
+        holder.start()
+        self.addCleanup(holder.stop)
         self.addCleanup(setattr, undo, "_HISTORY", None)
         holder = mock.patch.object(undo, "PASS", "p1")
         holder.start()

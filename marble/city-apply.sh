@@ -156,6 +156,9 @@ esac
 if [ "$restart" = 1 ]; then
   echo "restart needed: [events.rotation] in city.toml changed, and gc reads it only at start"
 fi
-if [ ! -f /srv/marble/small-model ] && [ -d /srv/marble ]; then
-    printf "%s\n" "omniroute/groq/openai/gpt-oss-120b" > /srv/marble/small-model
+# Beside the city (/srv/marble/small-model live), never a fixed path: a test
+# that points MARBLE_CITY at a scratch city must not write the live file.
+small_model=$(dirname -- "$city")/small-model
+if [ ! -f "$small_model" ] && [ -d "$(dirname -- "$city")" ]; then
+    printf "%s\n" "omniroute/groq/openai/gpt-oss-120b" > "$small_model"
 fi
