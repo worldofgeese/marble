@@ -61,17 +61,17 @@ The pick goes to /srv/marble/model, which OpenCode reads as `model` and
 `small_model` (marble/city/opencode.json), so the pass's model steps run on
 it. The city sets no `option_defaults` model, so Gas City passes no --model.
 The pick closes the maintainer's open sessions first: a session started for
-an earlier pass keeps the model it started with. The stall order asks this
-module for `next_free_model()` when a running session is stuck on a long quota
-retry, so the order and the pick choose from the same providers.json rows and the
-same quota blocks (bead home-manager-832c.10.6). The pick also goes to the
+an earlier pass keeps the model it started with. The stall order asks the
+model ledger (assets/model_ledger.py) for `next_free_model()` when a running
+session is stuck on a long quota retry; the pick reads its candidates and quota
+blocks from the same ledger, so both choose from the same providers.json rows and
+the same quota blocks (bead home-manager-832c.10.6). The pick also goes to the
 root bead as marble.model. When it differs from the previous pass's model,
 one silent Notice tells Tao the model and the provider. The formula var `gone`
 names models to treat as gone, comma-separated, for rehearsals. A pass that
 ends here records marble.failure on its root bead, and run-step.py then skips
 its other steps except the request count.
 """
-import importlib.util
 import json
 import os
 import re
@@ -80,7 +80,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -88,29 +88,25 @@ import _common  # noqa: E402
 from _common import PASS, PASS_DIR, budget, clip, done, sentences  # noqa: E402
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
-import model_providers  # noqa: E402
+# The quota ledger and the free-model order the stall order and the fault sweep
+# share with the pick (assets/model_ledger.py). Its names stay importable here.
+import model_ledger  # noqa: E402
+from model_ledger import (  # noqa: E402,F401
+    apply_bench_order, bd_json, bench_scores, blocked_providers, combo_only, free_models,
+    opencode_provider, pick_small_model, quota_key, ref_of, route, run, session_unfit, use,
+    utc_stamp,
+)
 
 # The allowlist is data, assets/providers.json (bead home-manager-832c.10.16):
 # each provider's OpenCode id, its name for Tao, whether one limit covers all
 # its free models, and the models it may use (None: every free model it lists),
 # in the order the pick tries them. A provider that can send a bill never goes
 # there (issue #211); the rows say why each provider and model is on it.
-PREFERRED = model_providers.preferred()
-PROVIDERS = model_providers.rows()
-MODEL_FILE = Path("/srv/marble/model")  # opencode.json: model
-SMALL_MODEL_FILE = Path("/srv/marble/small-model")  # opencode.json: small_model (fast tier)
-# The OpenCode provider that reaches every listed provider (bead
-# home-manager-832c.10.23). A provider with no model list (Zen) is OpenCode's
-# own and needs no key; every other provider is a gateway route.
-GATEWAY = "omniroute"
-# The gateway's definitions file: it names the providers the gateway serves only
-# through its combo (combo_only), which the pick cannot call directly.
-DEFS = Path(__file__).resolve().parents[1] / "omniroute-free.json"
-# The ranking's evidence table also holds each model's request limits; a model
-# whose cap is under the session OpenCode sends fails every request (beads
-# home-manager-832c.10.22, .10.24), so the pick never chooses it.
-MODEL_RANK = Path(__file__).resolve().parents[1] / "model_rank.py"
-CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
+PREFERRED = model_ledger.preferred()
+PROVIDERS = model_ledger.providers()
+MODEL_FILE = model_ledger.MODEL_FILE  # opencode.json: model
+GATEWAY = model_ledger.GATEWAY
+CITY = model_ledger.CITY
 PROBE_TIMEOUT = 60
 # run-step.py stops a step after 270 s: start no probe that can end after this.
 DEADLINE = 230
@@ -130,87 +126,24 @@ GATEWAY_DRY = re.compile(
     r"no (?:free|available) (?:model|models|provider|providers|account|accounts|upstream|upstreams)"
     r"|all (?:upstreams?|providers?|accounts?) (?:failed|exhausted|unavailable)"
     r"|free tier\b[^.]{0,60}\bexhaust", re.I)
-QUOTA_META_KEY = "marble.model_quota"
+QUOTA_META_KEY = model_ledger.QUOTA_META_KEY
 GATEWAY_META_KEY = "marble.model.served"
 PROOF_FILE = "model-proof.json"
 # A pass step stops after 270 s: leave room for the proof call after the probe.
 GATEWAY_PROOF_RESERVE = 40
-QUOTA_EVENT_TYPE = "marble.model.quota"
-QUOTA_TTL_SECONDS = 24 * 60 * 60
+QUOTA_EVENT_TYPE = model_ledger.QUOTA_EVENT_TYPE
+QUOTA_TTL_SECONDS = model_ledger.QUOTA_TTL_SECONDS
 START = time.monotonic()
 
 
-def run(*args, timeout=60, cwd=CITY):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL)
+def candidates(gone, tried):
+    """The ledger's candidates, read through this step's free_models and session_unfit."""
+    return model_ledger.candidates(gone, tried, free_models, session_unfit())
 
 
-def bd_json(*args):
-    if args and args[0] == "list":
-        fields = [args[i + 1] for i in range(len(args) - 1) if args[i] == "--metadata-field"]
-        seen = {}
-        meta_args = [a for f in fields for a in ("--metadata-field", f)]
-        for st in ("open", "in_progress", "blocked", "closed"):
-            out = run("gc", "ready", "--status", st, "--json", "--limit", "0", *meta_args).stdout.strip()
-            for b in (json.loads(out) if out else []):
-                seen[b["id"]] = b
-        return list(seen.values())
-    out = run("gc", "bd", *args, "--json").stdout.strip()
-    return json.loads(out) if out else []
-
-
-def _utc_stamp(when):
-    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _parse_stamp(value):
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def ref_of(model):
-    """The plain `<provider>/<model>` id of an OpenCode model id.
-
-    A gateway route (`omniroute/groq/openai/gpt-oss-120b`) names the provider
-    behind the gateway; its plain id is the PROVIDERS entry. The combo
-    (`omniroute/marble-free`) and Zen ids are their own plain ids.
-    """
-    head, _, rest = model.partition("/")
-    return rest if head == GATEWAY and "/" in rest else model
-
-
-def opencode_provider(provider):
-    """The OpenCode provider a PROVIDERS entry is called through."""
-    listing = next((p[3] for p in PROVIDERS if p[0] == provider), None)
-    return provider if provider == GATEWAY or listing is None else GATEWAY
-
-
-def route(provider, ref):
-    """The OpenCode model id for one allowlist ref of a provider."""
-    via = opencode_provider(provider)
-    return ref if via == provider else f"{via}/{ref}"
-
-
-def quota_key(provider, model):
-    """One key per provider/model, the plain id (a gateway route's is its upstream's)."""
-    ref = ref_of(model)
-    if ref != model:
-        return ref
-    return model if model.startswith(provider + "/") else f"{provider}/{model}"
-
-
-def quota_parts(detail):
-    """Recover the error name and clipped text from probe's detail line."""
-    head, _, text = detail.partition(":")
-    match = re.search(r"[A-Za-z_][A-Za-z0-9_]*", head)
-    return (match.group(0) if match else "unknown", clip(text or detail, 160))
+def record_quota(provider, model, detail, sid):
+    """Remember a long limit on this pass, through this step's run."""
+    return model_ledger.record_quota(provider, model, detail, sid, PASS, run)
 
 
 def session_id(event):
@@ -223,62 +156,6 @@ def session_id(event):
             if isinstance(value, str) and value.strip():
                 return value.strip()
     return None
-
-
-def load_quotas():
-    """Merge unexpired blocks from every workflow bead; the newest one wins."""
-    now = datetime.now(timezone.utc)
-    best = {}
-    beads = bd_json("list", "--all", "--metadata-field", "gc.kind=workflow",
-                    "--limit", "0")
-    for bead in beads:
-        raw = (bead.get("metadata") or {}).get(QUOTA_META_KEY)
-        if not isinstance(raw, str) or not raw:
-            continue
-        try:
-            entries = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(entries, dict):
-            continue
-        for key, item in entries.items():
-            if not isinstance(key, str) or not isinstance(item, dict):
-                continue
-            until = _parse_stamp(item.get("until"))
-            if until is None or until <= now:
-                continue
-            rank = (until, str(bead.get("created_at") or ""))
-            if key in best and rank <= best[key][0]:
-                continue
-            source = item.get("source_session")
-            best[key] = (rank, {
-                "until": _utc_stamp(until),
-                "error_class": str(item.get("error_class") or "unknown"),
-                "error_text": clip(item.get("error_text") or "", 160),
-                "source_session": source if isinstance(source, str) and source.strip() else None,
-                "pass": str(item.get("pass") or ""),
-            })
-    return {key: value for key, (_, value) in best.items()}
-
-
-def free_models(provider):
-    """One provider's list in OpenCode: {id: metadata}, free and active models only."""
-    proc = run("opencode", "models", provider, "--verbose", timeout=90, cwd=tempfile.gettempdir())
-    if proc.returncode != 0:
-        raise RuntimeError(f"opencode models {provider} exited {proc.returncode}: "
-                           f"{proc.stderr.strip()[-200:]}")
-    models, current, lines = {}, None, []
-    head = re.compile(re.escape(provider) + r"/\S*")
-    for line in proc.stdout.splitlines() + [f"{provider}/"]:
-        if head.fullmatch(line.strip()):
-            if current:
-                models[current] = json.loads("\n".join(lines))
-            current, lines = line.strip(), []
-        else:
-            lines.append(line)
-    return {mid: m for mid, m in models.items()
-            if m.get("status", "active") == "active"
-            and not any((m.get("cost") or {}).get(k) for k in ("input", "output"))}
 
 
 def probe(model):
@@ -335,197 +212,6 @@ def notice(subject, body):
     return _common.notify(subject, body, False, f"marble-model-{PASS}")
 
 
-def record_quota(provider, model, detail, sid):
-    """Remember a long limit for a day and emit a best-effort audit event."""
-    error_class, error_text = quota_parts(detail)
-    until = _utc_stamp(datetime.now(timezone.utc) + timedelta(seconds=QUOTA_TTL_SECONDS))
-    entry = {
-        "until": until,
-        "error_class": error_class,
-        "error_text": error_text,
-        "source_session": sid if isinstance(sid, str) and sid.strip() else None,
-        "pass": PASS,
-    }
-    payload = {"provider": provider, "model": model, **entry}
-    try:
-        run("gc", "event", "emit", QUOTA_EVENT_TYPE,
-            "--payload", json.dumps(payload, sort_keys=True, separators=(",", ":")),
-            "--subject", PASS, "--message", f"{model}: {error_text}", timeout=60)
-    except Exception as e:  # noqa: BLE001 - the event is an audit only; it never fails the pick
-        print(f"pick-model: quota event not emitted: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
-    return entry
-
-
-def combo_only(path=None):
-    """Providers the gateway serves through its combo, so a direct call cannot work.
-
-    omniroute-free.json names them under `combo_only`: they are gateway
-    connections with no OpenCode block (`opencode models <provider>` has nothing
-    to read), and their models still reach the pass through `marble-free`. A
-    provider listed here is skipped instead of spending a doomed call on it.
-    """
-    try:
-        defs = json.loads(Path(path or DEFS).read_text())
-    except (OSError, ValueError):
-        return set()
-    served = defs.get("combo_only") if isinstance(defs, dict) else None
-    return set(served) if isinstance(served, dict) else set()
-
-
-def session_unfit(path=None):
-    """ref -> why that model cannot serve a session (assets/model-rank.json limits).
-
-    A table the ranking cannot read rules nothing out here: the ranking's own
-    check refuses it, and the probe still stands between the pick and a model.
-    """
-    try:
-        spec = importlib.util.spec_from_file_location("marble_model_rank", path or MODEL_RANK)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module.session_unfit()
-    except Exception:  # noqa: BLE001 - see the docstring
-        return {}
-
-
-def bench_scores(path=None, max_age_hours=48):
-    """Read real-task benchmark results from /srv/marble/model-bench.json.
-
-    Returns {model_id: {"json_ok": bool, "latency_s": float}} when fresh,
-    otherwise {} so default ordering is preserved (bead home-manager-832c.15.3).
-    """
-    bench_path = Path(path) if path is not None else Path("/srv/marble/model-bench.json")
-    try:
-        data = json.loads(bench_path.read_text(encoding="utf-8"))
-        generated = _parse_stamp(data.get("generated", ""))
-        if generated is None:
-            return {}
-        if datetime.now(timezone.utc) - generated > timedelta(hours=max_age_hours):
-            return {}
-        out = {}
-        for row in data.get("results", []):
-            mid = row.get("model")
-            if mid:
-                out[mid] = {
-                    "json_ok": bool(row.get("json_ok", False)),
-                    "latency_s": float(row.get("latency_s", 999.0)),
-                }
-        return out
-    except Exception:  # noqa: BLE001 - missing or unreadable benchmark is non-fatal
-        return {}
-
-
-def _load_outcomes():
-    try:
-        assets_dir = str(Path(__file__).resolve().parents[1])
-        if assets_dir not in sys.path:
-            sys.path.append(assets_dir)
-        import model_outcomes
-        return model_outcomes.outcome_scores()
-    except Exception:  # noqa: BLE001 - outcome ledger is advisory
-        return {}
-
-
-def apply_bench_order(order, scores, preferred=None, outcomes=None):
-    """Demote models that failed real-task JSON compliance or repeatedly reverted."""
-    if outcomes is None:
-        outcomes = _load_outcomes()
-    if not scores and not outcomes:
-        return list(order)
-
-    def sort_key(item):
-        idx, mid = item
-        out = (outcomes or {}).get(mid)
-        # Model Darwinism: demote models with >=2 live runs and a negative rolling score.
-        darwin_penalty = 1 if (out and out.get("runs", 0) >= 2 and out.get("score", 0.0) < 0.0) else 0
-        rec = (scores or {}).get(mid)
-        if rec is None:
-            return (darwin_penalty, 1, 0.0, idx)
-        if rec["json_ok"]:
-            is_pref = 0 if (preferred and mid == preferred) else 1
-            return (darwin_penalty, 0, is_pref, rec["latency_s"], idx)
-        return (darwin_penalty, 2, rec["latency_s"], idx)
-
-    return [mid for _, mid in sorted(enumerate(order), key=sort_key)]
-
-
-def candidates(gone, tried):
-    """[(model, provider, metadata)] in order. Writes what it skips to tried.
-
-    `model` is the OpenCode id the probe and the pass use; `gone` may name it
-    or its plain id. Each OpenCode provider's list is read once.
-    """
-    out = []
-    served = combo_only()
-    unfit = session_unfit()
-    scores = bench_scores()
-    gone = {ref_of(g) for g in gone}
-    lists = {}
-    for provider, label, _, allowed in PROVIDERS:
-        if provider in served:
-            tried.append(f"{label}: served through the gateway's combo")
-            continue
-        via = opencode_provider(provider)
-        if via not in lists:
-            try:
-                lists[via] = free_models(via)
-            except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as e:
-                lists[via] = e
-        models = lists[via]
-        if isinstance(models, Exception):
-            tried.append(f"{label}: cannot read its model list ({models})")
-            continue
-        if allowed is not None:
-            routes = {route(provider, ref) for ref in allowed}
-            models = {mid: m for mid, m in models.items() if mid in routes}
-        for mid in sorted(mid for mid in models if ref_of(mid) in gone):
-            tried.append(f"{mid}: treated as gone")
-        models = {mid: m for mid, m in models.items() if ref_of(mid) not in gone}
-        for mid in sorted(mid for mid in models if ref_of(mid) in unfit):
-            tried.append(f"{mid}: cannot serve a session: {unfit[ref_of(mid)]}")
-        models = {mid: m for mid, m in models.items() if ref_of(mid) not in unfit}
-        if allowed is not None:
-            order = [route(provider, ref) for ref in allowed
-                     if route(provider, ref) in models]
-        else:
-            order = sorted(models, key=lambda mid: (models[mid].get("release_date") or "", mid),
-                           reverse=True)
-            if PREFERRED in order:
-                order.remove(PREFERRED)
-                order.insert(0, PREFERRED)
-        order = apply_bench_order(order, scores, preferred=PREFERRED if provider == "opencode" else None)
-        if provider == "opencode" and PREFERRED not in order and PREFERRED not in gone:
-            tried.append(f"{PREFERRED}: not in the no-key list")
-        out += [(mid, provider, models[mid]) for mid in order]
-    return out
-
-
-def blocked_providers(quotas):
-    """Providers whose one free limit covers every model they list.
-
-    One quota block on such a provider blocks the rest of its ids too, so both
-    the pick and the stall order skip it (issue #211).
-    """
-    return {p for p, _, shared, _ in PROVIDERS
-            if shared and any(k.startswith(p + "/") for k in quotas)}
-
-
-def next_free_model(quotas, gone=()):
-    """The candidate the pick would try next, without probing it.
-
-    The stall order calls this when a running session is stuck on a long quota
-    retry: the answer is the model to restart that session on. A blocked id, a
-    gone id, and every model of a provider whose one free limit is used up are
-    never the answer. (None, None, tried) means every provider is exhausted:
-    the pass ends `no-free-model`, and nothing is paid for (ADR-0003).
-    """
-    skip = blocked_providers(quotas)
-    tried = []
-    for model, provider, _meta in candidates(set(gone) | set(quotas), tried):
-        if provider not in skip:
-            return model, provider, tried
-    return None, None, tried
-
-
 def gateway_base(provider):
     """The base URL OpenCode uses for a provider, read from the config it reads.
 
@@ -575,7 +261,7 @@ def served_upstream(base, model):
 def write_proof(model, served):
     """Record which upstream served this pass's model, for the Report."""
     proof = {"requested": model, "served": served,
-             "at": _utc_stamp(datetime.now(timezone.utc))}
+             "at": utc_stamp(datetime.now(timezone.utc))}
     try:
         PASS_DIR.mkdir(parents=True, exist_ok=True)
         (PASS_DIR / PROOF_FILE).write_text(json.dumps(proof, sort_keys=True) + "\n")
@@ -584,46 +270,10 @@ def write_proof(model, served):
 
 
 
-def pick_small_model(fallback: str, city_dir: Path | None = None) -> str:
-    """Choose the best fast-tier OmniRoute model (e.g. Groq) for OpenCode's
-    small_model slot (short title/summary prompts), falling back to fallback."""
-    try:
-        assets_dir = Path(__file__).resolve().parent.parent
-        if str(assets_dir) not in sys.path:
-            sys.path.insert(0, str(assets_dir))
-        from marble_core.domain.models import eligible_models_for_tier
-        cdir = city_dir or assets_dir.parent
-        oc = json.loads((cdir / "opencode.json").read_text())
-        wl = [m for m in (oc.get("provider", {}).get("omniroute", {}).get("whitelist") or []) if m != "marble-free"]
-        rank_p = assets_dir / "model-rank.json"
-        limits = (json.loads(rank_p.read_text()).get("limits") or {}).get("models") or {} if rank_p.exists() else {}
-        fast = eligible_models_for_tier("fast", wl, limits)
-        if fast:
-            return f"omniroute/{fast[0]}"
-    except Exception as e:  # noqa: BLE001 - the fallback model is always usable
-        print(f"pick-model: fast tier unreadable, using {fallback}: {type(e).__name__}: {str(e)[:200]}",
-              file=sys.stderr)
-    return fallback
-
-
-def use(model):
-    """Make the pass's model steps run on model: write the model file and close
-    the maintainer's open sessions, which keep the model they started with."""
-    MODEL_FILE.write_text(model + "\n")
-    try:
-        SMALL_MODEL_FILE.write_text(pick_small_model(model) + "\n")
-    except OSError:
-        pass
-    listing = json.loads(run("gc", "session", "list", "--json", "--template", "maintainer").stdout)
-    for s in listing.get("sessions") or []:
-        if not s.get("closed"):
-            run("gc", "session", "close", s["id"]).check_returncode()
-
-
 def main():
     gone = {g.strip() for g in os.environ.get("GC_SCRIPT_BEAD_METADATA_MARBLE_GONE", "").split(",")
             if g.strip()}
-    quotas = load_quotas()
+    quotas = model_ledger.load_quotas(bd_json)
     gone |= set(quotas)
     skip = blocked_providers(quotas)
     # OpenCode can't read its config while the model file is missing.

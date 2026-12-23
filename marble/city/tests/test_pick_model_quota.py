@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 spec = importlib.util.spec_from_file_location("pick_model_quota", STEPS / "pick-model.py")
 pick = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pick)
+ledger = pick.model_ledger  # assets/model_ledger.py: the ledger the pick reads
 
 DEEPSEEK = pick.PREFERRED
 ZEN_OTHER = "opencode/qwen3.6-plus-free"
@@ -217,8 +218,7 @@ class QuotaStateTest(unittest.TestCase):
         beads = [bead(old, "ma-old", "2026-11-28T10:00:00Z"),
                  bead(new, "ma-new", "2026-11-28T11:00:00Z"),
                  bead({DEEPSEEK: entry(later(-1))}, "ma-expired", "2026-11-28T12:00:00Z")]
-        with mock.patch.object(pick, "bd_json", return_value=beads):
-            state = pick.load_quotas()
+        state = ledger.load_quotas(lambda *_args: beads)
         self.assertEqual(set(state), {DEEPSEEK, NVIDIA})
         self.assertEqual(state[DEEPSEEK], new[DEEPSEEK])
         self.assertEqual(state[NVIDIA]["source_session"], "ses_nvidia")
@@ -509,7 +509,7 @@ def clip_text(text):
 
 
 class NextFreeModelTest(unittest.TestCase):
-    """The stall order's choice comes from the same PROVIDERS and quota blocks."""
+    """The stall order's choice comes from the ledger's provider rows and quota blocks."""
 
     def setUp(self):
         self.models = {"opencode": free(DEEPSEEK, ZEN_OTHER),
@@ -517,9 +517,8 @@ class NextFreeModelTest(unittest.TestCase):
                        "nvidia": free(NVIDIA, NVIDIA_OTHER)}
 
     def pick_next(self, quotas, gone=()):
-        with mock.patch.object(pick, "free_models",
-                               side_effect=lambda provider: listing(self.models, provider)):
-            return pick.next_free_model(quotas, gone)
+        return ledger.next_free_model(quotas, gone,
+                                      lister=lambda provider: listing(self.models, provider))
 
     def test_a_blocked_shared_provider_moves_to_the_gateway(self):
         model, provider, _ = self.pick_next({DEEPSEEK: entry(later(6))})
