@@ -224,20 +224,18 @@ class IntakeTest(unittest.TestCase):
         self.gc.beads[bid]["metadata"]["gc.session_id"] = "s-1"
         model_file = Path(self.tmp.name) / "model"
         model_file.write_text("opencode/mimo-free\n")
-        pick = mock.Mock()
-        pick.ref_of.side_effect = lambda m: m
-        pick.quota_key.side_effect = lambda p, m: m
-        pick.load_quotas.return_value = {}
-        pick.record_quota.return_value = {"until": "x"}
-        pick.next_free_model.return_value = (replacement, "zen", [])
-        sw = mock.Mock(MODEL_FILE=model_file)
-        sw.peek_quota.return_value = "free usage limit reached, retrying in 5 hours"
-        sw.pick_module.return_value = pick
-        sw.model_in_use.return_value = "opencode/mimo-free"
-        patcher = mock.patch.object(fi, "stall_watch", lambda: sw)
+        ledger = mock.Mock(MODEL_FILE=model_file)
+        ledger.ref_of.side_effect = lambda m: m
+        ledger.quota_key.side_effect = lambda p, m: m
+        ledger.load_quotas.return_value = {}
+        ledger.record_quota.return_value = {"until": "x"}
+        ledger.next_free_model.return_value = (replacement, "zen", [])
+        ledger.peek_quota.return_value = "free usage limit reached, retrying in 5 hours"
+        ledger.model_in_use.return_value = "opencode/mimo-free"
+        patcher = mock.patch.object(fi, "model_ledger", lambda: ledger)
         patcher.start()
         self.addCleanup(patcher.stop)
-        return bid, model_file, pick
+        return bid, model_file, ledger
 
     def test_a_fault_agent_on_a_spent_provider_moves_at_once(self):
         bid, model_file, pick = self.failover_setup("opencode/deepseek-free")
@@ -248,6 +246,8 @@ class IntakeTest(unittest.TestCase):
         self.assertEqual(self.gc.beads[bid]["metadata"][fi.FAILOVER], "s-1")
         self.assertEqual(self.gc.closed_sessions, ["s-1"])
         self.assertIn("opencode/mimo-free", pick.next_free_model.call_args[0][0])
+        # The block names the fault bead it was seen on, not a pass this order never ran.
+        self.assertEqual(pick.record_quota.call_args[0][4], bid)
         self.gc.slung.clear()
         self.gc.beads[bid]["status"] = "in_progress"
         fi.main()  # the same session is not moved twice
