@@ -2,11 +2,15 @@
 agent (ticket #1107, tests/test_fault_intake.py)."""
 import importlib.util
 import json
+import sys
 import tomllib
 import unittest
 from pathlib import Path
 
 CITY = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CITY / "assets"))
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 
 def load_fleet_map():
@@ -126,18 +130,24 @@ class HealthProbeTest(unittest.TestCase):
 
 
 class FleetMapProbeTest(unittest.TestCase):
+    def test_the_host_probes_tell_reachable_from_not(self):
+        mod = load_fleet_map()
+        mod.PEER = FakeRemotePeer(
+            {("paphos", "hostname && systemctl list-units --type=service --state=failed --no-legend --no-pager"):
+             CommandResult(0, "paphos\nforgejo.service loaded failed failed Forgejo\n", "")},
+            default=CommandResult(124, "", "timeout after 25s", kind="timed_out"))
+        self.assertEqual(mod.probe_paphos(), {"reachable": True, "hostname": "paphos",
+                                              "failed_units": ["forgejo.service"], "error": ""})
+        self.assertEqual(mod.probe_mother()["error"], "timeout after 25s")
+        self.assertFalse(mod.probe_loving_kypris()["reachable"])
+
     def test_gaps_carry_what_each_container_offers_a_health_check(self):
         mod = load_fleet_map()
-        sent = []
-
-        def fake(cmd, timeout=25, input_text=None):
-            sent.append((cmd, input_text))
-            if cmd[5] == "host":
-                return 0, json.dumps({"web": {"programs": ["curl"], "ports": [8080],
-                                              "probe": "curl -so /dev/null http://127.0.0.1:8080/", "note": ""}}), ""
-            return 255, "", "ssh: connect to host mother port 22: Connection timed out"
-
-        mod.run_cmd = fake
+        found = json.dumps({"web": {"programs": ["curl"], "ports": [8080],
+                                    "probe": "curl -so /dev/null http://127.0.0.1:8080/", "note": ""}})
+        mod.PEER = FakeRemotePeer(
+            {("host", "python3 - podman 40 web"): CommandResult(0, found, "")},
+            default=CommandResult(255, "", "ssh: connect to host mother port 22: Connection timed out"))
         gaps = mod.probe_gaps([
             {"host": "loving-kypris", "container": "web", "gap": "missing-healthcheck"},
             {"host": "mother", "container": "plex", "gap": "missing-healthcheck"},
@@ -145,9 +155,9 @@ class FleetMapProbeTest(unittest.TestCase):
         self.assertEqual(gaps[0]["probe"], "curl -so /dev/null http://127.0.0.1:8080/")
         self.assertIsNone(gaps[1]["probe"])
         self.assertIn("Connection timed out", gaps[1]["note"])
-        self.assertEqual(sent[0][0][-1], "python3 - podman 40 web")
-        self.assertEqual(sent[1][0][-1], "python3 - docker 40 plex")
-        self.assertEqual(sent[0][1], (CITY / "assets" / "health-probe.py").read_text())
+        self.assertEqual(mod.PEER.calls, [("host", "python3 - podman 40 web"), ("mother", "python3 - docker 40 plex")])
+        self.assertEqual(mod.PEER.options[0]["input"], (CITY / "assets" / "health-probe.py").read_text())
+        self.assertEqual(mod.PEER.options[0]["timeout"], mod.PROBE_SECONDS + 20)
 
         md = mod.render_markdown({
             "generated_at": "2026-12-11T21:00:00+00:00", "rigs": [], "forgejo_repos": [],

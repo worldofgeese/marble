@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # no __pycache__ in the city
-from workflows import deadline  # noqa: E402
+from workflows import budget, deadline  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
 
 ORDER_TIMEOUT = 180  # orders/fleet-map.toml timeout: every call below shares it
 
@@ -40,11 +41,18 @@ def run_cmd(cmd: list[str], timeout: int = 25, input_text: str | None = None) ->
         return 124, "", str(e)
 
 
+# The probes reach the hosts through this: the order's deadline, timeout(1) on the host.
+PEER = SshPeerAdapter(connect_timeout=10, budget=lambda timeout: budget(timeout))
+
+
+def ssh(alias: str, command: str, timeout: int = 25, input_text: str | None = None) -> tuple[int, str, str]:
+    """run_cmd's (exit status, stdout, stderr) for command on alias, through PEER."""
+    res = PEER.run(alias, command, timeout=timeout, input=input_text)
+    return res.rc, res.stdout.strip(), res.stderr.strip()
+
+
 def probe_loving_kypris() -> dict:
-    rc, out, err = run_cmd([
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "host",
-        "podman ps --format '{{.Names}}\t{{.Status}}' </dev/null",
-    ])
+    rc, out, err = ssh("host", "podman ps --format '{{.Names}}\t{{.Status}}' </dev/null")
     containers = []
     if rc == 0 and out:
         for line in out.splitlines():
@@ -54,10 +62,8 @@ def probe_loving_kypris() -> dict:
 
 
 def probe_mother() -> dict:
-    rc, out, err = run_cmd([
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother",
-        "docker ps --format '{{.Names}}\t{{.Status}}' && echo '---COMPOSE---' && docker compose ls --format json",
-    ])
+    rc, out, err = ssh("mother", "docker ps --format '{{.Names}}\t{{.Status}}' && echo '---COMPOSE---' && "
+                                 "docker compose ls --format json")
     containers, compose = [], []
     if rc == 0 and out:
         ps_part, _, compose_part = out.partition("---COMPOSE---")
@@ -78,10 +84,8 @@ def probe_mother() -> dict:
 
 
 def probe_paphos() -> dict:
-    rc, out, err = run_cmd([
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "paphos",
-        "hostname && systemctl list-units --type=service --state=failed --no-legend --no-pager",
-    ])
+    rc, out, err = ssh("paphos", "hostname && systemctl list-units --type=service --state=failed "
+                                 "--no-legend --no-pager")
     lines = out.splitlines() if rc == 0 and out else []
     hostname = lines[0].strip() if lines else "paphos"
     failed = [l.split()[0] for l in lines[1:] if l.strip()]
@@ -221,8 +225,7 @@ def probe_gaps(gaps: list[dict]) -> list[dict]:
         if not mine:
             continue
         remote = shlex.join(["python3", "-", engine, str(PROBE_SECONDS), *(g["container"] for g in mine)])
-        rc, out, err = run_cmd(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", alias, remote],
-                               timeout=PROBE_SECONDS + 20, input_text=script)
+        rc, out, err = ssh(alias, remote, timeout=PROBE_SECONDS + 20, input_text=script)
         try:
             found = json.loads(out) if rc == 0 else {}
         except json.JSONDecodeError:
