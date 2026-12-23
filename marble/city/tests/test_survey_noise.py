@@ -15,6 +15,29 @@ survey = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(survey)
 
 
+class ProblemLineTest(unittest.TestCase):
+    """A zero count and a file name are not problems (#1196, #1197, #1202)."""
+    def test_zero_counts_are_not_problems(self):
+        for line in ("[2026-12-22T10:05:07.429] [INFO] Tdarr_Server - [Plugin Update] Failures during update: 0",
+                     "[health] Managed worktree cleanup completed: removed 0; deferred 0; failed 0; protected 0",
+                     "sync done errors=0", "sync done errors: 0"):
+            self.assertFalse(survey.is_problem(line), line)
+
+    def test_real_counts_still_are(self):
+        for line in ("[Plugin Update] Failures during update: 2", "cleanup: failed 3; protected 0",
+                     "sync done errors=4", "ERROR 0x80004005 while opening"):
+            self.assertTrue(survey.is_problem(line), line)
+
+    def test_a_word_in_a_quoted_path_is_not_a_problem(self):
+        line = ('[INFO] Tdarr_Server - tv_lib: File detected, adding to queue:'
+                '"/media/tv/Alone/Season 4/Alone.-.S04E03.-.Margin.of.Error.WEBDL-1080p.mkv"')
+        self.assertFalse(survey.is_problem(line))
+
+    def test_a_quoted_message_still_counts(self):
+        self.assertTrue(survey.is_problem('level=info msg="request failed"'))
+        self.assertTrue(survey.is_problem('open "/etc/x.conf": permission denied, startup failed'))
+
+
 class PatternTest(unittest.TestCase):
     def same(self, a, b):
         self.assertEqual(survey.pattern_of(a), survey.pattern_of(b))

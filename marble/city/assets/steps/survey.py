@@ -103,7 +103,12 @@ KEYWORDS = {"err", "error", "errors", "errored", "warn", "warning", "warnings", 
             "deprecate", "deprecated", "deprecates", "deprecation", "deprecations"}
 TOKEN = re.compile(r"[A-Za-z0-9_]+")
 SUBWORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
-ZERO_AFTER = re.compile(r"\s*[=:]\s*0(?![0-9.])")
+# A count of zero after the word: `failed=0`, `errors: 0`, `failed 0;`, and
+# `Failures during update: 0` (Tdarr, #1196), up to three words before the colon.
+ZERO_AFTER = re.compile(r"(?:\s*[=:]\s*|\s+|(?:\s+[a-z]+){1,3}\s*:\s*)0(?![\w.])")
+# A word inside a quoted path is part of a file name, not a problem:
+# Tdarr's `File detected, adding to queue:"/media/tv/.../Margin.of.Error.mkv"` (#1202).
+QUOTED_PATH = re.compile(r"\"[^\"\n]*/[^\"\n]*\"|'[^'\n]*/[^'\n]*'")
 FILE_AFTER = re.compile(r"\.(?:html?|log|js|ts|py|json|txt|md|css|ya?ml|toml)\b")
 ZERO_BEFORE = re.compile(r"(?:^|\s)(?:0|no|zero)\s+$", re.I)
 # The word is the value of a command-line option: `-o LogLevel=ERROR`, `--log-level=error`,
@@ -145,6 +150,7 @@ STRIP = [(re.compile(p), r) for p, r in [
 
 def is_problem(line):
     line = ANSI.sub("", line)  # a coloured level word (`\x1b[31merror`) counts too
+    line = QUOTED_PATH.sub('""', line)
     for m in TOKEN.finditer(line):
         words = {w.lower() for part in m.group().split("_") for w in SUBWORD.findall(part)}
         if not KEYWORDS & words:
