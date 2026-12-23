@@ -283,6 +283,19 @@ class Logs(unittest.TestCase):
         self.assertNotIn("nginx", journals)
         self.assertFalse(any("bad name" in c for c in calls))
 
+    def test_a_lab_run_id_is_not_part_of_the_key(self):
+        # E11: every download-lab run opened new issues for the same lines (#1190-#1193).
+        a, b = "download-lab-042e1257bf8948ca931437a4bb560370", "download-lab-" + "f" * 32
+        docker = "".join(json.dumps({"Names": f"{run}-nzb", "State": "running", "Status": "Up"}) + "\n"
+                         for run in (a, b))
+        warn = "ArticleCache is set too low\n"
+        run, calls = dsm(docker=docker, logs={f"{a}-nzb": "a " + warn, f"{b}-nzb": "b " + warn})
+        data, journals = mother.collect(run)
+        self.assertIn(f"docker logs --tail 200 {a}-nzb", calls)
+        self.assertEqual(data["logs"]["download-lab-<run>-nzb"], "read")
+        self.assertEqual(journals["download-lab-<run>-nzb"], "a " + warn + "b " + warn)
+        self.assertEqual(mother.log_key("download-lab-tmp-nzb"), "download-lab-tmp-nzb")
+
     def test_connection_lost_marks_the_rest_not_read(self):
         run = dsm()[0]
         data, _ = mother.collect(lambda c: (255, "", "broken pipe\n") if c.startswith("docker logs")

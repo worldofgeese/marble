@@ -207,7 +207,8 @@ def collect(run=ssh, clock=time.monotonic):
                 data["logs"][key] = f"exit {rc}"
             else:  # docker logs gives a container's stderr on stderr
                 data["logs"][key] = "read"
-                journals[key] = out + err if key != "messages" else out
+                # Two lab runs at once share a key: keep both logs.
+                journals[key] = journals.get(key, "") + (out + err if key != "messages" else out)
         elif kind == "journal":
             unit = command.split()[2]
             if rc != 0:
@@ -226,9 +227,18 @@ def collect(run=ssh, clock=time.monotonic):
     return data, journals
 
 
+# A download-lab run names its containers after the run id
+# (download-lab-042e1257bf8948ca931437a4bb560370-nzb), so every lab run opened new
+# issues for the same lines (#1190 to #1193, E11 of the log-pattern triage).
+LAB_RUN = re.compile(r"^download-lab-[0-9a-f]{32}-")
+
+
 def log_key(name):
-    """The journals/pattern key of a container's log: its name, unless a unit has it."""
-    return f"docker-{name}" if name in UNITS or name == "messages" else name
+    """The journals/pattern key of a container's log: its name, unless a unit has
+    it, with a lab run's id as <run>."""
+    if name in UNITS or name == "messages":
+        return f"docker-{name}"
+    return LAB_RUN.sub("download-lab-<run>-", name)
 
 
 def findings(data):
