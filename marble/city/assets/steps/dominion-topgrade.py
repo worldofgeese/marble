@@ -2,30 +2,34 @@
 """Cross-OS topgrade --yes shepherd across Linux, Windows, and Android Tailnet peers."""
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _redact  # noqa: E402
+from _common import budget  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
+from marble_core.ports.shell import TIMED_OUT, UNREACHABLE  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TAIL_LINES = 40  # the shepherd reads these and writes the diagnosis (#1110)
+TOPGRADE_TIMEOUT = 240
+# Fleet machines run systems Marble does not control (Windows among them), so
+# topgrade goes without a host timeout.
+PEER = SshPeerAdapter(connect_timeout=10, budget=budget)
+
+
+def topgrade_remote(peer):
+    """The OS-appropriate topgrade --yes command the peer runs."""
+    if peer.get("os") == "windows":
+        return "powershell -NoProfile -Command \"topgrade --yes --no-retry\""
+    return "command -v topgrade >/dev/null 2>&1 && topgrade --yes --no-retry || echo TOPGRADE_NOT_INSTALLED"
 
 
 def build_topgrade_command(peer):
-    """Build the OS-appropriate SSH + pre-snapshot + topgrade --yes command."""
-    host = peer["host"]
-    target = f"{peer['user']}@{host}" if peer.get("user") else host
-    base = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-    if peer.get("port"):
-        base += ["-p", str(peer["port"])]
-    if peer.get("os") == "windows":
-        remote = "powershell -NoProfile -Command \"topgrade --yes --no-retry\""
-    else:
-        remote = "command -v topgrade >/dev/null 2>&1 && topgrade --yes --no-retry || echo TOPGRADE_NOT_INSTALLED"
-    return base + [target, remote]
+    """The ssh command line PEER runs for peer (what a runner is given)."""
+    return PEER.argv(peer["host"], topgrade_remote(peer), user=peer.get("user"), port=peer.get("port"))
 
 
 def parse_topgrade_output(returncode, stdout, stderr=""):
@@ -41,7 +45,7 @@ def parse_topgrade_output(returncode, stdout, stderr=""):
             "returncode": returncode, "tail": tail}
 
 
-def run_shepherd(peers, runner=None):
+def run_shepherd(peers, runner=None, ssh=None):
     """Run topgrade --yes on every eligible, online, reachable peer."""
     results = []
     for peer in peers:
@@ -52,11 +56,11 @@ def run_shepherd(peers, runner=None):
         if runner is not None:
             rc, out, err = runner(cmd, peer)
         else:
-            try:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
-                rc, out, err = p.returncode, p.stdout, p.stderr
-            except (subprocess.SubprocessError, OSError) as e:
-                rc, out, err = 1, "", str(e)
+            res = (ssh or PEER).run(peer["host"], topgrade_remote(peer), user=peer.get("user"),
+                                    port=peer.get("port"), timeout=TOPGRADE_TIMEOUT, host_timeout=False)
+            rc, out, err = res.rc, res.stdout, res.stderr
+            if res.kind == TIMED_OUT or (res.kind == UNREACHABLE and rc != 255):
+                rc = 1  # ssh gave up or did not start: a failure, never "not installed" (127)
         parsed = parse_topgrade_output(rc, out, err)
         results.append({"host": peer["host"], "os": peer.get("os", "linux"), **parsed})
     return {"results": results, "all_ok": all(r.get("ok") for r in results)}

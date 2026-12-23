@@ -13,7 +13,12 @@ from marble_core.domain.fleet import (
     filter_discoverable_peers,
     parse_tailscale_status,
 )
-from marble_core.adapters.ssh_peer import AdbPeerAdapter
+from marble_core.adapters.ssh_peer import AdbPeerAdapter, SshPeerAdapter
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import budget  # noqa: E402
+# The probe goes without a host timeout: fleet machines run systems Marble
+# does not control, some maybe without timeout(1) or bash.
+PEER = SshPeerAdapter(connect_timeout=5, budget=budget)
 FLEET_FILE = Path(__file__).resolve().parents[1] / "tailnet-fleet.json"
 
 
@@ -40,30 +45,20 @@ def default_ssh_probe(peer):
     if peer.get('transport') == 'adb' or peer.get('os') == 'android':
         serial = peer.get('adb_serial') or peer['host']
         return AdbPeerAdapter().run(serial, 'getprop ro.product.model', timeout=8.0).ok
-    target = f"{peer['user']}@{peer['host']}" if peer.get("user") else peer["host"]
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-    if peer.get("port"):
-        cmd += ["-p", str(peer["port"])]
-    cmd += [target, "echo ok"]
+    return PEER.run(peer["host"], "echo ok", user=peer.get("user"), port=peer.get("port"),
+                    timeout=10, host_timeout=False).ok
+
+
+def fetch_tailscale_status(peer=None):
+    """tailscale status --json here, else on loving-kypris; "{}" when neither answers."""
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        return res.returncode == 0
+        out = subprocess.check_output(["tailscale", "status", "--json"], text=True, timeout=15)
+        if out.strip().startswith("{"):
+            return out
     except (subprocess.SubprocessError, OSError):
-        return False
-
-
-def fetch_tailscale_status():
-    for cmd in (
-        ["tailscale", "status", "--json"],
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "host", "tailscale status --json"],
-    ):
-        try:
-            out = subprocess.check_output(cmd, text=True, timeout=15)
-            if out.strip().startswith("{"):
-                return out
-        except (subprocess.SubprocessError, OSError):
-            continue
-    return "{}"
+        pass
+    res = (peer or PEER).run("host", "tailscale status --json", timeout=15)
+    return res.stdout if res.ok and res.stdout.strip().startswith("{") else "{}"
 
 
 STATE_FILE = Path("/srv/marble/state/dominion-peers.json")

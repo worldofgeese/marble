@@ -6,6 +6,13 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import budget  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
+
+# Fleet machines run systems Marble does not control, some maybe without
+# timeout(1) or bash, so their commands go without a host timeout.
+PEER = SshPeerAdapter(connect_timeout=5, budget=budget)
 
 
 def days_until_full(samples, threshold_pct=95.0):
@@ -97,13 +104,13 @@ def parse_df_warning(host, df_output, threshold=85):
     return None
 
 
+DF = "df -PT / /var 2>/dev/null || df -PT /"
 STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
 STATE_OUT = Path("/srv/marble/state/dominion-whisper.json")
 
 
-def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT):
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, peer=None):
     import importlib.util
-    import subprocess
 
     peers = []
     try:
@@ -114,19 +121,14 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT):
     for p in peers:
         if not p.get("reachable") or p.get("os") not in ("linux", "synology-dsm"):
             continue
-        target = f"{p['user']}@{p['host']}" if p.get("user") else p["host"]
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-        if p.get("port"):
-            cmd += ["-p", str(p["port"])]
-        cmd += [target, "df -PT / /var 2>/dev/null || df -PT /"]
+        res = (peer or PEER).run(p["host"], DF, user=p.get("user"), port=p.get("port"),
+                                 timeout=15, host_timeout=False)
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            if res.returncode == 0:
-                warning = parse_df_warning(p["host"], res.stdout)
-                if warning:
-                    disk_warnings.append(warning)
-        except (subprocess.SubprocessError, OSError, ValueError):
+            warning = parse_df_warning(p["host"], res.stdout) if res.ok else None
+        except ValueError:
             continue
+        if warning:
+            disk_warnings.append(warning)
 
     renewal_alerts = []
     try:

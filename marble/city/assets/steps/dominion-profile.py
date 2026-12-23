@@ -5,6 +5,13 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _common import budget  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
+
+# Fleet machines run systems Marble does not control, some maybe without
+# timeout(1) or bash, so their commands go without a host timeout.
+PEER = SshPeerAdapter(connect_timeout=5, budget=budget)
 BASELINES_FILE = Path("/srv/marble/state/perf-baselines.json")
 CPU_ALERT_FLOOR = 50.0
 BASELINE_MULTIPLIER = 2.0
@@ -72,9 +79,7 @@ STATE_PEERS = Path("/srv/marble/state/dominion-peers.json")
 STATE_OUT = Path("/srv/marble/state/dominion-profile.json")
 
 
-def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, baselines_path=BASELINES_FILE):
-    import subprocess
-
+def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, baselines_path=BASELINES_FILE, peer=None):
     peers = []
     try:
         peers = json.loads(Path(peers_file).read_text()).get("peers") or []
@@ -89,25 +94,19 @@ def run_step(peers_file=STATE_PEERS, out_file=STATE_OUT, baselines_path=BASELINE
         os_kind = p.get("os", "linux")
         if os_kind not in ("linux", "synology-dsm", "windows"):
             continue
-        target = f"{p['user']}@{p['host']}" if p.get("user") else p["host"]
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
-        if p.get("port"):
-            cmd += ["-p", str(p["port"])]
         if os_kind == "windows":
-            cmd += [target, "powershell -NoProfile -EncodedCommand JABjAD0AKABHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAEMAbwBtAHAAdQB0AGUAcgBTAHkAcwB0AGUAbQApAC4ATgB1AG0AYgBlAHIATwBmAEwAbwBnAGkAYwBhAGwAUAByAG8AYwBlAHMAcwBvAHIAcwA7ACAARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBQAGUAcgBmAEYAbwByAG0AYQB0AHQAZQBkAEQAYQB0AGEAXwBQAGUAcgBmAFAAcgBvAGMAXwBQAHIAbwBjAGUAcwBzACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAkAF8ALgBOAGEAbQBlACAALQBuAG8AdABpAG4AIABAACgAJwBfAFQAbwB0AGEAbAAnACwAJwBJAGQAbABlACcAKQB9ACAAfAAgAFMAbwByAHQALQBPAGIAagBlAGMAdAAgAFAAZQByAGMAZQBuAHQAUAByAG8AYwBlAHMAcwBvAHIAVABpAG0AZQAgAC0ARABlAHMAYwBlAG4AZABpAG4AZwAgAHwAIABTAGUAbABlAGMAdAAtAE8AYgBqAGUAYwB0ACAALQBGAGkAcgBzAHQAIAAxADAAIABAAHsATgA9ACcATgBhAG0AZQAnADsARQA9AHsAJABfAC4ATgBhAG0AZQB9AH0ALABAAHsATgA9ACcAQwBQAFUAJwA7AEUAPQB7AFsAbQBhAHQAaABdADoAOgBSAG8AdQBuAGQAKAAkAF8ALgBQAGUAcgBjAGUAbgB0AFAAcgBvAGMAZQBzAHMAbwByAFQAaQBtAGUALwAkAGMALAAxACkAfQB9ACwAQAB7AE4APQAnAFcAbwByAGsAaQBuAGcAUwBlAHQANgA0ACcAOwBFAD0AewAkAF8ALgBXAG8AcgBrAGkAbgBnAFMAZQB0AFAAcgBpAHYAYQB0AGUAfQB9ACAAfAAgAEMAbwBuAHYAZQByAHQAVABvAC0ASgBzAG8AbgA="]
+            command = "powershell -NoProfile -EncodedCommand JABjAD0AKABHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAEMAbwBtAHAAdQB0AGUAcgBTAHkAcwB0AGUAbQApAC4ATgB1AG0AYgBlAHIATwBmAEwAbwBnAGkAYwBhAGwAUAByAG8AYwBlAHMAcwBvAHIAcwA7ACAARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBQAGUAcgBmAEYAbwByAG0AYQB0AHQAZQBkAEQAYQB0AGEAXwBQAGUAcgBmAFAAcgBvAGMAXwBQAHIAbwBjAGUAcwBzACAAfAAgAFcAaABlAHIAZQAtAE8AYgBqAGUAYwB0ACAAewAkAF8ALgBOAGEAbQBlACAALQBuAG8AdABpAG4AIABAACgAJwBfAFQAbwB0AGEAbAAnACwAJwBJAGQAbABlACcAKQB9ACAAfAAgAFMAbwByAHQALQBPAGIAagBlAGMAdAAgAFAAZQByAGMAZQBuAHQAUAByAG8AYwBlAHMAcwBvAHIAVABpAG0AZQAgAC0ARABlAHMAYwBlAG4AZABpAG4AZwAgAHwAIABTAGUAbABlAGMAdAAtAE8AYgBqAGUAYwB0ACAALQBGAGkAcgBzAHQAIAAxADAAIABAAHsATgA9ACcATgBhAG0AZQAnADsARQA9AHsAJABfAC4ATgBhAG0AZQB9AH0ALABAAHsATgA9ACcAQwBQAFUAJwA7AEUAPQB7AFsAbQBhAHQAaABdADoAOgBSAG8AdQBuAGQAKAAkAF8ALgBQAGUAcgBjAGUAbgB0AFAAcgBvAGMAZQBzAHMAbwByAFQAaQBtAGUALwAkAGMALAAxACkAfQB9ACwAQAB7AE4APQAnAFcAbwByAGsAaQBuAGcAUwBlAHQANgA0ACcAOwBFAD0AewAkAF8ALgBXAG8AcgBrAGkAbgBnAFMAZQB0AFAAcgBpAHYAYQB0AGUAfQB9ACAAfAAgAEMAbwBuAHYAZQByAHQAVABvAC0ASgBzAG8AbgA="
         else:
-            cmd += [target, "ps -eo comm,%cpu,%mem --sort=-%cpu | head -n 11"]
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-            if res.returncode != 0:
-                continue
-            procs = parse_windows_procs(res.stdout) if os_kind == "windows" else parse_linux_ps(res.stdout)
-            anomalies, new_base = detect_anomalies(p["host"], procs, baselines)
-            baselines[p["host"]] = new_base
-            all_anomalies.extend(anomalies)
-            sampled.append(p["host"])
-        except (subprocess.SubprocessError, OSError):
+            command = "ps -eo comm,%cpu,%mem --sort=-%cpu | head -n 11"
+        res = (peer or PEER).run(p["host"], command, user=p.get("user"), port=p.get("port"),
+                                 timeout=20, host_timeout=False)
+        if not res.ok:
             continue
+        procs = parse_windows_procs(res.stdout) if os_kind == "windows" else parse_linux_ps(res.stdout)
+        anomalies, new_base = detect_anomalies(p["host"], procs, baselines)
+        baselines[p["host"]] = new_base
+        all_anomalies.extend(anomalies)
+        sampled.append(p["host"])
     try:
         save_baselines(baselines, baselines_path)
         Path(out_file).parent.mkdir(parents=True, exist_ok=True)
