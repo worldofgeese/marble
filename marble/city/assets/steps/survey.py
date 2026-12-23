@@ -123,12 +123,26 @@ TOKEN = re.compile(r"[A-Za-z0-9_]+")
 SUBWORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 # A count of zero after the word: `failed=0`, `errors: 0`, `failed 0;`, and
 # `Failures during update: 0` (Tdarr, #1196), up to three words before the colon.
-ZERO_AFTER = re.compile(r"(?:\s*[=:]\s*|\s+|(?:\s+[a-z]+){1,3}\s*:\s*)0(?![\w.])")
+# Also `0.0` (openclaw-gateway's `loadFailedCount=0.0`, #399-#402, #456) and a
+# JSON key in an escaped string (omniroute's `\"errorClass\":null`, #614). An
+# empty value, `-`, `None`, `null` or `nil`, counts only after `=` or a colon
+# (blot's `orphanErrors=-`, #45; spacebot's `last_error=None`, #142): after a
+# bare space, `ERROR - msg` is Python's log format and `None of` is a sentence.
+_ZERO = r"0(?:\.0+)?(?![\w.])"
+_EMPTY = r"-(?![\w.-])|(?:None|null|nil)(?![\w.])(?!\s+[a-z])"
+ZERO_AFTER = re.compile(rf"(?:\\?[\"']?\s*[=:]\s*|(?:\s+[a-z]+){{1,3}}\s*:\s*)(?:{_ZERO}|{_EMPTY})"
+                        rf"|\s+{_ZERO}")
 # A word inside a quoted path is part of a file name, not a problem:
 # Tdarr's `File detected, adding to queue:"/media/tv/.../Margin.of.Error.mkv"` (#1202).
 QUOTED_PATH = re.compile(r"\"[^\"\n]*/[^\"\n]*\"|'[^'\n]*/[^'\n]*'")
 FILE_AFTER = re.compile(r"\.(?:html?|log|js|ts|py|json|txt|md|css|ya?ml|toml)\b")
-ZERO_BEFORE = re.compile(r"(?:^|\s)(?:0|no|zero)\s+$", re.I)
+# A zero, `no` or `zero` before the word, also with a `(s)` noun between:
+# marble's `adoption barrier: 0 session(s) failed bead creation` (#109).
+ZERO_BEFORE = re.compile(r"(?:^|\s)(?:0|no|zero)\s+(?:\w+\(s\)\s+)?$", re.I)
+# A word inside a URL is part of an address, not a problem: a scanner's request
+# for `https://homunculi.rocks/error_log` (blot #41, #42). The same regex as
+# STRIP's <url> rule.
+URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
 # The word is the value of a command-line option: `-o LogLevel=ERROR`, `--log-level=error`,
 # also inside another option's value (`-o sftp.args=-o LogLevel=ERROR`).
 OPTION_BEFORE = re.compile(r"(?<![^\s='\"])(?:-{1,2}[\w.-]+=|-\w\s+[\w.-]+=)$")
@@ -154,7 +168,7 @@ STRIP = [(re.compile(p), r) for p, r in [
     (r"\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b", "<ts>"),
     (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "<email>"),
     (r"\"(?:[^\"\\\n]|\\.)*\"|(?<!\w)'(?:[^'\\\n]|\\.)*'(?!\w)|`[^`\n]*`", "<q>"),
-    (r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+", "<url>"),
+    (URL.pattern, "<url>"),
     (r"(?<![\w.<>/-])[\w.~-]*(?:/[\w.%@+~-]+)+/?", "<path>"),
     (r"(?<=[\w.-]=)[^\s,;)\]}<]+", "<v>"),
     (r"(?<=--tag )[^\s,;)\]}<]+", "<v>"),  # restic's --tag: a random id per Zerobyte job
@@ -171,6 +185,7 @@ STRIP = [(re.compile(p), r) for p, r in [
 
 def is_problem(line):
     line = ANSI.sub("", line)  # a coloured level word (`\x1b[31merror`) counts too
+    line = URL.sub("<url>", line)
     line = QUOTED_PATH.sub('""', line)
     for m in TOKEN.finditer(line):
         words = {w.lower() for part in m.group().split("_") for w in SUBWORD.findall(part)}

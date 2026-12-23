@@ -29,6 +29,43 @@ class ProblemLineTest(unittest.TestCase):
                      "sync done errors=4", "ERROR 0x80004005 while opening"):
             self.assertTrue(survey.is_problem(line), line)
 
+    def test_more_zeros_are_not_problems(self):
+        # E5-E7 of the log-pattern triage of 2026-12-23, on lines from the live logs.
+        for line in (
+                # #399-#402, #456: a float zero.
+                "2026-12-23T01:22:28.932+01:00 [gateway] startup trace: plugins.gateway-load."
+                "plugin.active-memory configValidationMs=0.1 loadMs=791.8 loadFailedCount=0.0 "
+                "registerMs=2.6 registerFailedCount=0.0 workersStarted=1",
+                # #45: an empty count.
+                "[23/Dec/2026:06:00:00 +-100] [green/node-a] Git store: blogs=0 swept=0 "
+                "sweepErrors=0 orphanPrefixes=- orphansRemoved=- orphanErrors=- scratchRemoved=0 ms=9",
+                # #142: no last error.
+                "\x1b[2m2026-12-21T06:04:29.197827Z\x1b[0m \x1b[32m INFO\x1b[0m spacebot: "
+                "message=startup warmup pass finishedagent_id=mainstate=Warmbulletin_age_secs="
+                "Some(0)last_error=None",
+                # #614: a JSON key inside an escaped JSON string.
+                '{"level":30,"time":"2026-12-23T10:18:22.176Z","service":"omniroute","module":"sse",'
+                '"tag":"COMBO","msg":"combo trace combo-ccaa5c7b-90b4-4069-8846-e2d64834cebd '
+                'terminal={\\"status\\":200,\\"errorClass\\":null} decisions=7"}',
+                'result {"error": null, "status": "ok"}',
+                # #109: a zero with a noun between.
+                "gc supervisor: adoption barrier: 0 session(s) failed bead creation",
+                # #41, #42: a scanner asks for a file named error_log.
+                "[22/Dec/2026:00:28:17 +-100] [green/node-a] no-request-id 404 0.007 "
+                "https://homunculi.rocks/error_log elu=1.00",
+                "[22/Dec/2026:00:28:17 +-100] [green/node-a] no-request-id https://homunculi.rocks/error_log GET"):
+            self.assertFalse(survey.is_problem(line), line)
+
+    def test_near_zeros_still_count(self):
+        for line in ("loadFailedCount=0.5", "registerFailedCount=1.0", "errors=-1",
+                     "2026-12-23 10:00:00,123 - app - ERROR - Database connection lost",
+                     "ERROR None of the upstream providers answered",
+                     "Error: null pointer dereference in worker", "failed None",
+                     "3 session(s) failed bead creation",
+                     "request to https://api.example.com/v1 failed: timeout",
+                     "GET <url> error 502"):
+            self.assertTrue(survey.is_problem(line), line)
+
     def test_a_word_in_a_quoted_path_is_not_a_problem(self):
         line = ('[INFO] Tdarr_Server - tv_lib: File detected, adding to queue:'
                 '"/media/tv/Alone/Season 4/Alone.-.S04E03.-.Margin.of.Error.WEBDL-1080p.mkv"')
