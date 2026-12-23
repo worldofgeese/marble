@@ -751,6 +751,25 @@ class RehearsalExclusionTest(StubRehearsal):
         for volume, rel in (("home", ".gc/events.jsonl"), ("work", "city/.gc/events.jsonl")):
             self.assertEqual((root / "to" / volume / rel).read_text(), '{"seq":1}\n')
 
+    def test_a_live_state_folder_change_is_tolerated(self):
+        # Pass gcg-592897: "tar: ./state: file changed as we read it" failed the
+        # ship as hard. The controllers replace their state files by rename.
+        for rel in ("state", "state/stall-watch.json"):
+            with self.subTest(rel=rel):
+                root = self.tree()
+                path = root / "from" / "work" / "state" / "stall-watch.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}")
+                proc, _ = self.rehearsal(tar_root=root, changing_noms="./" + rel)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines()[0], "ok copied the factory's volumes")
+    def test_a_name_like_state_is_still_hard(self):
+        root = self.tree()
+        path = root / "from" / "work" / "statement" / "x"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        proc, _ = self.rehearsal(tar_root=root, changing_noms="./statement/x")
+        self.assertEqual(proc.stdout, LIVE_CHANGE)
     def test_other_live_gc_file_change_is_still_hard(self):
         # Only the event logs are tolerated: a similar name is not.
         for volume, rel in (("work", "city/.gc/events.jsonl.lock"), ("home", ".gc/supervisor.toml"),
