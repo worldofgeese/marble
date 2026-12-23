@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
 CITY = str(Path(__file__).resolve().parents[2])
@@ -1448,6 +1449,38 @@ class TestRestoreLine(unittest.TestCase):
         body = next(c[0][1] for c in mail.call_args_list if c[0][0].startswith("Report for"))
         self.assertIn("Restore test: ok, 7 dumps restored on 2026-12-01 09:06 UTC", body)
 
+
+class FailingNoticeTest(unittest.TestCase):
+    """failing_notice is pure: the verdict alone picks the Notice."""
+    def call(self, **kw):
+        args = dict(fails=[], loud=[], loud_before=False, previous_causes=None, again=False,
+                    was_failing=False, stalled=None, unanswered=None)
+        args.update(kw)
+        return report.failing_notice(**args)
+    def test_a_clean_pass_after_clean_passes_says_nothing(self):
+        self.assertIsNone(self.call())
+    def test_a_clean_pass_after_failures_says_they_work_again(self):
+        subject, _, loud, what = self.call(was_failing=True)
+        self.assertEqual((subject, loud, what), ("passes work again", False, "works-again Notice"))
+    def test_a_stalled_clean_pass_is_not_working_again(self):
+        self.assertIsNone(self.call(was_failing=True, stalled="plan"))
+    def test_a_first_loud_failure_says_passes_are_failing(self):
+        with mock.patch.object(report, "failing_notice_due", return_value=True):
+            subject, _, loud, _ = self.call(fails=["x failed"], loud=["x failed"])
+        self.assertEqual((subject, loud), ("passes are failing", True))
+    def test_a_new_reason_and_a_repeat_are_told_apart(self):
+        with mock.patch.object(report, "failing_notice_due", return_value=True):
+            self.assertEqual(self.call(fails=["x"], loud=["x"], loud_before=True)[0],
+                             "passes fail for a new reason")
+            self.assertEqual(self.call(fails=["x"], loud=["x"], loud_before=True, again=True)[0],
+                             "a retried failure repeated")
+class DeployLinesTest(unittest.TestCase):
+    def test_a_skip_is_listed_and_changes_nothing(self):
+        steps = [{"id": "s1", "notes": "another agent claimed x.service",
+                  "metadata": {"marble.step": "deploy", "marble.result": "skipped", "marble.change": "c1"}}]
+        with mock.patch.object(report, "change_plans", return_value={}):
+            lines, changed, broken = report.deploy_lines(steps)
+        self.assertEqual((lines, changed, broken), (["- Not deployed: another agent claimed x.service"], False, []))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

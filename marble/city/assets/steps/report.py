@@ -830,10 +830,9 @@ def request_failures(steps, fails):
     return failures
 
 
-def main():
-    root = bd_json("show", PASS)[0]
-    root_meta = root.get("metadata") or {}
-    steps = bd_json("list", "--all", "--metadata-field", f"gc.root_bead_id={PASS}", "--limit", "0")
+def deploy_lines(steps):
+    """(the Report's change lines, whether the pass changed anything, the
+    applied changes whose undo broke as (cid, title, note))."""
     # A retry control bead copies its attempt's marble.result but not its notes:
     # listed beside the attempt it printed '- Not deployed: None' (bead
     # home-manager-832c.12.19, pass ma-73d6k). The attempt speaks for it.
@@ -876,6 +875,12 @@ def main():
         if line:
             lines.append(line)
             lines.extend(plan_lines(plan_of.get(m.get("marble.change"))))
+    return lines, changed, broken_undoes
+
+
+def pass_inputs():
+    """(the claims context left alone, the log-pattern issues survey opened);
+    each empty when its file is missing or broken."""
     try:
         claims = json.loads((PASS_DIR / "context.json").read_text())["claims"]
     except (OSError, ValueError, KeyError):
@@ -884,6 +889,89 @@ def main():
         opened = json.loads((PASS_DIR / "survey" / "opened.json").read_text())
     except (OSError, ValueError):
         opened = []
+    return claims, opened
+
+
+def report_body(root_meta, steps, lines, fails, request, unanswered, stalled, no_model,
+                recovered, claims, opened, self_filed):
+    """The Report's lines, in their order: the pass, the request, the changes,
+    what failed, then each section that has something to say."""
+    body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
+    if no_model:
+        body += [no_model, ""]
+    if request:
+        title = request_title()
+        where = ("a marble-self bead in the city store" if intake.is_bead(request)
+                 else f"{FORGEJO_WEB}/{REPO}/issues/{request}")
+        body += [f"Request {intake.name(request)}{', ' + title if title else ''}: {where}"
+                 + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
+    body += ["Changes:"] + (lines or ["- none"])
+    if fails:
+        body += ["", "Failed: " + sentences(fails)]
+    served = served_line(PASS_DIR)
+    if served:
+        body += ["", served]
+    ranked = ranking_line(PASS_DIR, latest=True)
+    if ranked:
+        body += ["", ranked]
+    preexisting = preexisting_line(steps)
+    if preexisting:
+        body += ["", preexisting]
+    if stalled:
+        body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
+    if recovered:
+        body += ["", recovered]
+    if claims["files"] or claims["units"]:
+        body += ["", "Left alone as another agent's claim: "
+                 + " and ".join(filter(None, [("files " if claims["files"] else "") + ", ".join(claims["files"]),
+                                              ("units " if claims["units"] else "") + ", ".join(claims["units"])]))
+                 + "."]
+    if opened:
+        body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
+    if self_filed:
+        body += ["", self_filed]
+    upd = updates_lines(PASS_DIR)
+    if upd:
+        body += [""] + upd
+    held = holds_lines(PASS_DIR)
+    if held:
+        body += [""] + held
+    warned = freshness_warning_lines(PASS_DIR)
+    if warned:
+        body += [""] + warned
+    body += ["", restore_line()]
+    body += [""] + host_lines(PASS_DIR)
+    body += [""] + mother_lines(PASS_DIR)
+    body += [""] + paphos_lines(PASS_DIR)
+    body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
+    return body
+
+
+def failing_notice(fails, loud, loud_before, previous_causes, again, was_failing, stalled, unanswered):
+    """(subject, text, loud, what it is) of the Notice this pass's verdict calls
+    for, or None. Pure: main sends it."""
+    if failing_notice_due(loud, loud_before, previous_causes):
+        if loud_before and again:
+            return ("a retried failure repeated", f"Pass {PASS} failed again, and a failure that was quiet "
+                    "in the previous pass of its kind came back. " + sentences(fails) + f" {RUN_PAGE}",
+                    True, "failing Notice")
+        if loud_before:
+            return ("passes fail for a new reason", f"Pass {PASS} failed, and not for the previous pass's "
+                    "reasons. " + sentences(fails) + f" {RUN_PAGE}", True, "failing Notice")
+        return ("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}",
+                True, "failing Notice")
+    if not fails and was_failing and not stalled and not unanswered:
+        return ("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", False,
+                "works-again Notice")
+    return None
+
+
+def main():
+    root = bd_json("show", PASS)[0]
+    root_meta = root.get("metadata") or {}
+    steps = bd_json("list", "--all", "--metadata-field", f"gc.root_bead_id={PASS}", "--limit", "0")
+    lines, changed, broken_undoes = deploy_lines(steps)
+    claims, opened = pass_inputs()
     self_filed = self_filed_line(PASS)
     fails = failing(root_meta, steps)
     recovered = quota_recovery_line(root_meta)
@@ -897,54 +985,8 @@ def main():
     sent = []
     no_model = no_model_line(root_meta, steps)
     if changed or request or fails or no_model:
-        body = [f"Pass {PASS} on {root_meta.get('marble.model', 'no model')}: {RUN_PAGE}", ""]
-        if no_model:
-            body += [no_model, ""]
-        if request:
-            title = request_title()
-            where = ("a marble-self bead in the city store" if intake.is_bead(request)
-                     else f"{FORGEJO_WEB}/{REPO}/issues/{request}")
-            body += [f"Request {intake.name(request)}{', ' + title if title else ''}: {where}"
-                     + (f" ({unanswered}; it runs again)." if unanswered else ", answered and closed."), ""]
-        body += ["Changes:"] + (lines or ["- none"])
-        if fails:
-            body += ["", "Failed: " + sentences(fails)]
-        served = served_line(PASS_DIR)
-        if served:
-            body += ["", served]
-        ranked = ranking_line(PASS_DIR, latest=True)
-        if ranked:
-            body += ["", ranked]
-        preexisting = preexisting_line(steps)
-        if preexisting:
-            body += ["", preexisting]
-        if stalled:
-            body += ["", f"The model stopped answering in {stalled}. The pass did no more model work."]
-        if recovered:
-            body += ["", recovered]
-        if claims["files"] or claims["units"]:
-            body += ["", "Left alone as another agent's claim: "
-                     + " and ".join(filter(None, [("files " if claims["files"] else "") + ", ".join(claims["files"]),
-                                                  ("units " if claims["units"] else "") + ", ".join(claims["units"])]))
-                     + "."]
-        if opened:
-            body += ["", "New log patterns: " + ", ".join(f"{FORGEJO_WEB}/{REPO}/issues/{n}" for n in opened) + "."]
-        if self_filed:
-            body += ["", self_filed]
-        upd = updates_lines(PASS_DIR)
-        if upd:
-            body += [""] + upd
-        held = holds_lines(PASS_DIR)
-        if held:
-            body += [""] + held
-        warned = freshness_warning_lines(PASS_DIR)
-        if warned:
-            body += [""] + warned
-        body += ["", restore_line()]
-        body += [""] + host_lines(PASS_DIR)
-        body += [""] + mother_lines(PASS_DIR)
-        body += [""] + paphos_lines(PASS_DIR)
-        body += ["", "Upstream issues and PRs: none."] + limits_lines(PASS_DIR) + [guard_files_line(PASS)]
+        body = report_body(root_meta, steps, lines, fails, request, unanswered, stalled, no_model,
+                           recovered, claims, opened, self_filed)
         mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",
              "\n".join(body), loud=False)
         sent.append("Report")
@@ -970,19 +1012,12 @@ def main():
     new = set(causes(loud)) - set(previous_causes or [])
     again = bool(repeated) and bool(new) and new <= set(causes(failing(
         root_meta, [s for s in steps if (s.get("metadata") or {}).get("marble.step") in repeated])))
-    if failing_notice_due(loud, loud_before, previous_causes):
-        if loud_before and again:
-            mail("a retried failure repeated", f"Pass {PASS} failed again, and a failure that was quiet "
-                 "in the previous pass of its kind came back. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
-        elif loud_before:
-            mail("passes fail for a new reason", f"Pass {PASS} failed, and not for the previous pass's "
-                 "reasons. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
-        else:
-            mail("passes are failing", f"Pass {PASS} failed. " + sentences(fails) + f" {RUN_PAGE}", loud=True)
-        sent.append("failing Notice")
-    elif not fails and was_failing and not stalled and not unanswered:
-        mail("passes work again", f"Pass {PASS} ran cleanly after failed passes. {RUN_PAGE}", loud=False)
-        sent.append("works-again Notice")
+    notice = failing_notice(fails, loud, loud_before, previous_causes, again, was_failing, stalled,
+                            unanswered)
+    if notice:
+        subject, text, is_loud, what = notice
+        mail(subject, text, loud=is_loud)
+        sent.append(what)
     summary = (f"{len([l for l in lines if l.startswith('- ') and not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
                + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
