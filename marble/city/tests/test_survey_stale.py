@@ -105,7 +105,7 @@ def run_main(root, client, current_ids, dry_run=False):
          mock.patch.object(survey, "PASS_DIR", root / CURRENT), \
          mock.patch.object(survey, "DRY_RUN", dry_run), \
          mock.patch.object(survey, "capture",
-                           lambda logs_dir: ([{"Names": ["c1"]}], [])), \
+                           lambda logs_dir, since: ([{"Names": ["c1"]}], [])), \
          mock.patch.object(survey, "survey",
                            lambda logs_dir, containers: (list(current_ids), {})), \
          mock.patch.object(survey, "survey_mother",

@@ -3,7 +3,8 @@
 orders and pass formulas"; built in issue #30).
 
 Over SSH, capture the logs of every container on loving-kypris into the pass
-directory, count the error, warning, fatal, failure and deprecation lines,
+directory, from the previous survey's capture time on (capture_since), count
+the error, warning, fatal, failure and deprecation lines,
 and group them into patterns. A pattern is such a line with its variable
 parts stripped: numbers, UUIDs, timestamps, hashes, long tokens, the
 factory's bead ids, e-mail addresses, URLs, paths, quoted strings and the
@@ -87,17 +88,32 @@ START = clock()
 VERSION = "v1"
 MARKER = re.compile(r"<!-- marble-pattern: (v\d+:[0-9a-f]{16}) -->")
 
+# The capture reads each log from the previous survey's capture time on (E1 in
+# the log-pattern triage of 2026-12-23). It used to read whole logs, so a line
+# logged once when a container started counted as seen on every pass while the
+# container lived, and its issue never closed (#1118, #1140, #794 and about 25
+# more). The host writes its clock before the first `podman logs`, so a line
+# logged during one capture is read again by the next one, never missed.
 CAPTURE = r"""
 set -eu
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
+date -u +%s </dev/null > "$d/capture.time"
 podman ps -a --format json </dev/null > "$d/containers.json"
 df -P -k /boot </dev/null > "$d/boot.df" 2>/dev/null || rm -f "$d/boot.df"
 podman ps -a --format '{{.Names}}' </dev/null | while IFS= read -r n; do
-  podman logs "$n" </dev/null > "$d/$n.log" 2>&1 || echo "podman logs failed: $n" >&2
+  podman logs --since "$SINCE" "$n" </dev/null > "$d/$n.log" 2>&1 || echo "podman logs failed: $n" >&2
 done
 tar -C "$d" -cf - .
 """
+CAPTURE_TIME = "capture.time"  # the host's clock at the capture, in the capture
+CAPTURE_RECORD = "capture.json"  # survey/capture.json, kept beside patterns.json
+# With no earlier capture time (the first pass, or one from before E1), read a
+# day and an hour: the usual longest gap between passes, plus a margin.
+SINCE_FALLBACK = "25h"
+# A long gap (Marble stopped for a week) reads at most three days, so the
+# capture stays inside its 200 s budget.
+SINCE_MAX_HOURS = 72
 
 KEYWORDS = {"err", "error", "errors", "errored", "warn", "warning", "warnings", "fatal",
             "fail", "failed", "failing", "failure", "failures",
@@ -179,16 +195,65 @@ def pattern_id(container, pattern):
     return f"{VERSION}:{digest[:16]}"
 
 
-def capture(logs_dir):
-    proc = host(CAPTURE, timeout=200)
+def capture_since(passes_dir, now=None):
+    """podman's --since for this pass: the capture time of the previous pass that
+    surveyed, or SINCE_FALLBACK.
+
+    The previous pass is the newest patterns.json, the same file pass_history
+    reads, so the logs between two passes that left a pattern list are read by
+    exactly one of them. A pass that captured but left no pattern list is not
+    history, and its time is not used. A time more than SINCE_MAX_HOURS ago, or
+    one in the future, gives the cap or the fallback instead."""
+    now = time.time() if now is None else now
+    newest = None
+    for path in passes_dir.glob("*/survey/patterns.json"):
+        if path.parent.parent.name == PASS_DIR.name:
+            continue
+        try:
+            at = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or at > newest[0]:
+            newest = (at, path)
+    if newest is None:
+        return SINCE_FALLBACK
+    try:
+        started = json.loads((newest[1].parent / CAPTURE_RECORD).read_text())["started"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return SINCE_FALLBACK
+    if not isinstance(started, int) or isinstance(started, bool) or started > now:
+        return SINCE_FALLBACK
+    if started < now - SINCE_MAX_HOURS * 3600:
+        return f"{SINCE_MAX_HOURS}h"
+    return str(started)
+
+
+def capture(logs_dir, since=SINCE_FALLBACK):
+    if not re.fullmatch(r"\d+h?", since):  # it goes into a shell script
+        raise ValueError(f"bad --since value: {since!r}")
+    proc = host(f"SINCE={since}\n{CAPTURE}", timeout=200)
     if proc.returncode != 0:
         raise RuntimeError(f"log capture over SSH failed (exit {proc.returncode}): "
                            f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
     logs_dir.mkdir(parents=True, exist_ok=True)
     extract_redacted(proc.stdout, logs_dir)
+    record_capture(logs_dir, since)
     warnings = proc.stderr.decode(errors="replace").strip().splitlines()
     containers = json.loads((logs_dir / "containers.json").read_text())
     return containers, [w for w in warnings if w.startswith("podman logs failed")]
+
+
+def record_capture(logs_dir, since):
+    """survey/capture.json: the host's clock at this capture, for the next
+    pass's capture_since. The logs directory is pruned after KEEP_CAPTURES
+    passes; this record stays with the pass's patterns.json. No record when the
+    capture carries no time: the next pass then reads SINCE_FALLBACK."""
+    try:
+        started = int((logs_dir / CAPTURE_TIME).read_text().strip())
+    except (OSError, ValueError):
+        return
+    (logs_dir.parent / CAPTURE_RECORD).write_text(
+        json.dumps({"started": started, "since": since}) + "\n")
 
 
 def extract_redacted(tar_bytes, logs_dir):
@@ -668,7 +733,8 @@ def issue_for(p):
 def main():
     logs_dir = PASS_DIR / "survey" / "logs"
     try:
-        containers, warnings = capture(logs_dir)
+        since = capture_since(PASS_DIR.parent)
+        containers, warnings = capture(logs_dir, since)
     except Exception as e:
         done("fail", f"Survey failed: {e}")
     patterns, lines = survey(logs_dir, containers)
@@ -745,8 +811,8 @@ def main():
 
     size = sum(f.stat().st_size for f in logs_dir.glob("*.log"))
     summary = [
-        f"Captured the logs of {len(containers)} containers ({size / 1e6:.1f} MB) "
-        f"in {PASS_DIR}/survey.",
+        f"Captured the logs of {len(containers)} containers since {since} "
+        f"({size / 1e6:.1f} MB) in {PASS_DIR}/survey.",
         f"{sum(lines.values())} problem lines in {len(lines)} containers, "
         f"{len(patterns)} patterns, {len(opened)} of them new.",
     ]
