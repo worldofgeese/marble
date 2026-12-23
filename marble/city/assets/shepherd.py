@@ -31,6 +31,7 @@ from marble_core.adapters.state_repo import (  # noqa: E402
 import workflows as wf
 from workflows import CITY, run
 from marble_core.adapters.gc_mail import GcMailNotifier  # noqa: E402
+from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
 from marble_core.ports.notify import Notice  # noqa: E402
 
 AGENT = "shepherd"
@@ -72,6 +73,8 @@ TOPGRADE_TAIL = 12  # lines of a failed topgrade's output in the digest
 RESERVE = 3200  # header, owner-keep and earlier rounds
 HISTORY_CHARS = 2000
 SSH_TIMEOUT = 30
+# Reads on the hosts: BatchMode, the order's deadline, timeout(1) on the host.
+PEER = SshPeerAdapter(connect_timeout=10, budget=lambda timeout: wf.budget(timeout))
 STARTED, REASON, MODEL, WAITS = ("marble.round_started", "marble.round_reason",
                                  "marble.model", "marble.round_waits")
 FAILOVER = "marble.failover_session"
@@ -166,10 +169,21 @@ def started_at(bead):
     return parse((bead.get("metadata") or {}).get(STARTED)) or parse(bead.get("created_at"))
 
 
+def ssh(alias, *words, timeout=SSH_TIMEOUT):
+    """stdout of words run on alias through PEER. Raises
+    subprocess.CalledProcessError when the command fails, runs out of time or
+    cannot reach alias, as run("ssh", ...) did."""
+    command = " ".join(words)
+    res = PEER.run(alias, command, timeout=timeout)
+    if not res.ok:
+        raise subprocess.CalledProcessError(res.rc, ["ssh", alias, command], res.stdout, res.stderr)
+    return res.stdout
+
+
 def host_boot(now):
     """When loving-kypris last booted (the nightly update reboots it), or None."""
     try:
-        up = float(run("ssh", "host", "cat", "/proc/uptime", timeout=SSH_TIMEOUT).split()[0])
+        up = float(ssh("host", "cat", "/proc/uptime").split()[0])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
     return now - timedelta(seconds=up)
@@ -247,8 +261,7 @@ def failures(since, now):
                          + (f": {str(bead.get('close_reason'))[:160]}" if bead.get("close_reason") else ""))
     for alias, scope in (("host", "--user"), ("host", "--system"), ("mother", "--system"), ("paphos", "--system")):
         try:
-            failed = run("ssh", alias, "systemctl", scope, "--failed", "--no-legend", "--plain",
-                         timeout=SSH_TIMEOUT).split("\n")
+            failed = ssh(alias, "systemctl", scope, "--failed", "--no-legend", "--plain").split("\n")
         except (OSError, subprocess.SubprocessError):
             lines.append(f"- {alias} {scope}: could not list failed units")
             continue
@@ -311,7 +324,7 @@ def recurring(week):
 
 
 def error_counts(since):
-    out = run("ssh", "host", "journalctl", "--user", "-p", "err", "--since", since, "-o", "json",
+    out = ssh("host", "journalctl", "--user", "-p", "err", "--since", since, "-o", "json",
               "--output-fields=_SYSTEMD_USER_UNIT,SYSLOG_IDENTIFIER", "--no-pager", timeout=60)
     counts = {}
     for raw in out.splitlines():

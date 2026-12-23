@@ -16,6 +16,8 @@ CITY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CITY / "assets"))
 sys.dont_write_bytecode = True
 import shepherd as sh  # noqa: E402
+from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
+from marble_core.ports.shell import CommandResult  # noqa: E402
 
 NOW = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
 
@@ -90,6 +92,20 @@ class FakeGc:
         return ""
 
 
+class GcPeer:
+    """sh.PEER for a FakeGc: a remote command is answered by the fake as the
+    words of `ssh <alias> <command>`, a CalledProcessError as its exit status."""
+
+    def __init__(self, fake):
+        self.fake = fake
+
+    def run(self, target, command, *, timeout=30, **_):
+        try:
+            return CommandResult(0, self.fake("ssh", target, *command.split(), timeout=timeout), "")
+        except subprocess.CalledProcessError as e:
+            return CommandResult(e.returncode, "", e.stderr or "")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -123,9 +139,10 @@ class Base(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def gc(self, fake):
-        p = mock.patch.object(sh, "run", fake)
-        p.start()
-        self.addCleanup(p.stop)
+        for name, value in (("run", fake), ("PEER", GcPeer(fake))):
+            p = mock.patch.object(sh, name, value)
+            p.start()
+            self.addCleanup(p.stop)
         return fake
 
 
@@ -366,6 +383,33 @@ if __name__ == "__main__":
 
 
 
+class HostReadsTest(unittest.TestCase):
+    """The shepherd's reads on the hosts go through the ssh adapter, so an
+    unreachable or slow host is told apart and the command ends on the host too."""
+
+    def test_an_unreachable_host_is_reported_and_the_rest_still_read(self):
+        peer = FakeRemotePeer(
+            {("mother", "systemctl --system --failed --no-legend --plain"):
+             CommandResult(255, "", "ssh: connect to host mother port 2235: No route to host")},
+            default=CommandResult(0, "", ""))
+        gc = lambda *a, timeout=None: "[]" if a[:3] == ("gc", "bd", "list") else ""  # noqa: E731
+        with mock.patch.object(sh, "run", side_effect=gc), mock.patch.object(sh, "PEER", peer):
+            text, _ = sh.failures(NOW - timedelta(hours=1), NOW)
+        self.assertIn("- mother --system: could not list failed units", text)
+        self.assertEqual([t for t, _ in peer.calls], ["host", "host", "mother", "paphos"])
+        self.assertEqual({o["timeout"] for o in peer.options}, {sh.SSH_TIMEOUT})
+
+    def test_a_host_timeout_leaves_no_boot_time(self):
+        peer = FakeRemotePeer(default=CommandResult(124, "", ""))
+        with mock.patch.object(sh, "PEER", peer):
+            self.assertIsNone(sh.host_boot(NOW))
+        self.assertEqual(peer.calls, [("host", "cat /proc/uptime")])
+
+    def test_the_adapter_keeps_the_orders_deadline(self):
+        with mock.patch.object(sh.wf, "budget", return_value=4.0):
+            self.assertEqual(sh.PEER._budget(30), 4.0)
+
+
 class FailuresStaySeenTest(unittest.TestCase):
     """2026-12-21: rounds took a fault agent's made-up "explained" as settled
     while the mother checkpoint stayed failed, and nobody fixed the cause of
@@ -377,10 +421,10 @@ class FailuresStaySeenTest(unittest.TestCase):
                 return week if "168h" in args else ""
             if args[:3] == ("gc", "bd", "list"):
                 return json.dumps(beads)
-            if args[0] == "ssh":
-                return failed if (args[1], args[3]) == ("host", "--user") else ""
             return ""
-        with mock.patch.object(sh, "run", side_effect=fake):
+        peer = FakeRemotePeer({("host", "systemctl --user --failed --no-legend --plain"):
+                               CommandResult(0, failed, "")})
+        with mock.patch.object(sh, "run", side_effect=fake), mock.patch.object(sh, "PEER", peer):
             return sh.failures(NOW - timedelta(hours=1), NOW)
 
     def test_a_unit_still_failing_after_explained_is_flagged(self):
