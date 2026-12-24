@@ -35,6 +35,7 @@ upstream drops it the pack empties and the import can go.
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -98,6 +99,33 @@ def write(upstream_dir, pack=PACK, pack_toml=None):
     return sorted(files)
 
 
+def cached_formulas(commit, cache=CACHE):
+    """The gascity/formulas folder of the cached gascity-packs checkout at
+    commit, or None. `gc import upgrade` fetches the pin into the cache."""
+    for repo in sorted(Path(cache).glob("*")):
+        formulas = repo / "gascity" / "formulas"
+        if not formulas.is_dir():
+            continue
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True)
+        if head.returncode == 0 and head.stdout.strip() == commit:
+            return formulas
+    return None
+
+
+def refresh(pack=PACK, pack_toml=None, cache=CACHE):
+    """Regenerate the copies from the cached checkout of the gc pin, the step
+    factory-packs takes after it moves the pin. Raises when the pin is not a
+    sha: pin or its checkout is not in the cache."""
+    _, version = gc_pin(pack_toml)
+    if not version.startswith("sha:"):
+        raise ValueError(f"the gc pack pin {version} is not a sha: pin")
+    formulas = cached_formulas(version[4:], cache)
+    if formulas is None:
+        raise FileNotFoundError(f"no cached gascity-packs checkout at {version[4:12]} in {cache}")
+    return write(formulas, pack, pack_toml)
+
+
 def find_upstream(name, digest, cache=CACHE):
     """The cached upstream file of this name with this sha256, if any."""
     for path in cache.glob(f"*/gascity/formulas/{name}*.toml"):
@@ -138,8 +166,16 @@ def main(argv):
         names = write(argv[1])
         print(f"wrote {len(names)} formula copy(ies) to {PACK / 'formulas'}")
         return 0
+    if argv == ["--refresh"]:
+        try:
+            names = refresh()
+        except (OSError, ValueError) as exc:
+            print(f"gc-formula-requires: cannot refresh the formula copies: {exc}", file=sys.stderr)
+            return 1
+        print(f"wrote {len(names)} formula copy(ies) to {PACK / 'formulas'} from the gc pin")
+        return 0
     if argv:
-        print("usage: gc-formula-requires.py [--write UPSTREAM_FORMULAS_DIR]", file=sys.stderr)
+        print("usage: gc-formula-requires.py [--write UPSTREAM_FORMULAS_DIR | --refresh]", file=sys.stderr)
         return 2
     try:
         problems, notes = check()

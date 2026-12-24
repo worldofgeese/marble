@@ -154,6 +154,7 @@ class StepCase(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GC_SCRIPT_BEAD_METADATA_MARBLE_KIND": kind}), \
                 mock.patch.object(factory_packs, "upstream_head", side_effect=upstream), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
+                mock.patch.object(factory_packs, "refresh_copies", side_effect=lambda work: self.events.append("refresh") or []), \
                 mock.patch.object(factory_packs, "git", side_effect=git), \
                 mock.patch.object(factory_packs.deploy, "deploy", side_effect=deployer), \
                 mock.patch.object(factory_packs.deploy, "live_claims", side_effect=claimer):
@@ -308,14 +309,48 @@ class NativeBinaryTest(StepCase):
                 factory_packs.import_upgrade(self.clone / "marble/city")
 
 
+class RefreshCopiesTest(unittest.TestCase):
+    """refresh_copies runs the work tree's own gc-formula-requires.py --refresh."""
+
+    def work(self, body):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = Path(tmp.name)
+        script = work / "marble" / "city" / "assets" / "gc-formula-requires.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import sys\n" + body)
+        return work
+
+    def test_it_runs_the_work_trees_script(self):
+        work = self.work("print(sys.argv[1:])\n")
+        self.assertEqual(factory_packs.refresh_copies(work), "['--refresh']")
+
+    def test_a_failed_refresh_raises(self):
+        work = self.work("print('no cached checkout', file=sys.stderr); sys.exit(1)\n")
+        with self.assertRaisesRegex(RuntimeError, "no cached checkout"):
+            factory_packs.refresh_copies(work)
+
+
 class CommitTest(StepCase):
+    def test_the_gc_formula_copies_follow_the_moved_pin(self):
+        # The pre-update pass of 2026-12-23 moved the gc pin and left the
+        # copies on the old one, so gc doctor warned "regenerate with --write".
+        (self.clone / factory_packs.COPIES).mkdir(parents=True, exist_ok=True)
+        result = self.run_step()
+        self.assertEqual(result.outcome, "pass", result.summary)
+        add = [args for _, args in self.git_calls if args[0] == "add"]
+        commit = [args for _, args in self.git_calls if args[0] == "commit"]
+        self.assertIn(factory_packs.COPIES, add[0])
+        self.assertIn(factory_packs.COPIES, commit[0])
+        self.assertLess(self.events.index("refresh"), self.events.index("git add"))
+
     def test_commit_is_pushed_and_the_city_files_are_applied(self):
         result = self.run_step()
         add = [args for _, args in self.git_calls if args[0] == "add"]
         commit = [args for _, args in self.git_calls if args[0] == "commit"]
         self.assertEqual(len(add), 1)
         self.assertEqual(len(commit), 1)
-        self.assertEqual(list(add[0]), ["add", "--", *factory_packs.COMMIT_FILES])
+        self.assertEqual(list(add[0]), ["add", "-A", "--", *factory_packs.COMMIT_FILES, *factory_packs.copies(self.clone)])
         args = commit[0]
         self.assertEqual(args[:2], ("commit", "-q"))
         self.assertIn(f"Marble-Change: {factory_packs.PASS}/factory-packs", args)
@@ -343,7 +378,7 @@ class RecoveryTest(StepCase):
                 expected = []
                 if committed:
                     expected.append(("reset", "-q", "--soft", "HEAD~1"))
-                expected.append(("reset", "-q", "--", *factory_packs.COMMIT_FILES))
+                expected.append(("reset", "-q", "--", *factory_packs.COMMIT_FILES, *factory_packs.copies(factory_packs.CLONE)))
                 self.assertEqual(self.reset_calls, expected)
                 self.assertEqual(self.push_calls, [] if fail_on != "push" else [("push", "-q", "origin", "HEAD:main")])
                 self.assertEqual(self.deploy_calls, [])
@@ -402,6 +437,7 @@ class PushedThenDeployFailsTest(StepCase):
                                   side_effect=lambda repo: NEW_GC if repo == factory_packs.SOURCES["gascity"]
                                   else NEW_PACKS), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
+                mock.patch.object(factory_packs, "refresh_copies", side_effect=lambda work: []), \
                 mock.patch.object(factory_packs.deploy, "deploy", return_value="city-apply.sh failed"), \
                 mock.patch.object(factory_packs.deploy, "live_claims", return_value=(set(), set())):
             with self.assertRaises(StubbedDone) as caught:
@@ -436,6 +472,7 @@ class PushedThenDeployFailsTest(StepCase):
                                   side_effect=lambda repo: NEW_GC if repo == factory_packs.SOURCES["gascity"]
                                   else NEW_PACKS), \
                 mock.patch.object(factory_packs, "import_upgrade", side_effect=upgrade), \
+                mock.patch.object(factory_packs, "refresh_copies", side_effect=lambda work: []), \
                 mock.patch.object(factory_packs.deploy, "city_apply",
                                   side_effect=lambda source, sha: applied.append((str(source), sha))
                                   or "city-apply.sh failed"), \

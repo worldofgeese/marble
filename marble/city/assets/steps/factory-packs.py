@@ -56,6 +56,15 @@ PINS = {
     "marble/city/city.toml": ("gascity-packs", "gascity-packs", "gascity-packs"),
 }
 COMMIT_FILES = (*PINS, "marble/city/packs.lock")
+# The gc pack's formula copies (assets/gc-formula-requires.py) follow the gc
+# pin: a pin moved without them made gc doctor warn "the copies were made from"
+# the old pin after the pre-update pass of 2026-12-23.
+COPIES = "marble/city/packs/gc-formula-requires"
+
+
+def copies(clone):
+    """[COPIES] when clone has the copies pack, else []."""
+    return [COPIES] if (Path(clone) / COPIES).is_dir() else []
 NET_TIMEOUT = 60
 GC_TIMEOUT = 120
 GIT_TIMEOUT = 120
@@ -112,6 +121,17 @@ def import_upgrade(city):
     return proc.stdout.strip()
 
 
+def refresh_copies(work):
+    """Regenerate the gc formula copies in work for its new gc pin: work's own
+    gc-formula-requires.py --refresh, so the copies match work's pack.toml."""
+    script = work / "marble" / "city" / "assets" / "gc-formula-requires.py"
+    r = subprocess.run([sys.executable, str(script), "--refresh"], cwd=work,
+                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"gc-formula-requires.py --refresh: {(r.stderr or r.stdout).strip()}")
+    return r.stdout.strip()
+
+
 def git(clone, *args):
     """git in clone; a failure raises GitError, a RuntimeError."""
     return Git(clone, timeout=GIT_TIMEOUT).run(*args).strip()
@@ -121,7 +141,7 @@ def preflight():
     """Keep the commit to the three pack files and to the published base."""
     git(CLONE, "fetch", "-q", "origin")
     dirty = git(CLONE, "status", "--porcelain=v1", "--untracked-files=all",
-                "--", *COMMIT_FILES).splitlines()
+                "--", *COMMIT_FILES, *copies(CLONE)).splitlines()
     if dirty:
         raise RuntimeError("the clone has uncommitted changes in "
                            + ", ".join(dirty) + "; refusing to overwrite them")
@@ -144,7 +164,10 @@ def rollback(original, committed):
     try:
         if committed:
             git(CLONE, "reset", "-q", "--soft", "HEAD~1")
-        git(CLONE, "reset", "-q", "--", *COMMIT_FILES)
+        git(CLONE, "reset", "-q", "--", *COMMIT_FILES, *copies(CLONE))
+        for rel in copies(CLONE):
+            git(CLONE, "checkout", "-q", "HEAD", "--", rel)
+            git(CLONE, "clean", "-fdq", "--", rel)
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         problems.append(f"the git reset failed: {e}")
     for rel, data in original.items():
@@ -261,9 +284,11 @@ def main():
                 for path, new in edits:
                     path.write_text(new)
                 import_upgrade(work / "marble" / "city")
-                git(work, "add", "--", *COMMIT_FILES)
+                if copies(work):
+                    refresh_copies(work)
+                git(work, "add", "-A", "--", *COMMIT_FILES, *copies(work))
                 git(work, "commit", "-q", "-m", "chore(marble): refresh pack pins to upstream main",
-                    "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES)
+                    "-m", f"Marble-Change: {PASS}/factory-packs", "--", *COMMIT_FILES, *copies(work))
                 committed = True
                 commit = git(work, "rev-parse", "HEAD")
                 if work == CLONE:

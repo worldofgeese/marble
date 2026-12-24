@@ -152,6 +152,25 @@ class Drift(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(len(notes), 1)
 
+    def test_refresh_follows_a_moved_pin_from_the_cache(self):
+        # factory-packs moves the pin, then refreshes the copies from the
+        # checkout `gc import upgrade` cached (2026-12-23 it did not).
+        import subprocess
+        repo = self.cache / "abc"
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "pin"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        self.pin("sha:" + head)
+        self.assertIn("regenerate", self.check()[0][0])
+        self.assertEqual(req.refresh(self.pack, self.pack_toml, self.cache), ["build-x"])
+        self.assertEqual(self.check(), ([], []))
+        self.pin("sha:" + "3" * 40)
+        with self.assertRaises(FileNotFoundError):
+            req.refresh(self.pack, self.pack_toml, self.cache)
+
 
 if __name__ == "__main__":
     unittest.main()
