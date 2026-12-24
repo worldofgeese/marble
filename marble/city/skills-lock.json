@@ -3,19 +3,21 @@
   "skills": {
     "simple-english": {
       "source": "AminBlg/SimpleEnglish",
-      "ref": "734fff77690391ec107790eb8faebf2af599d28d",
+      "ref": "01c43f690f33631d788e0af3055c1c07d5974128",
       "sourceType": "github",
       "skillPath": "skills/simple-english/SKILL.md",
-      "computedHash": "ba835a288aedefa620ac15699f46e1b1afb04224b5416abecf6a1ba058c58777",
-      "installMode": "copy"
+      "computedHash": "164166c94f6732bc8dfdc4e68913d9b3fdc25cc9d0a59dd48d35e817bcb2ed09",
+      "installMode": "copy",
+      "release": "v3.0.2"
     },
     "humanizer": {
       "source": "blader/humanizer",
-      "ref": "a7d8ee075f06e624024beac0d4485b179a5e16ab",
+      "ref": "772ddef05eaca885ea74a24eb3ff56c96a200a3b",
       "sourceType": "github",
       "skillPath": "SKILL.md",
-      "computedHash": "27056f29f711f28d4f397cb2d8df448f96fac1fa52d1cf90da4feee17690ff62",
-      "installMode": "copy"
+      "computedHash": "c9eeeb780531b412312b4649be974920306daa8676568e1be7ba7fddf33cb5d5",
+      "installMode": "copy",
+      "release": "v5.0.2"
     }
   }
 }
