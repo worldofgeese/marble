@@ -12,19 +12,24 @@ import subprocess
 import sys
 import time
 
-# Reviewed production plugins from mother-stack b94f2e0.
-APPROVED = ('b16dba4099cb024fd2a51708e5afdf1e913465cbc9cfed54f28fa97b9bdf14b8',
+# Qualified production pairs. Keep the prior pair for the guarded rollout
+# and rollback window. A mixture of generations is never approved.
+PREVIOUS = ('b16dba4099cb024fd2a51708e5afdf1e913465cbc9cfed54f28fa97b9bdf14b8',
             'dd32263413aba2b076647126686c98213b56eefaf0bdbc15c6e882b472e0afc6')
+APPROVED = ('865ea7d82bc9fee33f7641cc1456d0a6a1ee2b721a16c72dc5c77b7af1ccc947',
+            '9b684df8f8435912d4516004597adc6de675b050374980f43b2e7ac28c0abf86')
+
+
+def approved_policy(rows):
+    return len(rows) == 2 and all(len(row) == 4 and len(set(row)) == 1 for row in rows) \
+        and tuple(row[0] for row in rows) in (APPROVED, PREVIOUS)
+
+
 def plugin_hashes_match(rows):
-    if len(rows) != 5 or any(len(row) != 4 for row in rows):
+    if len(rows) != 5 or any(len(row) != 4 for row in rows) or not approved_policy(rows[2:4]):
         return False
     for index, row in enumerate(rows):
-        reference, server, archive, node = row
-        if index in (2, 3):
-            policy_index = index - 2
-            if not reference == server == archive == node == APPROVED[policy_index]:
-                return False
-        elif len(set(row)) != 1:
+        if index not in (2, 3) and len(set(row)) != 1:
             return False
     return True
 
@@ -144,8 +149,7 @@ def host_probe():
     dep = json.loads(command(['podman', 'exec', 'tdarr-node', 'cat',
                               root + 'node_modules/import-fresh/package.json']))['version']
     hashes = data.pop('hashes')
-    data['policy_approved'] = len(hashes) == len(names) and all(
-        len(row) == 4 and row[1] == expected for row, expected in zip(hashes[2:4], APPROVED))
+    data['policy_approved'] = len(hashes) == len(names) and approved_policy(hashes[2:4])
     data['hashes_match'] = plugin_hashes_match(hashes)
     data['dependency_ok'] = dep == '3.3.1'
     return data
