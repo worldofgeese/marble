@@ -23,6 +23,7 @@ class RecoveryInventoryTests(unittest.TestCase):
                     self.assertTrue(process.call_args.kwargs["start_new_session"])
                     self.assertEqual(process.call_args.args[0][-2], "--worker")
         self.assertIn("21600", MODULE["REMOTE"])
+        self.assertIn("--cached-only", MODULE["REMOTE"])
 
     def test_exclusion_counts_reconcile_the_frozen_subset(self):
         validate = MODULE["validate_exclusions"]

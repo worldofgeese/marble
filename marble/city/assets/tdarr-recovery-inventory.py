@@ -13,7 +13,7 @@ ORDER_TIMEOUT = 960
 ROOT = '$HOME/docker/tdarr/recovery-inventory-a7fce73'
 CENSUS = '$HOME/.local/share/tdarr-handoffs/20261221-auto-0aacdc4/tdarr/acquisition/run_recovery_inventory.py'
 REMOTE = (f'timeout --kill-after=5 21600 python3 -B "{CENSUS}" '
-          f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions')
+          f'--inventory-root "$(realpath "{ROOT}")" --include-exclusions --cached-only')
 PROBE_SCRIPT = '$HOME/tdarr-p2-reconcile-wvng9zg7/probe-isolation-10ec0f3/tdarr/acquisition/probe_recovery_inventory.py'
 PROBE = (f'timeout --kill-after=5 140 python3 -B "{PROBE_SCRIPT}" '
          '--inventory-root /volume1/homes/taohansen/docker/tdarr/recovery-inventory-a7fce73')
