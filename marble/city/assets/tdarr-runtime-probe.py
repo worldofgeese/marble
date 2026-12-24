@@ -12,9 +12,9 @@ import subprocess
 import sys
 import time
 
-# Reviewed production plugin files, also recorded in the NAS reference copy.
-APPROVED = ('7e388380b13328f10e83c93a282889f1e2d471abb0f3b8cb2dafce34623537ac',
-            'c277e65c38c9993ef95e65dcff75196159ef74cf608a96dababf8b75c9a67084')
+# Reviewed production plugins from mother-stack b94f2e0.
+APPROVED = ('b16dba4099cb024fd2a51708e5afdf1e913465cbc9cfed54f28fa97b9bdf14b8',
+            'dd32263413aba2b076647126686c98213b56eefaf0bdbc15c6e882b472e0afc6')
 def plugin_hashes_match(rows):
     if len(rows) != 5 or any(len(row) != 4 for row in rows):
         return False
