@@ -109,6 +109,23 @@ class PatternTest(unittest.TestCase):
                   line.format("/movies/Alien [1979]/Alien.mkv"))
 
 
+class WordlessPatternTest(unittest.TestCase):
+    """A line with no words of its own left, such as one field of a JSON
+    record printed over many lines, opens no issue (#1204, #1205)."""
+    def scan(self, log):
+        patterns, lines = {}, {"marble": 0}
+        survey.scan("marble", log, patterns, lines)
+        return [p["pattern"] for p in patterns.values()]
+    def test_a_field_of_a_printed_record_is_skipped(self):
+        self.assertEqual(self.scan(['  "error": "Connection refused",',
+                                    '  "last_error": "timed out"']), [])
+    def test_a_line_with_words_still_counts(self):
+        self.assertEqual(self.scan(['error: "Connection refused"']), ["error: <q>"])
+    def test_wordless(self):
+        self.assertTrue(survey.wordless("<q>: <q>,"))
+        self.assertTrue(survey.wordless("<ts> <n> <q>"))
+        self.assertFalse(survey.wordless("error: <q>"))
+        self.assertFalse(survey.wordless("ERR <q>"))
 class MotherAuditTest(unittest.TestCase):
     ROWS = [
         "Dec 20 01:43:11 mother sudo[2784]: pam_unix(sudo:session): session opened for user root by (uid=1026)",

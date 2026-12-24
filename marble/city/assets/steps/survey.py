@@ -339,13 +339,21 @@ def extract_redacted(tar_bytes, logs_dir):
     return masked
 
 
+PLACEHOLDER = re.compile(r"<\w+>")
+def wordless(pattern):
+    """True when no word of the line is left outside the placeholders: one
+    field of a JSON record printed over many lines (`<q>: <q>,`, #1204 and
+    #1205) names no service, so no one can triage it."""
+    return not re.search(r"[A-Za-z]{2,}", PLACEHOLDER.sub(" ", pattern))
 def scan(name, log, patterns, lines):
     """Count the problem lines of one log into patterns and lines."""
     for line in log:
         if not is_problem(line):
             continue
-        lines[name] += 1
         pattern = pattern_of(line)
+        if wordless(pattern):
+            continue
+        lines[name] += 1
         pid = pattern_id(name, pattern)
         entry = patterns.setdefault(pid, {"id": pid, "container": name,
                                           "pattern": pattern, "lines": 0})
