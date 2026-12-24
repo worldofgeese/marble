@@ -99,3 +99,41 @@ class Entrypoint(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedCloneHook(unittest.TestCase):
+    """The pre-commit hook entrypoint.sh writes into the shared clones refuses
+    a commit on main, with no variable to wave it through: an apply session
+    read the hook, set the old MARBLE_ALLOW_MAIN_COMMIT=1 and committed on
+    main (pass gcg-618486, 2026-12-24). A worktree of the clone commits."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.clone = Path(tmp.name) / "clone"
+        self.git("init", "-q", "-b", "main", str(self.clone), cwd=tmp.name)
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        text = SCRIPT.read_text()
+        body = text.split("<<HOOK\n", 1)[1].split("\nHOOK\n", 1)[0]
+        hook = self.clone / ".git" / "hooks" / "pre-commit"
+        hook.write_text(body.replace("$clone", str(self.clone)).replace("\\$", "$") + "\n")
+        hook.chmod(0o755)
+
+    def git(self, *args, cwd=None, env=None):
+        e = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", **(env or {})}
+        return subprocess.run(["git", *args], cwd=cwd or self.clone, env=e,
+                              capture_output=True, text=True)
+
+    def test_a_commit_on_main_is_refused_whatever_the_environment(self):
+        for env in ({}, {"MARBLE_ALLOW_MAIN_COMMIT": "1"}):
+            r = self.git("commit", "-q", "--allow-empty", "-m", "stray", env=env)
+            self.assertNotEqual(r.returncode, 0, env)
+            self.assertIn("marble.worktree_path", r.stderr)
+        self.assertNotIn("MARBLE_ALLOW_MAIN_COMMIT", SCRIPT.read_text().split("<<HOOK", 1)[1])
+
+    def test_a_worktree_commits(self):
+        wt = self.clone.parent / "wt"
+        self.assertEqual(self.git("worktree", "add", "-q", "-b", "change", str(wt)).returncode, 0)
+        r = self.git("commit", "-q", "--allow-empty", "-m", "change", cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stderr)
