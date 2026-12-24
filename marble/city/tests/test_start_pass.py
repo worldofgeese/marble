@@ -99,6 +99,16 @@ class StartPass(unittest.TestCase):
         self.recent = self.recent[:2]
         self.assertEqual(self.start("post-update", at("09:00")), 0)
 
+    def test_the_days_first_post_update_pass_is_past_the_limit(self):
+        # Three passes started by hand the day before do not cost the morning
+        # its post-update pass (2026-12-24); a second one that morning waits.
+        self.recent = [(root("gcg-1", at("11:16", 23)), "post-update-pass"),
+                       (root("gcg-2", at("12:36", 23)), "post-update-pass"),
+                       (root("gcg-3", at("22:05", 23), **{"gc.var.kind": "pre-update"}), "pre-update-pass")]
+        self.assertEqual(self.start("post-update", at("06:00", 24)), 0)
+        self.recent.append((root("gcg-4", at("06:00", 24)), "post-update-pass"))
+        self.assertEqual(self.start("post-update", at("08:00", 24)), 1)
+
     def test_a_held_lock_refuses(self):
         import fcntl
         with open(sp.LOCK, "w") as held:

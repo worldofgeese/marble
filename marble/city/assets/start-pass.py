@@ -11,7 +11,9 @@ their check lines kept as the windows order-check.py reads). It refuses:
   do not count);
 - a pre-update pass outside 22:00-23:00 UTC, or a second one that night;
 - a post-update pass during the nightly update (22:00-05:15 UTC);
-- a pass past shepherd.START_PASS_MAX in 24 hours.
+- a pass past shepherd.START_PASS_MAX in 24 hours, unless it is the day's
+  first post-update pass: passes started by hand the day before must not cost
+  the morning its pass (the post-update pass of 2026-12-24 was refused so).
 A refusal exits 1 and says why; bd or gc not answering exits 75. Every start
 is logged in state/start-pass.jsonl, which the digest counts."""
 import argparse
@@ -52,16 +54,19 @@ def refusal(kind, now, open_now, recent):
     if busy:
         return f"{', '.join(busy)} is open; wait for it"
     day = [(b, n) for b, n in recent if n in PASSES and order_check.created(b) > now - timedelta(hours=24)]
-    if len(day) >= shepherd.START_PASS_MAX:
-        return f"{len(day)} passes started in the last 24 hours (limit {shepherd.START_PASS_MAX})"
     opens = now.replace(hour=shepherd.PRE_UPDATE[0], minute=0, second=0, microsecond=0)
     closes = opens.replace(hour=shepherd.PRE_UPDATE[1])
+    morning = order_check.slot(now, NIGHT_ENDS)
+    first_post = kind == "post-update" and not any(
+        kind_of(b, n) == "post-update" and order_check.created(b) >= morning for b, n in day)
+    if len(day) >= shepherd.START_PASS_MAX and not first_post:
+        return f"{len(day)} passes started in the last 24 hours (limit {shepherd.START_PASS_MAX})"
     if kind == "pre-update":
         if not opens <= now < closes:
             return "a pre-update pass starts only from 22:00 to 23:00 UTC"
         if any(kind_of(b, n) == "pre-update" and order_check.created(b) >= opens for b, n in day):
             return "tonight's pre-update pass already started"
-    elif now >= opens or now < order_check.slot(now, NIGHT_ENDS):
+    elif now >= opens or now < morning:
         return f"no post-update pass during the nightly update (22:00-{NIGHT_ENDS} UTC)"
     return None
 
