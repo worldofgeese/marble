@@ -3,7 +3,10 @@
 
 Never discards unmerged commits: pushes any unmerged worktree HEAD to
 `origin refs/heads/marble-preserved/<name>`, verifies the remote ref via
-`git ls-remote`, and only then removes the worktree.
+`git ls-remote`, and only then removes the worktree. A worktree with
+uncommitted edits is never removed at all (`skipped_dirty`): the forced
+remove below would discard staged, unstaged and untracked files with no
+record, so it stays in place for a person to look at.
 
 Each worktree is reclaimed in the clone that owns it, read from its `.git`
 file: after ADR-0015 step 6 a worktree under .gc/worktrees may come from the
@@ -64,6 +67,18 @@ def reclaim_worktree(repo: Path, worktree: Path, *, active_passes: set[str] | No
     name = worktree.name
     if active_passes and name in active_passes:
         return {"worktree": name, "action": "skipped_active", "ok": True}
+    # Uncommitted edits first: preserving HEAD cannot save them, and the
+    # forced remove at the end would discard them with no record. Any
+    # porcelain line (staged, unstaged or untracked) keeps the worktree,
+    # and a status that cannot be read keeps it too: a wrong "clean"
+    # discards work, a wrong "dirty" only costs disk.
+    rc_status, status, err_status = runner(
+        ["git", "-C", str(worktree), "status", "--porcelain"])
+    if rc_status != 0:
+        return {"worktree": name, "action": "error", "ok": False,
+                "error": f"status failed: {err_status}"}
+    if status:
+        return {"worktree": name, "action": "skipped_dirty", "ok": True}
     rc, head, err = runner(["git", "-C", str(worktree), "rev-parse", "HEAD"])
     if rc != 0 or not head:
         return {"worktree": name, "action": "error", "ok": False, "error": f"rev-parse failed: {err}"}

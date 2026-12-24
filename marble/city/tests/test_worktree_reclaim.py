@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -140,6 +141,93 @@ class Sweep(unittest.TestCase):
 
     def test_a_missing_directory_is_an_empty_run(self):
         self.assertEqual(rw.sweep(Path("/repo"), self.root / "gone", closed=lambda n: True, now=NOW), [])
+
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def _git(*args):
+    subprocess.run(["git", *args], check=True, capture_output=True,
+                   env=dict(os.environ, **GIT_ENV))
+
+
+class DirtyWorktreeTest(unittest.TestCase):
+    """A worktree holding uncommitted edits is kept (`skipped_dirty`): the
+    sweep's forced remove would discard them with no record, and preserving
+    HEAD cannot save them. A clean worktree keeps the preserve-then-remove
+    path. Real git, so the status the sweep reads is the status git writes."""
+
+    def make_worktree(self, root):
+        seed = root / "seed"
+        seed.mkdir()
+        _git("init", "-q", "-b", "main", str(seed))
+        (seed / "file.txt").write_text("base\n")
+        _git("-C", str(seed), "add", "-A")
+        _git("-C", str(seed), "commit", "-q", "-m", "base")
+        origin = root / "origin.git"
+        _git("clone", "-q", "--bare", str(seed), str(origin))
+        repo = root / "repo"
+        _git("clone", "-q", str(origin), str(repo))
+        worktree = root / "gcg-1-upgrade"
+        _git("-C", str(repo), "worktree", "add", "-q", str(worktree))
+        return repo, worktree
+
+    def test_a_dirty_worktree_is_kept_with_its_edits(self):
+        for edit in ("modified tracked file", "new untracked file", "staged edit"):
+            with self.subTest(edit), tempfile.TemporaryDirectory() as tmp:
+                repo, worktree = self.make_worktree(Path(tmp))
+                if edit == "modified tracked file":
+                    (worktree / "file.txt").write_text("edit\n")
+                elif edit == "new untracked file":
+                    (worktree / "new.txt").write_text("edit\n")
+                else:
+                    (worktree / "file.txt").write_text("edit\n")
+                    _git("-C", str(worktree), "add", "file.txt")
+                res = rw.reclaim_worktree(repo, worktree)
+                self.assertEqual(res["action"], "skipped_dirty", res)
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(worktree.exists())
+                kept = (worktree / "new.txt") if edit == "new untracked file" \
+                    else (worktree / "file.txt")
+                self.assertEqual(kept.read_text(), "edit\n")
+
+    def test_a_clean_worktree_is_reclaimed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, worktree = self.make_worktree(Path(tmp))
+            res = rw.reclaim_worktree(repo, worktree)
+            self.assertEqual(res["action"], "reclaimed", res)
+            self.assertTrue(res["ok"], res)
+            self.assertIsNone(res["preserved_ref"])
+            self.assertFalse(worktree.exists())
+
+    def test_a_dirty_worktree_is_never_preserved_or_removed(self):
+        calls = []
+
+        def runner(cmd, cwd=None, timeout=60):
+            calls.append(cmd)
+            if "status" in cmd:
+                return 0, " M file.txt", ""
+            return 0, "abc12345", ""
+
+        res = rw.reclaim_worktree(Path("/repo"), Path("/nowhere/gcg-1-upgrade"), runner=runner)
+        self.assertEqual(res, {"worktree": "gcg-1-upgrade", "action": "skipped_dirty", "ok": True})
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("status", calls[0])
+        self.assertIn("--porcelain", calls[0])
+
+    def test_a_status_that_cannot_be_read_fails_closed(self):
+        calls = []
+
+        def runner(cmd, cwd=None, timeout=60):
+            calls.append(cmd)
+            return 128, "", "fatal: not a git repository"
+
+        res = rw.reclaim_worktree(Path("/repo"), Path("/nowhere/gcg-1-upgrade"), runner=runner)
+        self.assertEqual(res["action"], "error", res)
+        self.assertFalse(res["ok"], res)
+        self.assertEqual(len(calls), 1, calls)
 
 
 if __name__ == "__main__":
