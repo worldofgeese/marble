@@ -16,8 +16,8 @@ import time
 # and rollback window. A mixture of generations is never approved.
 PREVIOUS = ('b16dba4099cb024fd2a51708e5afdf1e913465cbc9cfed54f28fa97b9bdf14b8',
             'dd32263413aba2b076647126686c98213b56eefaf0bdbc15c6e882b472e0afc6')
-APPROVED = ('865ea7d82bc9fee33f7641cc1456d0a6a1ee2b721a16c72dc5c77b7af1ccc947',
-            '9b684df8f8435912d4516004597adc6de675b050374980f43b2e7ac28c0abf86')
+APPROVED = ('9af09e434270e15e0f48eb9545b5ac6ad5cf4455bee3cafd29b541daeae28454',
+            '5f6d1d7f0b500206f49e02f145175c306f77538eb977e53191e23f7a9d7df838')
 
 
 def approved_policy(rows):

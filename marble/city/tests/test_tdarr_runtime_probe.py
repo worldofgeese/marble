@@ -19,8 +19,8 @@ class PluginHashesTest(unittest.TestCase):
 
     def test_pins_match_the_reviewed_policy_release(self):
         self.assertEqual(probe.APPROVED, (
-            "865ea7d82bc9fee33f7641cc1456d0a6a1ee2b721a16c72dc5c77b7af1ccc947",
-            "9b684df8f8435912d4516004597adc6de675b050374980f43b2e7ac28c0abf86",
+            "9af09e434270e15e0f48eb9545b5ac6ad5cf4455bee3cafd29b541daeae28454",
+            "5f6d1d7f0b500206f49e02f145175c306f77538eb977e53191e23f7a9d7df838",
         ))
 
     def test_previous_pair_is_approved_for_rollout_and_rollback(self):
