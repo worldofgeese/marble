@@ -68,8 +68,10 @@ form, docs/adr/0003 "free inference only"):
   container's file is read with `podman exec`, a log with `podman logs` or
   `journalctl` (bead home-manager-832c.11.33, live pass ma-e5fhd);
 - a check that runs `podman image inspect` with a `--format` template uses
-  only fields podman image inspect can evaluate: `.Tag` is not one, so the
-  check fails whatever the change did (pass gcg-612353, change c2);
+  only fields podman image inspect can evaluate, in the plain, pipe, and
+  nested forms: `.Tag` and `.Config.Image` are not fields podman can
+  evaluate, so the check fails whatever the change did (pass gcg-612353,
+  change c2);
 - a check writes no `or true`: `or` is not shell syntax, so the words become
   arguments to the command before them, and the check tests the wrong thing and
   fails a working change (pass gcg-195194);
@@ -238,13 +240,24 @@ CLOSERS = {"done", "fi", "esac", "}"}
 # Commands whose first positional argument is a pattern or a program.
 PATTERN_FIRST = {"grep", "egrep", "fgrep", "zgrep", "rg", "sed", "awk", "jq", "yq"}
 # `podman image inspect --format` template fields podman image inspect can
-# evaluate (podman-image-inspect(1)); `.Tag` is not one.
+# evaluate (podman-image-inspect(1)); `.Tag` is not one. The nested fields
+# podman can evaluate under `.Config` were probed on loving-kypris with
+# read-only `podman image inspect --format '{{.Config.<field>}}'` runs:
+# `Image`, `Volume`, and `Shell` are not among them.
 INSPECT_TEMPLATE_FIELDS = frozenset("""
     Annotations Architecture Author Comment Config Created Digest GraphDriver HealthCheck
     History ID Labels ManifestType NamesHistory Os Parent RepoDigests RepoTags RootFS
     Size User Version VirtualSize
 """.split())
-INSPECT_TEMPLATE_FIELD = re.compile(r"\{\{\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+INSPECT_CONFIG_FIELDS = frozenset("""
+    ArgsEscaped Cmd Entrypoint Env ExposedPorts Healthcheck Labels StopSignal User
+    Volumes WorkingDir
+""".split())
+INSPECT_TEMPLATE_ACTION = re.compile(r"\{\{(.*?)\}\}", re.S)
+INSPECT_TEMPLATE_PATH = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?")
+# Strings inside a template action are text, not fields: their dots lie.
+INSPECT_TEMPLATE_STRING = re.compile(r'"(?:\\.|[^"\\])*"|`[^`]*`')
+INSPECT_FORMAT_FLAG = re.compile(r"(?:--format|-f)(?:=|\s*)")
 INSPECT_RUN = re.compile(r"\b(?:[/\w.-]*/)?podman\s+image\s+inspect\b")
 
 
@@ -975,24 +988,56 @@ def spelled_or(check):
         return None
 
 
+def _inspect_format_templates(check):
+    """Every `--format` template a `podman image inspect` run in check carries.
+
+    The flag may be `-f`, `--format`, or `--format=`; the template may be
+    single- or double-quoted or bare. Reading the quoted token keeps a pipe
+    inside the template from ending the command early.
+    """
+    templates = []
+    runs = list(INSPECT_RUN.finditer(check))
+    for n, run in enumerate(runs):
+        stop = runs[n + 1].start() if n + 1 < len(runs) else len(check)
+        rest = check[run.end():stop]
+        flag = INSPECT_FORMAT_FLAG.search(rest)
+        if flag is None:
+            continue
+        tail = rest[flag.end():]
+        if tail[:1] in ("'", '"'):
+            end = tail.find(tail[0], 1)
+            templates.append(tail[1:end] if end >= 0 else tail[1:])
+        else:
+            bare = re.match(r"\S+", tail)
+            if bare:
+                templates.append(bare.group(0).strip("'\""))
+    return templates
+
+
 def image_inspect_template_problems(label, check):
     """Why a check cannot use a `podman image inspect --format` template field
-    podman image inspect cannot evaluate."""
+    podman image inspect cannot evaluate. Every action in the template is
+    read (plain, pipe, `with`, and `index` forms), and a nested `.Config`
+    field is checked against the fields podman can evaluate there."""
     problems = []
-    for run in INSPECT_RUN.finditer(check):
-        rest = check[run.end():]
-        cut = re.search(r"[\n;|&)]", rest)
-        command = rest[:cut.start()] if cut else rest
-        marker = command.find("--format")
-        if marker < 0:
-            continue
-        for field in INSPECT_TEMPLATE_FIELD.finditer(command[marker:]):
-            if field.group(1) not in INSPECT_TEMPLATE_FIELDS:
-                names = ", ".join(f"`{f}`" for f in sorted(INSPECT_TEMPLATE_FIELDS))
-                problems.append(f"{label}: the check runs `podman image inspect` with a --format "
-                                f"template field `.{field.group(1)}`, which podman image inspect "
-                                f"cannot evaluate; the valid --format fields for podman image "
-                                f"inspect are {names}.")
+    top = ", ".join(f"`{f}`" for f in sorted(INSPECT_TEMPLATE_FIELDS))
+    nested = ", ".join(f"`{f}`" for f in sorted(INSPECT_CONFIG_FIELDS))
+    for template in _inspect_format_templates(check):
+        for action in INSPECT_TEMPLATE_ACTION.finditer(template):
+            text = INSPECT_TEMPLATE_STRING.sub("", action.group(1))
+            for path in INSPECT_TEMPLATE_PATH.finditer(text):
+                if path.start() > 0 and text[path.start() - 1] == ")":
+                    continue  # `(.Config).WorkingDir`: the inner field was read
+                first, second = path.group(1), path.group(2)
+                if first not in INSPECT_TEMPLATE_FIELDS:
+                    problems.append(f"{label}: the check runs `podman image inspect` with a --format "
+                                    f"template field `.{first}`, which podman image inspect "
+                                    f"cannot evaluate; the valid --format fields for podman image "
+                                    f"inspect are {top}.")
+                elif first == "Config" and second and second not in INSPECT_CONFIG_FIELDS:
+                    problems.append(f"{label}: the check runs `podman image inspect` with a --format "
+                                    f"template field `.Config.{second}`, which podman image inspect "
+                                    f"cannot evaluate; the valid nested Config fields are {nested}.")
     return problems
 
 

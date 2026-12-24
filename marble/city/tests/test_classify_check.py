@@ -299,6 +299,50 @@ class CheckRuleTest(unittest.TestCase):
         self.assertIn("podman healthcheck run", feedback)
 
 
+class ImageInspectTemplateTest(unittest.TestCase):
+    """A `podman image inspect --format` template field podman cannot evaluate
+    makes the check fail whatever the change did (pass gcg-612353, change c2).
+    The plain form is refused since commit 4021eb8; the pipe, nested Config,
+    and short-flag forms were probed against podman on loving-kypris."""
+
+    def inspect_check(self, template, flag="--format"):
+        return (f"test \"$(podman image inspect localhost/calendar:latest "
+                f"{flag} '{template}')\" = \"latest\"")
+
+    def test_the_recorded_gcg_612353_check_is_refused(self):
+        verdict, feedback = refused(dict(GOOD, check=self.inspect_check("{{.Tag}}")))
+        self.assertIn("`.Tag`", " ".join(verdict["problems"]) + feedback)
+
+    def test_pipe_form_tag_is_refused(self):
+        verdict, _ = refused(dict(GOOD, check=self.inspect_check('{{.Tag | printf "%s"}}')))
+        self.assertIn("`.Tag`", " ".join(verdict["problems"]))
+
+    def test_with_form_tag_is_refused(self):
+        verdict, _ = refused(dict(GOOD, check=self.inspect_check("{{with .Tag}}{{.}}{{end}}")))
+        self.assertIn("`.Tag`", " ".join(verdict["problems"]))
+
+    def test_short_flag_tag_is_refused(self):
+        verdict, _ = refused(dict(GOOD, check=self.inspect_check("{{.Tag}}", flag="-f")))
+        self.assertIn("`.Tag`", " ".join(verdict["problems"]))
+
+    def test_format_equals_tag_is_refused(self):
+        check = ("test \"$(podman image inspect localhost/calendar:latest "
+                 "--format='{{.Tag}}')\" = \"latest\"")
+        verdict, _ = refused(dict(GOOD, check=check))
+        self.assertIn("`.Tag`", " ".join(verdict["problems"]))
+
+    def test_nested_config_image_is_refused(self):
+        verdict, _ = refused(dict(GOOD, check=self.inspect_check("{{.Config.Image}}")))
+        self.assertIn("`.Config.Image`", " ".join(verdict["problems"]))
+
+    def test_valid_templates_pass(self):
+        for template in ("{{.RepoTags}}", "{{index .RepoTags 0}}", "{{.ID}}",
+                         "{{.Config.WorkingDir}}", "{{.Config.Cmd}}"):
+            code, verdict, _, _ = run_check({"changes": [dict(GOOD, check=self.inspect_check(template))]})
+            self.assertEqual(code, classify.EX_OK, (template, verdict))
+            self.assertEqual(verdict["problems"], [], template)
+
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
