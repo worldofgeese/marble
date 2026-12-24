@@ -1,0 +1,7 @@
+# Python bytecode (the city sets sys.dont_write_bytecode; py_compile still writes it)
+__pycache__/
+*.pyc
+
+# Secrets and logs
+.env
+*.log

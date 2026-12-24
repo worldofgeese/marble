@@ -1,0 +1,8 @@
+# Marble, the Gas City factory that runs Tao's homelab (ADR-0014, ADR-0015).
+# The code runs as plain scripts in the marble image; this file only names the
+# project and the Python it needs. Run the tests with:
+#   cd marble/city/tests && python3 -m unittest discover -s . -t .
+[project]
+name = "marble"
+version = "0"
+requires-python = ">=3.13"
