@@ -127,6 +127,12 @@ floating one. The check refuses the rest:
   on a copy, copies the data into a new volume and rolls back to the old one if the check
   fails. A Redis image does not move: file a `marble-self` bead instead. A deletion is Tao's
   decision: file a `marble-self` bead and plan none.
+- `comment_only_config`: a config change whose only effect is a comment plus a
+  restart is refused. Never plan one that only notes a gap in words (for example
+  a `# 1 commit behind source ...; rebuild when source updated` comment line in
+  `openclaw.quadlets`) and restarts its unit: that changes no behaviour. Note
+  such a gap in the `answer` instead, or name a concrete functional edit; a
+  setting, a probe, or a threshold counts as a functional edit.
 - No change to the factory's image (`marble/Containerfile`): the factory steps own it.
 - A unit that migrates its data on start (`assets/migrating-units.json`) needs a backup newer
   than its last change; while the backup gate refuses, name it as a follow-up.

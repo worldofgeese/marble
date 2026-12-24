@@ -72,6 +72,14 @@ form, docs/adr/0003 "free inference only"):
   nested forms: `.Tag` and `.Config.Image` are not fields podman can
   evaluate, so the check fails whatever the change did (pass gcg-612353,
   change c2);
+- a config change whose only effect is a comment plus a restart
+  (`comment_only_config`): the plan describes a comment-only edit, or it
+  only notes a gap (for example `1 commit behind source`) with a later
+  rebuild, and names no concrete functional edit. A setting, a probe, or
+  a threshold counts as a functional edit, so such a plan passes. Pass
+  gcg-612353 changes c1 and c2 noted a 1-commit gap in words, the apply
+  step turned each note into one comment line, and deploy restarted the
+  named unit for a change with no functional effect;
 - a check writes no `or true`: `or` is not shell syntax, so the words become
   arguments to the command before them, and the check tests the wrong thing and
   fails a working change (pass gcg-195194);
@@ -212,6 +220,30 @@ BREAK = re.compile(r"(?i)\b(?:break|breaks|breaking|broke|broken|incompatib\w*|r
 # A break word after one of these, in the same clause, says there is no break:
 # "no breaking changes", "does not break".
 NEGATION = re.compile(r"(?i)\b(?:no|not|never|without|nothing|none|cannot|\w+n't)\b")
+# A config plan whose only effect is a comment plus a restart
+# (`comment_only_config`, pass gcg-612353 changes c1 and c2): it describes a
+# comment-only edit, or it only notes a gap with a later rebuild, and names
+# no concrete functional edit. A setting (`KEY=` or the word setting), a
+# probe (a probe, a HealthCmd, a health check) or a threshold (a threshold,
+# a timeout or a limit) counts as a functional edit.
+COMMENT_ONLY_EDIT = re.compile(
+    r"(?i)(?:\bcomment[- ]only\b"
+    r"|\b(?:add|adds|adding|record|records|write|writes|put|puts|leave|leaves|insert|inserts)\b"
+    r"[^.\n]{0,80}\bcomment\b"
+    r"|\b(?:one|a|an|single)\s+comment\s+line\b"
+    r"|\bcomment\s+line\b"
+    r"|\bcomment\b[^.\n]{0,100}\b(?:restart|rebuild)\b"
+    r"|\b(?:restart|rebuild)\b[^.\n]{0,100}\bcomment\b"
+    r"|[\"'`]\s*#\s)")
+NOTED_GAP = re.compile(
+    r"(?i)(?:\b\d+\s*commits?\s+behind\b|\b\d+-commit\s+gap\b|\bcommit\s+gap\b"
+    r"|\bbehind\s+source\b)")
+LATER_REBUILD = re.compile(
+    r"(?i)(?:\brebuild\s+when\b|\brebuild\s+later\b|\blater\s+rebuild\b"
+    r"|\brebuild\s+once\b|\bwhen\s+source\s+is\s+updated\b|\bwhen\s+source\s+updated\b)")
+FUNCTIONAL_EDIT = re.compile(
+    r"(?i)(?:\b[A-Za-z][\w-]*\s*=(?!=)"
+    r"|\b(?:setting|probe|healthcmd|health[\s-]?check|threshold|timeout|limit)\b)")
 URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
 FRESHNESS = Path("freshness") / "freshness.json"
 
@@ -1092,6 +1124,35 @@ def schema_problems(n, change):
     return problems
 
 
+def comment_only_config_problem(label, change):
+    """Why a config change is only a comment plus a restart, or None.
+
+    The title and plan describe a comment-only edit, or only note a gap
+    with a later rebuild, and name no concrete functional edit: a setting,
+    a probe, or a threshold counts as one, so naming one passes. Pass
+    gcg-612353 changes c1 and c2 were `Note <unit> 1-commit gap` plans
+    (`<unit> is 1 commit behind source ...; rebuild when source is
+    updated`); the apply step turned each note into one comment line, and
+    deploy restarted the named unit for a change with no functional
+    effect. The check reads the title and plan only: a check's own probe
+    is not the edit that makes the change functional.
+    """
+    text = "\n".join(str(change.get(k) or "") for k in ("title", "plan"))
+    comment_only = COMMENT_ONLY_EDIT.search(text)
+    noted_gap = (NOTED_GAP.search(text) and LATER_REBUILD.search(text))
+    if not (comment_only or noted_gap):
+        return None
+    if FUNCTIONAL_EDIT.search(text):
+        return None
+    return (f"{label}: `comment_only_config`: its only effect is a comment plus a "
+            "restart, so it changes no behaviour. A comment line in a file the "
+            "deploy restarts from, or a noted gap with a later rebuild "
+            "(`1 commit behind source ...; rebuild when source is updated`), "
+            "restarts the named unit for no functional effect. Drop this change "
+            "and note the gap in the answer instead, or name a concrete "
+            "functional edit: a setting, a probe, or a threshold counts as one.")
+
+
 def change_problems(n, change, units, repo, claims=(set(), set())):
     """Every problem the policy finds in one change. claims is (files, units)
     another agent holds."""
@@ -1120,6 +1181,10 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
     if cls == "deletion":
         problems.append(f"{label}: a deletion is Tao's decision (ADR-0014): file a marble-self "
                         "bead that asks him, and plan no deletion.")
+    if cls == "config":
+        comment_only = comment_only_config_problem(label, change)
+        if comment_only:
+            problems.append(comment_only)
     if cls == "migration":
         database = str(change.get("database") or "").strip()
         if not MIGRATION_STAGES_BUILT:
@@ -1543,7 +1608,10 @@ def feedback_text(pass_id, problems, config=False):
     lines += ["", "The rules: a plan makes at most 3 changes; every class is known; every unit is",
               "a name in `units.json`; every file exists in the repository; nothing another",
               "agent claims in `context.json` is touched; a check tests behaviour and can fail,",
-              "reading no host path it cannot know; an image",
+              "reading no host path it cannot know; a config change is not only a",
+              "comment plus a restart (`comment_only_config`): note a gap in the",
+              "answer instead, unless the plan names a setting, a probe, or a",
+              "threshold; an image",
               "floats or the unit has a hold; a hold is only for a break the release notes",
               "show, never for a pending digest or a locally built image; a database moves",
               "only through the migration workflow; `marble/Containerfile` is the factory's;",

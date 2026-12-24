@@ -343,6 +343,93 @@ class ImageInspectTemplateTest(unittest.TestCase):
             self.assertEqual(verdict["problems"], [], template)
 
 
+class CommentOnlyConfigTest(unittest.TestCase):
+    """A config plan whose only effect is a comment plus a restart is refused
+    (`comment_only_config`): pass gcg-612353 changes c1 and c2 only noted a
+    1-commit gap in words, the apply step turned each note into one comment
+    line in openclaw.quadlets, and deploy restarted the named unit for a
+    change with no functional effect."""
+
+    UNITS = dict(UNITS, **{
+        "joshu-tincan-mcp.service": {"image": "localhost/joshu-tincan-mcp:latest", "files": []},
+        "tincan-relay.service": {"image": "localhost/tincan-relay:latest", "files": []},
+    })
+    # The recorded gcg-612353 classify.json wording for c1 and c2, word for
+    # word (the pass file /srv/marble/passes/gcg-612353/classify.json). The
+    # check here is a healthcheck, not the recorded `{{.Tag}}` inspect check:
+    # that check is already refused by ImageInspectTemplateTest, and a valid
+    # check isolates the comment-only rule.
+    RECORDED = (
+        ("Note joshu-tincan-mcp 1-commit gap",
+         "joshu-tincan-mcp is 1 commit behind source in openclaw-config/tincan/mcp-http; "
+         "no auto_update change pending; rebuild when source is updated",
+         "joshu-tincan-mcp.service", "podman healthcheck run joshu-tincan-mcp"),
+        ("Note tincan-relay 1-commit gap",
+         "tincan-relay is 1 commit behind source in openclaw-config/tincan; "
+         "no auto_update change pending; rebuild when source is updated",
+         "tincan-relay.service", "podman healthcheck run tincan-relay"),
+    )
+
+    def test_the_recorded_gcg_612353_plans_are_refused(self):
+        for title, plan, unit, check in self.RECORDED:
+            with self.subTest(title):
+                change = {"class": "config", "title": title, "plan": plan,
+                          "files": ["openclaw.quadlets"], "units": [unit], "check": check}
+                code, verdict, feedback, _ = run_check({"changes": [change]}, units=self.UNITS)
+                self.assertEqual(code, classify.EX_REFUSED, verdict)
+                self.assertIn("comment_only_config", " ".join(verdict["problems"]))
+                self.assertIn("only effect is a comment plus a restart", feedback)
+
+    def test_a_comment_only_edit_with_a_restart_is_refused(self):
+        change = dict(GOOD, title="Note calendar 1-commit gap",
+                      plan="add one comment line in openclaw.quadlets "
+                           "(`# 1 commit behind source; rebuild when source updated`) "
+                           "and restart calendar.service")
+        _, feedback = refused(change)
+        self.assertIn("comment_only_config", feedback)
+        self.assertIn("changes no behaviour", feedback)
+        self.assertIn("note the gap in the answer instead", feedback)
+
+    def test_a_noted_gap_with_a_later_rebuild_is_refused_without_the_word_comment(self):
+        change = dict(GOOD, title="Note calendar commit gap",
+                      plan="calendar is 2 commits behind source in openclaw-config/calendar; "
+                           "rebuild when source is updated")
+        _, feedback = refused(change)
+        self.assertIn("comment_only_config", feedback)
+
+    def test_a_normal_functional_config_plan_still_passes(self):
+        code, verdict, feedback, _ = run_check({"changes": [GOOD]})
+        self.assertEqual(code, classify.EX_OK, verdict)
+        self.assertIsNone(feedback)
+
+    def test_a_setting_counts_as_a_functional_edit(self):
+        change = dict(GOOD, plan="add a comment line above the Image= line and set "
+                                 "AutoUpdate=registry in openclaw.quadlets, then restart "
+                                 "calendar.service")
+        code, verdict, _, _ = run_check({"changes": [change]})
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_probe_counts_as_a_functional_edit(self):
+        change = dict(GOOD, plan="add a comment line in openclaw.quadlets and add a "
+                                 "HealthCmd probe for calendar")
+        code, verdict, _, _ = run_check({"changes": [change]})
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_a_threshold_counts_as_a_functional_edit(self):
+        change = dict(GOOD, plan="add a comment line noting the gap in openclaw.quadlets "
+                                 "and raise the threshold to 10")
+        code, verdict, _, _ = run_check({"changes": [change]})
+        self.assertEqual(code, classify.EX_OK, verdict["problems"])
+
+    def test_the_prompt_mirrors_the_rule(self):
+        with (CITY / "formulas" / "maintenance-pass.toml").open("rb") as handle:
+            steps = {step["id"]: step for step in tomllib.load(handle)["steps"]}
+        prompt = " ".join(steps["classify"]["description"].split())
+        self.assertIn("comment_only_config", prompt)
+        self.assertIn("only effect is a comment plus a restart", prompt)
+        self.assertIn("a setting, a probe, or a threshold counts as a functional edit", prompt)
+
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
