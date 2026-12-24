@@ -63,6 +63,12 @@ def tidy_clone(repo, bead):
     stashed, never dropped, under a message naming this pass; untracked files
     (the rig's .gc/, .beads/) are left alone. Then main fast-forwards to
     origin/main when it can.
+
+    A diverged main whose every ahead commit carries a Marble-Change trailer is
+    a stray Marble commit left on the shared clone (never pushed or deployed).
+    Save its HEAD under refs/marble/stray/<bead> and hard-reset main to
+    origin/main so the clone can follow origin again. Ahead commits with no
+    Marble-Change trailer are left alone and reported.
     """
     done_ = []
     if git("status", "--porcelain", "--untracked-files=no", repo=repo):
@@ -75,7 +81,19 @@ def tidy_clone(repo, bead):
             git("merge", "-q", "--ff-only", "origin/main", repo=repo)
             done_.append("fast-forwarded main to origin/main")
         except RuntimeError as e:
-            done_.append(f"could not fast-forward main: {str(e)[:150]}")
+            ahead = [r for r in git("rev-list", "--reverse", "origin/main..HEAD", repo=repo).splitlines() if r]
+            all_stray = bool(ahead) and all(
+                "Marble-Change:" in git("log", "-1", "--format=%B", rev, repo=repo)
+                for rev in ahead)
+            if all_stray:
+                safe = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(bead)).strip("-") or "unknown"
+                ref = f"refs/marble/stray/{safe}"
+                head = git("rev-parse", "HEAD", repo=repo)
+                git("update-ref", ref, head, repo=repo)
+                git("reset", "--hard", "origin/main", repo=repo)
+                done_.append(f"saved stray Marble-Change commit(s) to {ref} and reset main to origin/main")
+            else:
+                done_.append(f"could not fast-forward main: {str(e)[:150]}")
     return f"{repo}: " + "; ".join(done_) if done_ else ""
 
 

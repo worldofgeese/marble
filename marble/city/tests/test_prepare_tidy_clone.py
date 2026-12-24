@@ -57,6 +57,24 @@ class TidyCloneTest(unittest.TestCase):
         self.assertEqual(prepare.tidy_clone(str(self.clone), "gcg-3"), "")
         self.assertEqual(sh(self.clone, "stash", "list"), "")
 
+    def test_diverged_clone_with_stray_marble_change_is_reset_and_ref_kept(self):
+        # advance origin so clone is behind
+        (self.origin / "a.py").write_text("three\n")
+        sh(self.origin, "commit", "-qam", "three")
+        sh(self.clone, "fetch", "-q", "origin")
+        # make a stray local commit on the clone that carries a Marble-Change trailer
+        (self.clone / "stray.txt").write_text("stray\n")
+        sh(self.clone, "add", "stray.txt")
+        subprocess.run(["git", "-C", str(self.clone), "commit", "-qm", "stray change",
+                        "-m", "Marble-Change: gcg-618486/c3"], check=True)
+        stray_head = sh(self.clone, "rev-parse", "HEAD")
+        note = prepare.tidy_clone(str(self.clone), "gcg-633248")
+        self.assertIn("saved stray Marble-Change commit(s)", note)
+        self.assertIn("reset main to origin/main", note)
+        self.assertEqual(sh(self.clone, "rev-parse", "HEAD"), sh(self.origin, "rev-parse", "HEAD"))
+        self.assertEqual(sh(self.clone, "rev-parse", "refs/marble/stray/gcg-633248"), stray_head)
+        self.assertNotIn("stray.txt", sh(self.clone, "ls-files"))
+
 
 if __name__ == "__main__":
     unittest.main()
