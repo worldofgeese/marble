@@ -120,6 +120,9 @@ PIN_NAME = "openclaw-host"
 # The pin step of the host script. It reads the script from the commit, not
 # from the working tree; an undo to a commit without it pins nothing.
 PIN_STEP = "git show HEAD:host/host-pin.sh | bash -s -- HEAD >/dev/null || exit 14"
+HOST_CATCH_UP = ("host=$(./quadlet-drift.py --host --install </dev/null 2>&1); case $host in "
+                 "*INSTALLED*|*FAILED*) printf '%s\\n' \"$host\"; systemctl --user daemon-reload || true; "
+                 "systemctl --user start host-drift.service || true;; esac")
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 # One list with checks/classify.py, in the domain; no second copy to drift
 # (home-manager-832c.6.7.1). Post-commit guard_violations stays in deploy.py
@@ -458,6 +461,12 @@ def host_script(paths, units, *, quadlet_dir=None, unit_dir=None, stack_root=Non
         script += [f"install -D -m 644 {p} ~/.config/systemd/user/{rel} || exit 12"]
     if copies:
         script += ["systemctl --user daemon-reload || exit 12"]
+    # The commits of this deploy are not the only ones a host file may lag:
+    # a direct push that no pass deployed left four files behind and failed
+    # host-drift three times (ma-083pyf98). Put every drifted host file in
+    # place on each deploy. A failure here does not fail the change, whose own
+    # files were installed above; host-drift.service reports what is left.
+    script += [HOST_CATCH_UP]
     # Act on each affected unit once, in a fixed order, and say why: the paths
     # the unit reads follow its name. A timer keeps its schedule (the reload
     # above is all it needs); a oneshot without a timer is started once, because

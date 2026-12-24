@@ -134,9 +134,21 @@ class HostScriptTest(unittest.TestCase):
         self.assertNotIn("restart", script)
         lines = script.splitlines()
         self.assertLess(lines.index(deploy.PIN_STEP), next(i for i, l in enumerate(lines) if "install -D" in l))
-        docs = deploy.host_script(CASES["docs-only-change"]["paths"], CASES["docs-only-change"]["units"])
+        docs = deploy.host_script(CASES["docs-only-change"]["paths"], CASES["docs-only-change"]["units"]).replace(deploy.HOST_CATCH_UP, "")
         self.assertNotIn("fleet-maintenance", docs)
         self.assertNotIn("host-drift", docs)
+
+    def test_every_deploy_catches_up_drifted_host_files(self):
+        """ma-083pyf98: a host file changed by a commit no pass deployed."""
+        for name, case in CASES.items():
+            with self.subTest(case=name):
+                lines = deploy.host_script(case["paths"], case["units"]).splitlines()
+                at = lines.index(deploy.HOST_CATCH_UP)
+                self.assertLess(lines.index(deploy.PIN_STEP), at)
+                later = [i for i, l in enumerate(lines) if "restart" in l or "--user start --" in l]
+                self.assertTrue(all(i > at for i in later), name)
+        self.assertIn("./quadlet-drift.py --host --install", deploy.HOST_CATCH_UP)
+        self.assertNotIn("exit", deploy.HOST_CATCH_UP)
 
     def test_systemd_user_change_copies_unit_and_reloads(self):
         script = deploy.host_script(CASES["systemd-user-change"]["paths"],
@@ -154,7 +166,7 @@ class HostScriptTest(unittest.TestCase):
         self.assertIn("./quadlet-drift.py --prune </dev/null >/dev/null || exit 12", quadlets)
         self.assertIn('|| exit 13', quadlets)
         docs = deploy.host_script(CASES["docs-only-change"]["paths"],
-                                  CASES["docs-only-change"]["units"])
+                                  CASES["docs-only-change"]["units"]).replace(deploy.HOST_CATCH_UP, "")
         self.assertIn("git pull -q --ff-only || exit 10", docs)
         for marker in ("exit 11", "exit 12", "exit 13"):
             self.assertNotIn(marker, docs)
@@ -569,7 +581,7 @@ class ReadingRuleTest(unittest.TestCase):
         self.assertIn("echo 'skip tick.timer: systemd/user/tick.timer (a timer, left on its schedule)'",
                       script)
         self.assertIn("systemctl --user daemon-reload", script)
-        self.assertNotIn("systemctl --user start", script)
+        self.assertNotIn("systemctl --user start", script.replace(deploy.HOST_CATCH_UP, ""))
         self.assertNotIn("systemctl --user restart", script)
 
 
@@ -598,7 +610,7 @@ class VendorTimerTest(unittest.TestCase):
                       + " (oneshot on a timer, left to it)'", script)
         self.assertIn("systemctl --user daemon-reload", script)
         self.assertNotIn("systemctl --user restart", script)
-        self.assertNotIn("systemctl --user start", script)
+        self.assertNotIn("systemctl --user start", script.replace(deploy.HOST_CATCH_UP, ""))
 
     def test_the_unit_map_says_a_timer_runs_it(self):
         self.assertTrue(deploy.unit_map()["podman-auto-update.service"]["timer"])
@@ -709,6 +721,22 @@ class HostRunTest(unittest.TestCase):
         proc = subprocess.CompletedProcess(child.args, child.returncode, out, err)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return proc, calls
+
+    def test_a_drifted_host_file_is_installed_and_reloaded(self):
+        (self.stack / "quadlet-drift.py").write_text(
+            '#!/bin/sh\n[ "$1" = --host ] && echo "INSTALLED systemd/user/x.service (y)"\nexit 0\n')
+        proc, calls = self.run_script(["docs/x.md"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("INSTALLED systemd/user/x.service", proc.stdout)
+        self.assertIn("systemctl --user daemon-reload", calls)
+        self.assertIn("systemctl --user start host-drift.service", calls)
+
+    def test_a_failed_catch_up_does_not_fail_the_deploy(self):
+        (self.stack / "quadlet-drift.py").write_text(
+            '#!/bin/sh\n[ "$1" = --host ] && { echo "FAILED   a (b): denied"; exit 1; }\nexit 0\n')
+        proc, _ = self.run_script(["docs/x.md"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("FAILED   a (b): denied", proc.stdout)
 
     def test_a_failing_deploy_leaves_no_drift_file(self):
         """Every early exit (10-13) once left /tmp/marble-drift.$$ behind (ticket
