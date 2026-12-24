@@ -53,7 +53,7 @@ PRE_UPDATE = {"pre-update", "pre_update", "preupdate"}
 # refresh; the order of the pins is the stable part of the contract.
 PINS = {
     "marble/city/pack.toml": ("gascity", "gascity", "gascity-packs"),
-    "marble/city/city.toml": ("gascity-packs", "gascity-packs", "gascity-packs"),
+    "marble/city/city.toml": ("gascity-packs",) * 4,  # the city and its three rigs
 }
 COMMIT_FILES = (*PINS, "marble/city/packs.lock")
 # The gc pack's formula copies (assets/gc-formula-requires.py) follow the gc
@@ -65,6 +65,8 @@ COPIES = "marble/city/packs/gc-formula-requires"
 def copies(clone):
     """[COPIES] when clone has the copies pack, else []."""
     return [COPIES] if (Path(clone) / COPIES).is_dir() else []
+
+
 NET_TIMEOUT = 60
 GC_TIMEOUT = 120
 GIT_TIMEOUT = 120

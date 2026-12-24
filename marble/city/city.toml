@@ -160,6 +160,18 @@ version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
 [rigs.imports.gcreq]
 source = "./packs/gc-formula-requires"
 
+# Marble's own repository (ADR-0015 step 6): its clone /srv/marble/marble,
+# where the Marble lane's worktrees come from. `marble` is the HQ rig's name.
+[[rigs]]
+name = "marble-code"
+default_branch = "main"
+[rigs.imports]
+[rigs.imports.gc]
+source = "https://github.com/gastownhall/gascity-packs/tree/main/gascity/roles"
+version = "sha:d2eca32560b1669c20eca3fd1f20cdeaaf4b163c"
+[rigs.imports.gcreq]
+source = "./packs/gc-formula-requires"
+
 [storage]
 [storage.classes]
 work = "work"
