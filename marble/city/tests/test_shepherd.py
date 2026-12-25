@@ -378,6 +378,21 @@ class LockTest(Base):
         self.assertEqual(len(fake.slung), 1)
 
 
+class TestShepherdJsonInfo(unittest.TestCase):
+    def test_error_counts_filters_json_info(self):
+        raw_log = (
+            '{"_SYSTEMD_USER_UNIT": "foo.service", "MESSAGE": {"level_name": "INFO", "message": "Deprecation: ..."}}
+'
+            '{"_SYSTEMD_USER_UNIT": "bar.service", "MESSAGE": "{"level": 200, "message": "info log"}"}
+'
+            '{"_SYSTEMD_USER_UNIT": "baz.service", "MESSAGE": "Error message"}
+'
+        )
+        with mock.patch("shepherd.ssh", return_value=raw_log):
+            counts = sh.error_counts("-1h")
+        self.assertEqual(counts, {"baz.service": 1})
+
+
 if __name__ == "__main__":
     unittest.main()
 
