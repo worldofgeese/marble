@@ -445,3 +445,15 @@ class FailuresStaySeenTest(unittest.TestCase):
         text, _ = self.run_failures([], week, "")
         self.assertIn("recurring this week (fix the cause, not the fault): spacebot.service x3", text)
         self.assertNotIn("seekarr", text)
+
+
+class TestShepherdJsonInfo(unittest.TestCase):
+    def test_error_counts_filters_json_info(self):
+        raw_log = (
+            '{"_SYSTEMD_USER_UNIT": "foo.service", "MESSAGE": {"level_name": "INFO", "message": "Deprecation: ..."}}\n'
+            '{"_SYSTEMD_USER_UNIT": "bar.service", "MESSAGE": "{\\\"level\\\": 200, \\\"message\\\": \\\"info log\\\"}"}\n'
+            '{"_SYSTEMD_USER_UNIT": "baz.service", "MESSAGE": "Error message"}\n'
+        )
+        with mock.patch("shepherd.ssh", return_value=raw_log):
+            counts = sh.error_counts("-1h")
+        self.assertEqual(counts, {"baz.service": 1})
