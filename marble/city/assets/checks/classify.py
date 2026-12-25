@@ -1084,6 +1084,14 @@ def relative_path_problems(label, check, paths):
     ma-43d030e7 and ma-7hyon2m3 (2026-12-25) after a deploy that worked."""
     named = [x for x in dict.fromkeys(paths)
              if re.search(r"(?<![\w./~$-])" + re.escape(x) + r"(?![\w/.-])", check)]
+    # A directory or file under the change's own top-level directories counts too:
+    # `python3 -m unittest discover -s marble/city/tests` failed the settle step of
+    # ma-2oko67ok (pass gcg-814402) ten times, and the undo reverted a working fix.
+    tops = {x.split("/", 1)[0] for x in paths if "/" in x}
+    for token in re.findall(r"(?<![\w./~$:-])([\w][\w.-]*/[\w./-]*)", check):
+        token = token.rstrip("/.")
+        if token.split("/", 1)[0] in tops and token not in named:
+            named.append(token)
     problems = []
     for path in named:
         if lanes.lane(path) == lanes.MARBLE:

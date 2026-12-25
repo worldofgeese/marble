@@ -316,6 +316,20 @@ class ImageRulesTest(unittest.TestCase):
 
 
 class CheckRuleTest(unittest.TestCase):
+    def test_a_check_naming_a_test_directory_of_the_change_is_refused(self):
+        problems = classify.relative_path_problems(
+            "c1", "python3 -m unittest discover -s marble/city/tests -p test_shepherd.py",
+            ["marble/city/assets/shepherd.py"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("`marble/city/tests`", problems[0])
+
+    def test_an_absolute_or_home_path_is_not_refused(self):
+        for check in ("test -f ~/openclaw-config/marble/city/x.py",
+                      "test -f /srv/marble/marble/marble/city/x.py",
+                      "curl -s http://host:8372/marble/city/x"):
+            self.assertEqual(classify.relative_path_problems(
+                "c1", check, ["marble/city/x.py"]), [], check)
+
     def test_a_check_that_only_tests_is_active_is_refused(self):
         _, feedback = refused(dict(GOOD, check="systemctl --user is-active calendar.service"))
         self.assertIn("tests only whether a unit is running", feedback)
