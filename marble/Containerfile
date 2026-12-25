@@ -23,8 +23,8 @@ RUN apt-get update \
 # GC_COMMIT is the exact upstream commit the edge asset was built from;
 # factory-packs pins city packs to this same commit so binary and packs never drift.
 ARG GC_VERSION=edge
-ARG GC_COMMIT=011548c7b8cf3769d5b903ee11460f92e7f98afe
-ARG GC_SHA256=a342523ea33ef16c7512a87e79f79177469f0682fb7ffb3779de01013c00feac
+ARG GC_COMMIT=f085dde4f1566882939c1f4c39781dfa275302c4
+ARG GC_SHA256=8da95650533c6310fa75cbefd4499fd07fa4ac140a6213591ee95764311aa5cf
 ARG BD_VERSION=1.4.0
 ARG BD_SHA256=aa15ed0645ad56ccccfb152d636c88877a3b8715c5c0c4a517da72dab0b81c5d
 # Dolt 2.6.0 or newer: the first release that distrusts the compromised eMudhra CAs.
