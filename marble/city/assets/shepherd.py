@@ -332,6 +332,8 @@ def error_counts(since):
             entry = json.loads(raw)
         except ValueError:
             continue
+        if "INFO" in raw or "deprecat" in raw.lower():
+            continue
         key = HEX.sub("*", entry.get("_SYSTEMD_USER_UNIT") or entry.get("SYSLOG_IDENTIFIER") or "?")
         counts[key] = counts.get(key, 0) + 1
     return counts
