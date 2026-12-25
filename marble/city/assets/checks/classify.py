@@ -1077,6 +1077,26 @@ def image_inspect_template_problems(label, check):
     return problems
 
 
+def relative_path_problems(label, check, paths):
+    """The check names a file the change edits by its repository path. The check
+    runs on loving-kypris from the home directory, not in a clone, so it fails
+    whatever the change did: `test -f AGENTS.md` failed the settle step of
+    ma-43d030e7 and ma-7hyon2m3 (2026-12-25) after a deploy that worked."""
+    named = [x for x in dict.fromkeys(paths)
+             if re.search(r"(?<![\w./~$-])" + re.escape(x) + r"(?![\w/.-])", check)]
+    problems = []
+    for path in named:
+        if lanes.lane(path) == lanes.MARBLE:
+            problems.append(f"{label}: the check names `{path}` as a path, but it runs in the "
+                            "home directory on loving-kypris, which has no clone of Marble's "
+                            "repository. Test what the change does instead.")
+        else:
+            problems.append(f"{label}: the check names `{path}` as a path, but it runs in the "
+                            "home directory on loving-kypris, not in a clone. Name it "
+                            f"`{STATE_REPO.host_checkout}/{path}`.")
+    return problems
+
+
 def check_problems(label, check, repo):
     """Why this check cannot prove the change works: it cannot fail, it uses a
     `podman image inspect` --format template field podman image inspect cannot
@@ -1257,6 +1277,7 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
                         "`podman logs --since 10m NAME | grep 'pattern'`, or an HTTP or database "
                         "query.")
     problems += check_problems(label, check, repo)
+    problems += relative_path_problems(label, check, [x for x in paths if x])
 
     found = refs(text, units)
     floats = {(unit_of(name, units) or name) for name, tag in found if floating(tag)}

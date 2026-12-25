@@ -322,6 +322,21 @@ class CheckRuleTest(unittest.TestCase):
         self.assertIn("podman healthcheck run", feedback)
 
 
+    def test_a_check_naming_a_changed_file_by_its_repository_path_is_refused(self):
+        files = GOOD["files"]
+        rel = files[0]
+        _, feedback = refused(dict(GOOD, check=f"test -f {rel}"))
+        self.assertIn(f"the check names `{rel}` as a path", feedback)
+        self.assertIn(f"~/openclaw-config/{rel}", feedback.replace(
+            classify.STATE_REPO.host_checkout, "~/openclaw-config"))
+
+    def test_a_check_naming_the_file_under_the_checkout_passes(self):
+        rel = GOOD["files"][0]
+        code, verdict, _, _ = run_check({"changes": [dict(
+            GOOD, check=f"grep -q x {classify.STATE_REPO.host_checkout}/{rel}")]})
+        self.assertNotIn("as a path", json.dumps(verdict))
+
+
 class ImageInspectTemplateTest(unittest.TestCase):
     """A `podman image inspect --format` template field podman cannot evaluate
     makes the check fail whatever the change did (pass gcg-612353, change c2).

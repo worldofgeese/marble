@@ -151,8 +151,9 @@ change names when it edits `openclaw.quadlets` or `systemd/user`; nothing cascad
 After the restart the settle step runs the check once a minute, up to 10 times, 45 seconds
 each: write it single-shot, with no `sleep` or polling loop. Use `podman healthcheck run <c>`,
 not the container's health status, which stays `starting` until its first `HealthInterval=`.
-The check runs on loving-kypris: read a container's file with `podman exec`, and read no host
-path outside `~/openclaw-config/`, the unit directories and the system trees. It must be able
+The check runs on loving-kypris in the home directory, not in a clone: name a repository file
+as `~/openclaw-config/<path>` (Marble's own files have no copy there). Read a container's file
+with `podman exec`, and read no host path outside `~/openclaw-config/`, the unit directories and the system trees. It must be able
 to fail (no `|| true`, `|| exit 0`, `or true` or trailing `echo`). Test a oneshot by its
 `Result` (`systemctl --user show -P Result foo-build.service`), not `is-active`. The step has a
 60-minute cap: write `classify.json` well before it.
