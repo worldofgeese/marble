@@ -27,6 +27,7 @@ like mother's: one Forgejo issue each, closed when they go away. A check this
 pass could not run is named by unsurveyed(), so its issue is not closed as stale.
 lines() renders the Report's Paphos section from survey/paphos.json.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,16 @@ WRITE_TOKEN = "/run/secrets/marble_forgejo_token"
 # for this list on 2026-12-01 (more for a longer one), hence its own timeout.
 RELEASES = "https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=5"
 RELEASES_TIMEOUT = 15
+# Paphos runs pkgs.forgejo from nixos-unstable and upgrades itself every day
+# (den modules/paphos/system.nix: system.autoUpgrade at 05:00, nixpkgs
+# overridden to nixos-unstable). A Forgejo release reaches it once nixpkgs
+# packages it and the channel moves, so "behind codeberg" is not a fault and
+# not Marble's to fix: on 2026-12-24 every pass reported Forgejo 17.0.3 behind
+# 17.0.5 while the channel sat at 2026-12-16. The finding is the upgrade
+# itself failing (UPGRADE_FAILED); the version line says where the release is.
+NIXPKGS_FORGEJO = ("https://api.github.com/repos/NixOS/nixpkgs/contents/pkgs/by-name/fo/forgejo/"
+                   "package.nix?ref=nixos-unstable")
+NIX_VERSION = re.compile(r'^\s*version\s*=\s*"([^"]+)"', re.M)
 ARCHIVE = "kypris/marble-jsonl-archive"
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
 REPO = STATE_REPO.issues
@@ -61,7 +72,7 @@ LARGEST = 3
 SEMVER = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 HEALTH_FAIL = "Forgejo health check does not pass"
-VERSION_BEHIND = "Forgejo is behind the latest patch release of its major version"
+UPGRADE_FAILED = "Paphos's daily NixOS upgrade failed"
 PUSH_FAILING = "the city's JSONL export reports failed pushes to marble-jsonl-archive"
 PUSH_MISSING = "marble-jsonl-archive is missing the city's last JSONL export push"
 ARCHIVE_OLD = f"marble-jsonl-archive has had no backup commit for {ARCHIVE_STALE_HOURS} hours"
@@ -115,6 +126,16 @@ def latest_releases(releases):
     return (max(stable) if stable else None), by_major
 
 
+def nixpkgs_version(body):
+    """The version in nixpkgs' forgejo package.nix, from GitHub's contents API."""
+    if not isinstance(body, dict) or not isinstance(body.get("content"), str):
+        return None
+    try:
+        text = base64.b64decode(body["content"]).decode("utf-8", "replace")
+    except ValueError:
+        return None
+    m = NIX_VERSION.search(text)
+    return m.group(1) if m and semver(m.group(1)) else None
 def parse_time(text):
     try:
         return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
@@ -200,6 +221,13 @@ def collect(get=http_get, now=None, clock=time.monotonic, export_state=read_expo
                 data["latest_same_major"] = ".".join(map(str, by_major[running[0]]))
         else:
             data["checks"]["releases"] = "no stable release listed"
+    running, same = semver(data.get("version")), semver(data.get("latest_same_major"))
+    if running and same and running < same:
+        status, body = call("channel", NIXPKGS_FORGEJO, auth=False, timeout=RELEASES_TIMEOUT)
+        if status == 200:
+            data["channel"] = nixpkgs_version(body)
+            if not data["channel"]:
+                data["checks"]["channel"] = "no version in package.nix"
     status, body = call("repos", API + "/repos/search?limit=50")
     if status == 200 and isinstance(body, dict) and isinstance(body.get("data"), list):
         repos = [r for r in body["data"] if isinstance(r, dict)]
@@ -252,9 +280,9 @@ def findings(data):
     health = data.get("health") or {}
     if health.get("http") != 200 or health.get("status") != "pass":
         found.append(HEALTH_FAIL)
-    running, same = semver(data.get("version")), semver(data.get("latest_same_major"))
-    if running and same and running < same:
-        found.append(VERSION_BEHIND)
+    result = ((data.get("host_ssh") or {}).get("upgrade") or {}).get("Result")
+    if result and result != "success":
+        found.append(UPGRADE_FAILED)
     export = data.get("export") or {}
     archive = data.get("archive")
     if export.get("push_failures"):
@@ -285,8 +313,8 @@ def unsurveyed(data, title):
         return (title,)
     checks = data.get("checks") or {}
     gaps = []
-    if checks.get("version") != "read" or checks.get("releases") != "read":
-        gaps.append(title + VERSION_BEHIND)
+    if not ((data.get("host_ssh") or {}).get("upgrade") or {}).get("Result"):
+        gaps.append(title + UPGRADE_FAILED)
     if checks.get("archive") != "read":
         gaps += [title + PUSH_MISSING, title + ARCHIVE_OLD]
     if data.get("export") is None:
@@ -317,15 +345,18 @@ def reach_line(data):
     ran = [c for c in commands if "skipped" not in c]
     ok = sum(1 for c in ran if c.get("exit") == 200)
     skipped = len(commands) - len(ran)
-    line = (f"- Reach: {len(ran)} GET requests (Forgejo API, plus codeberg for releases), "
-            f"{ok} answered 200")
+    line = (f"- Reach: {len(ran)} GET requests (Forgejo API, plus codeberg and GitHub for "
+            f"releases), {ok} answered 200")
     if skipped:
         line += f", {skipped} skipped (time budget)"
-    return line + f"; no SSH (ADR-0005 decision 4); token: {data.get('token') or 'none'}."
+    ssh = "reached" if (data.get("host_ssh") or {}).get("reached") else "not reached"
+    return line + f"; host SSH {ssh}; token: {data.get('token') or 'none'}."
 
 
 SSH_PROBE = ("df -Pk / && echo ===BACKUPS=== && "
-             "ls -1t /var/lib/forgejo/backups /var/backup/forgejo 2>/dev/null | head -n 3 || true")
+             "ls -1t /var/lib/forgejo/backups /var/backup/forgejo 2>/dev/null | head -n 3 || true; "
+             "echo ===UPGRADE===; systemctl show nixos-upgrade.service -p Result "
+             "-p ExecMainExitTimestamp 2>/dev/null || true")
 
 
 def collect_ssh(timeout=10, peer=None):
@@ -336,6 +367,7 @@ def collect_ssh(timeout=10, peer=None):
     if not res.ok:
         return {"reached": False, "error": (res.stderr or f"exit {res.rc}").strip()}
     df_part, _, bk_part = res.stdout.partition("===BACKUPS===")
+    bk_part, marked, up_part = bk_part.partition("===UPGRADE===")
     disk_root = {}
     df_lines = [l.split() for l in df_part.splitlines() if l.strip()]
     if len(df_lines) >= 2 and len(df_lines[-1]) >= 5:
@@ -346,7 +378,11 @@ def collect_ssh(timeout=10, peer=None):
             "used_pct": int(pct) if pct.isdigit() else None,
         }
     backups = [l.strip() for l in bk_part.splitlines() if l.strip()]
-    return {"reached": True, "disk_root": disk_root, "backups": backups}
+    out = {"reached": True, "disk_root": disk_root, "backups": backups}
+    if marked:
+        out["upgrade"] = {k: v.strip() for k, _, v in (l.partition("=") for l in up_part.splitlines())
+                          if k in ("Result", "ExecMainExitTimestamp") and v.strip()}
+    return out
 
 
 def lines(data, issue_url=None):
@@ -367,6 +403,17 @@ def lines(data, issue_url=None):
             same = data.get("latest_same_major")
             verdict = ("up to date" if semver(data["version"]) >= semver(data["latest"]) else
                        f"behind; latest of its major is {same}" if same else "behind")
+            if same and semver(data["version"]) < semver(same):
+                channel = data.get("channel")
+                if not channel:
+                    verdict += ("; nixos-unstable's Forgejo unknown (GitHub: "
+                                f"{(data.get('checks') or {}).get('channel') or 'not read'})")
+                elif semver(channel) > semver(data["version"]):
+                    verdict += (f"; nixos-unstable ships {channel}, so Paphos's daily upgrade "
+                                "(05:00) takes it")
+                else:
+                    verdict += (f"; nixos-unstable still ships {channel}, so Paphos takes {same} "
+                                "once nixpkgs does")
             out.append(f"- Version: {data['version']}; latest Forgejo release {data['latest']}, "
                        f"{verdict}.")
         else:
@@ -403,7 +450,13 @@ def lines(data, issue_url=None):
         ssh_note = (f" Host SSH: / {disk['used_pct']}% used "
                     f"({size(disk['avail_kb'])} free)" if disk.get("avail_kb") is not None
                     else f" Host SSH: / {disk['used_pct']}% used")
-        ssh_note += f"; latest backup: {bk[0]}." if bk else "; no host backup files found."
+        ssh_note += f"; latest backup: {bk[0]}" if bk else "; no host backup files found"
+        upgrade = host_ssh.get("upgrade") or {}
+        if upgrade.get("Result"):
+            ssh_note += (f"; daily NixOS upgrade: {upgrade['Result']}"
+                         + (f", last run {upgrade['ExecMainExitTimestamp']}"
+                            if upgrade.get("ExecMainExitTimestamp") else ""))
+        ssh_note += "."
     else:
         ssh_note = (" Disk, cron and the host's own Forgejo backup are not visible through the "
                     "API (bead home-manager-832c.12.4.2).")

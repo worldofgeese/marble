@@ -5,6 +5,7 @@ bodies are the shapes they answered Marble's token on 2026-12-01. Nothing
 touches a host or the network.
 """
 import importlib.util
+import base64
 import json
 import sys
 import tempfile
@@ -46,10 +47,16 @@ COMMITS = [{"sha": "abc", "created": "2026-12-01T09:04:16Z",
 STATE = {"last_logged_mode": "push", "consecutive_push_failures": 0,
          "last_push_at": "2026-12-01T09:04:21Z"}
 TOKEN = ("/run/secrets/marble_forgejo_token", "Marble's write token")
+UPGRADED = {"Result": "success", "ExecMainExitTimestamp": "Fri 2026-12-25 05:09:33 CET"}
+SSH = {"reached": True, "disk_root": {"avail_kb": 50 << 20, "used_pct": 40}, "backups": [],
+       "upgrade": UPGRADED}
+def package_nix(version):
+    text = f'import ./generic.nix {{\n  version = "{version}";\n  lts = false;\n}}\n'
+    return {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"}
 
 
 def forgejo(version="17.0.2", health=(200, HEALTHZ), releases=(200, RELEASES), commits=COMMITS,
-            down=False):
+            down=False, channel=(200, package_nix("17.0.2"))):
     calls = []
 
     def get(url, token, timeout):
@@ -61,6 +68,8 @@ def forgejo(version="17.0.2", health=(200, HEALTHZ), releases=(200, RELEASES), c
             return (*health, None)
         if url == paphos.RELEASES:
             return (*releases, None)
+        if url == paphos.NIXPKGS_FORGEJO:
+            return (*channel, None)
         if url == paphos.API + "/version":
             return 200, {"version": version}, None
         if url == paphos.API + "/repos/search?limit=50":
@@ -73,9 +82,10 @@ def forgejo(version="17.0.2", health=(200, HEALTHZ), releases=(200, RELEASES), c
     return get, calls
 
 
-def collect(state=STATE, **kw):
+def collect(state=STATE, ssh=SSH, **kw):
     get, calls = forgejo(**kw)
-    data = paphos.collect(get, now=NOW, export_state=lambda: state, token=TOKEN)
+    with mock.patch.object(paphos, "collect_ssh", return_value=ssh):
+        data = paphos.collect(get, now=NOW, export_state=lambda: state, token=TOKEN)
     return data, calls
 
 
@@ -138,6 +148,12 @@ class CollectSsh(unittest.TestCase):
             "backups": ["forgejo-2026-12-22.zip"]})
         self.assertEqual(peer.options[0]["timeout"], 10)
 
+    def test_the_daily_upgrade_is_read(self):
+        out = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+               "/dev/sda1 100 40 60 40% /\n===BACKUPS===\n===UPGRADE===\n"
+               "Result=success\nExecMainExitTimestamp=Fri 2026-12-25 05:09:33 CET\n")
+        peer = FakeRemotePeer({("paphos", paphos.SSH_PROBE): CommandResult(0, out, "")})
+        self.assertEqual(paphos.collect_ssh(peer=peer)["upgrade"], UPGRADED)
     def test_unreachable_or_timed_out_is_not_reached(self):
         for result, error in ((CommandResult(255, "", "ssh: no route\n"), "ssh: no route"),
                               (CommandResult(124, "", ""), "exit 124")):
@@ -159,7 +175,8 @@ class Findings(unittest.TestCase):
                           state=dict(STATE, consecutive_push_failures=3,
                                      last_push_at="2026-12-01T11:30:00Z"),
                           commits=[{"commit": {"committer": {"date": "2026-11-30T20:00:00Z"}}}])
-        self.assertEqual(paphos.findings(data), [paphos.HEALTH_FAIL, paphos.VERSION_BEHIND,
+        data["host_ssh"] = dict(SSH, upgrade={"Result": "exit-code"})
+        self.assertEqual(paphos.findings(data), [paphos.HEALTH_FAIL, paphos.UPGRADE_FAILED,
                                                  paphos.PUSH_FAILING, paphos.PUSH_MISSING,
                                                  paphos.ARCHIVE_OLD])
         self.assertFalse(any(ch.isdigit() for f in paphos.findings(data)
@@ -171,11 +188,44 @@ class Findings(unittest.TestCase):
         self.assertIn("latest Forgejo release 17.0.2, behind; latest of its major is 15.0.12",
                       "\n".join(paphos.lines(data)))
 
-    def test_codeberg_down_keeps_the_version_issue_open(self):
+    def test_codeberg_down_is_no_finding(self):
         data, _ = collect(version="17.0.1", releases=(None, None))
         self.assertEqual(paphos.findings(data), [])
-        self.assertEqual(paphos.unsurveyed(data, "T: "), ("T: " + paphos.VERSION_BEHIND,))
+        self.assertEqual(paphos.unsurveyed(data, "T: "), ())
         self.assertIn("latest release unknown", "\n".join(paphos.lines(data)))
+
+    def test_a_release_nixpkgs_has_not_packaged_is_no_finding(self):
+        """2026-12-24: Paphos ran 17.0.3, codeberg had 17.0.5 and nixos-unstable
+        still shipped 17.0.3. Every pass reported it; nothing was Marble's to do."""
+        data, calls = collect(version="17.0.1", channel=(200, package_nix("17.0.1")))
+        self.assertIn(paphos.NIXPKGS_FORGEJO, [u for u, _ in calls])
+        self.assertIsNone([t for u, t in calls if u == paphos.NIXPKGS_FORGEJO][0], "no token off Forgejo")
+        self.assertEqual(paphos.findings(data), [])
+        self.assertIn("behind; latest of its major is 17.0.2; nixos-unstable still ships 17.0.1, "
+                      "so Paphos takes 17.0.2 once nixpkgs does.", "\n".join(paphos.lines(data)))
+
+    def test_a_release_nixpkgs_ships_waits_for_the_daily_upgrade(self):
+        data, _ = collect(version="17.0.1")
+        self.assertEqual(paphos.findings(data), [])
+        text = "\n".join(paphos.lines(data))
+        self.assertIn("nixos-unstable ships 17.0.2, so Paphos's daily upgrade (05:00) takes it.", text)
+        self.assertIn("daily NixOS upgrade: success, last run Fri 2026-12-25 05:09:33 CET.", text)
+
+    def test_github_down_says_so(self):
+        data, _ = collect(version="17.0.1", channel=(403, {"message": "API rate limit exceeded"}))
+        self.assertEqual(paphos.findings(data), [])
+        self.assertIn("nixos-unstable's Forgejo unknown (GitHub: HTTP 403)", "\n".join(paphos.lines(data)))
+
+    def test_an_up_to_date_forgejo_does_not_ask_github(self):
+        _, calls = collect()
+        self.assertNotIn(paphos.NIXPKGS_FORGEJO, [u for u, _ in calls])
+
+    def test_a_failed_upgrade_is_the_finding_and_an_unread_one_keeps_it_open(self):
+        data, _ = collect(ssh=dict(SSH, upgrade={"Result": "exit-code"}))
+        self.assertEqual(paphos.findings(data), [paphos.UPGRADE_FAILED])
+        data, _ = collect(ssh={"reached": False, "error": "ssh: no route"})
+        self.assertEqual(paphos.findings(data), [])
+        self.assertEqual(paphos.unsurveyed(data, "T: "), ("T: " + paphos.UPGRADE_FAILED,))
 
     def test_quiet_v2_archive_synced_with_local_head_has_no_findings(self):
         get, _ = forgejo(commits=[{
@@ -210,14 +260,13 @@ class Findings(unittest.TestCase):
 
 class Survey(unittest.TestCase):
     def test_findings_become_patterns_with_their_own_title(self):
-        get, _ = forgejo(version="17.0.1")
         data, found = survey.survey_paphos(
-            lambda: paphos.collect(get, now=NOW, export_state=lambda: STATE, token=TOKEN))
-        self.assertEqual([p["pattern"] for p in found], [paphos.VERSION_BEHIND])
+            lambda: collect(ssh=dict(SSH, upgrade={"Result": "exit-code"}))[0])
+        self.assertEqual([p["pattern"] for p in found], [paphos.UPGRADE_FAILED])
         self.assertEqual(found[0]["container"], "paphos")
         self.assertEqual(survey.issue_for(found[0])["title"],
-                         "Finding on paphos: " + paphos.VERSION_BEHIND)
-        self.assertNotEqual(found[0]["id"], survey.pattern_id("mother", paphos.VERSION_BEHIND))
+                         "Finding on paphos: " + paphos.UPGRADE_FAILED)
+        self.assertNotEqual(found[0]["id"], survey.pattern_id("mother", paphos.UPGRADE_FAILED))
 
     def test_collect_exception_does_not_raise(self):
         def boom():
@@ -255,7 +304,7 @@ class Lines(unittest.TestCase):
         self.assertIn("Push mirrors of kypris/openclaw-config: not readable with this token "
                       "(HTTP 403); runners: not readable with this token (HTTP 403).", text)
         self.assertIn("- Findings: none.", text)
-        self.assertIn("no SSH (ADR-0005 decision 4)", out[-1])
+        self.assertIn("host SSH reached", out[-1])
         self.assertIn("7 GET requests", out[-1])
 
     def test_report_reads_the_survey_record(self):
@@ -264,10 +313,10 @@ class Lines(unittest.TestCase):
             self.assertEqual(report.paphos_lines(d), ["paphos: not surveyed this pass."])
             (Path(d) / "survey").mkdir()
             (Path(d) / "survey" / "paphos.json").write_text(json.dumps(
-                dict(data, findings=[{"text": paphos.VERSION_BEHIND, "issue": 41}])))
+                dict(data, findings=[{"text": paphos.UPGRADE_FAILED, "issue": 41}])))
             out = report.paphos_lines(d)
         self.assertTrue(out[0].startswith("paphos (Forgejo 17.0.1)"))
-        self.assertIn(paphos.VERSION_BEHIND + " (https://paphos.hound-celsius.ts.net/"
+        self.assertIn(paphos.UPGRADE_FAILED + " (https://paphos.hound-celsius.ts.net/"
                       "kypris/openclaw-config/issues/41)", "\n".join(out))
 
 
