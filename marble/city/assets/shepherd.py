@@ -325,14 +325,30 @@ def recurring(week):
 
 def error_counts(since):
     out = ssh("host", "journalctl", "--user", "-p", "err", "--since", since, "-o", "json",
-              "--output-fields=_SYSTEMD_USER_UNIT,SYSLOG_IDENTIFIER", "--no-pager", timeout=60)
+              "--output-fields=_SYSTEMD_USER_UNIT,SYSLOG_IDENTIFIER,MESSAGE", "--no-pager", timeout=60)
     counts = {}
     for raw in out.splitlines():
         try:
             entry = json.loads(raw)
         except ValueError:
             continue
-        if "INFO" in raw or "deprecat" in raw.lower():
+        message = entry.get("MESSAGE") or ""
+        level_name = ""
+        if isinstance(message, dict):
+            level_name = message.get("level_name") or message.get("level") or ""
+        elif isinstance(message, list):
+            continue
+        elif isinstance(message, str):
+            try:
+                msg_json = json.loads(message)
+                level_name = msg_json.get("level_name") or msg_json.get("level") or ""
+            except (ValueError, TypeError):
+                level_name = ""
+        if level_name in ("INFO", "NOTICE", "DEBUG"):
+            continue
+        if isinstance(level_name, int) and level_name < 400:
+            continue
+        if isinstance(level_name, str) and level_name.isdigit() and int(level_name) < 400:
             continue
         key = HEX.sub("*", entry.get("_SYSTEMD_USER_UNIT") or entry.get("SYSLOG_IDENTIFIER") or "?")
         counts[key] = counts.get(key, 0) + 1
