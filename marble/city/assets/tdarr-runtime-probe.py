@@ -59,6 +59,7 @@ def report_status(root, job):
         if before.st_size > 16_000_000:
             return 'malformed'
         source_match, end_ms = False, None
+        failed = 'error' in str(job.get('status') or '').lower()
         with path.open('rb') as stream:
             for line in stream:
                 if job_id.encode() not in line:
@@ -69,7 +70,11 @@ def report_status(root, job):
                         source_match |= source.get('file') == job.get('file')
                     except (ValueError, KeyError, TypeError):
                         pass
-                if b'Item processing end' in line:
+                # A job the server finished ends with "Item processing end". A
+                # transcode error never reaches the server's staging, so its
+                # report ends with the worker's "Worker processing end" (every
+                # error on 2026-12-25 then read as "job report unconfirmed").
+                if b'Item processing end' in line or (failed and b'Worker processing end' in line):
                     stamp = re.search(rb'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z', line)
                     if stamp:
                         end_ms = datetime.fromisoformat(

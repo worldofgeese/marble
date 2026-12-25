@@ -36,5 +36,21 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(status(tmp, job), "missing")
 
 
+    def test_a_transcode_error_ends_with_the_worker(self):
+        job = {"_id": "job", "file": "/media/a", "end": 1797343200000, "status": "Transcode error",
+               "job": {"jobId": "job", "fileId": "file", "footprintId": "foot"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "foot" / "file"
+            path.parent.mkdir()
+            source = json.dumps({"sourceFile": {"file": job["file"]}})
+            path.write_text("job fileVersionLogJSONString:" + source + "\n2026-12-15T20:00:00.000Z "
+                            "job:Node[InternalNode]:Worker[a]:[Step W10] Worker processing end\n")
+            import os
+            os.utime(path, (1797343201, 1797343201))
+            self.assertEqual(status(tmp, job), "matched")
+            # A finished (successful) job still needs the server's end.
+            self.assertEqual(status(tmp, dict(job, status="Transcode success")), "mismatch")
+
+
 if __name__ == "__main__":
     unittest.main()
