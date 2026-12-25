@@ -144,11 +144,12 @@ _ASSETS_DIR = str(Path(__file__).resolve().parents[1])
 if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import changes as _domain_changes
-from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
+from marble_core.adapters.state_repo import LOCATION as STATE_REPO, MARBLE_SRC, same_clone  # noqa: E402
 from marble_core.domain import owner_keep
+from marble_core.domain import lanes  # noqa: E402
 from marble_core.adapters import files  # noqa: E402
 from marble_core.adapters.git import Git, GitError  # noqa: E402
-from marble_core.adapters.state_tree import DirTree, GitRefTree  # noqa: E402
+from marble_core.adapters.state_tree import DirTree, GitRefTree, LaneTree  # noqa: E402
 from marble_core.ports.state_tree import StateTree  # noqa: E402
 from marble_core.domain.changes import (
     clean_path, clip, image_base, image_tag, plan_digest, text_of, unit_of,
@@ -191,6 +192,9 @@ ALWAYS_ALLOWED = _domain_changes.ALWAYS_ALLOWED
 PASSES = Path(os.environ.get("MARBLE_PASSES") or "/srv/marble/passes")
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 REPO = Path(STATE_REPO.clone)
+# Marble's own clone once it is not the state clone (ADR-0015 step 6): marble/
+# plan paths are checked against its origin/main. None while one clone holds both.
+MARBLE_CLONE = None if same_clone(MARBLE_SRC, STATE_REPO.clone) else Path(MARBLE_SRC)
 FEEDBACK = "classify-feedback.md"
 VERDICT = "classify-check.json"
 CONTEXT = "context.json"
@@ -1240,7 +1244,9 @@ def change_problems(n, change, units, repo, claims=(set(), set())):
             problems.append(f"{label}: `{str(raw).strip() or '(empty)'}` is not a path inside "
                             "the repository.")
         elif repo is not None and not tree_has(repo, path):
-            problems.append(f"{label}: `{path}` is not a file in openclaw-config's {MAIN}. "
+            where = ("Marble's repository" if isinstance(repo, LaneTree)
+                     and lanes.lane(path) == lanes.MARBLE else "openclaw-config")
+            problems.append(f"{label}: `{path}` is not a file in {where}'s {MAIN}. "
                             "Name a path that exists there.")
 
     check = str(change.get("check") or "")
@@ -1702,6 +1708,8 @@ def main(argv=()):
                                     "step wrote an empty map", mine)
     try:
         repo = open_main(REPO)
+        if MARBLE_CLONE is not None and not same_clone(str(REPO), str(MARBLE_CLONE)):
+            repo = LaneTree(repo, open_main(MARBLE_CLONE))
     except Missing as e:
         return cannot_run(pass_dir, f"{clip(e)}. The check cannot test the plan's paths, so "
                                     "no plan passes until the clone is back.", mine)

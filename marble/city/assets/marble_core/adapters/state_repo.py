@@ -15,6 +15,13 @@ use LOCATION (or locate() in tests):
 
 An empty setting counts as unset. A bad one fails at import, so a step never
 runs against a repository it did not mean.
+
+A setting missing from this process's environment is read from the
+container's own (PID 1's, /proc/1/environ): Gas City runs a formula's
+[steps.check] script with only PATH, HOME, BEADS_* and GC_* from the
+environment, so classify never saw the unit's MARBLE_SRC_REPO, took the state
+clone for Marble's clone, and refused every marble/ path (ma-0yxc860c,
+2026-12-25). This process's own setting still wins.
 """
 import os
 from typing import Mapping, Optional
@@ -26,6 +33,24 @@ HOST_CHECKOUT = "~/openclaw-config"
 ISSUES = "kypris/openclaw-config"
 
 
+CONTAINER_ENV = "/proc/1/environ"
+def _container_env(path: Optional[str] = None) -> dict:
+    """The container's MARBLE_* settings, or {} where they cannot be read
+    (outside the container PID 1's environment is not ours to read)."""
+    try:
+        with open(path or CONTAINER_ENV, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return {}
+    out = {}
+    for item in raw.split(b"\0"):
+        name, sep, value = item.decode("utf-8", "replace").partition("=")
+        if sep and name.startswith("MARBLE_"):
+            out[name] = value
+    return out
+def _environment() -> Mapping[str, str]:
+    """This process's settings, with the container's for any it lacks."""
+    return {**_container_env(), **{k: v for k, v in os.environ.items() if v.strip()}}
 def _setting(env: Mapping[str, str], *names: str) -> Optional[str]:
     for name in names:
         value = env.get(name, "").strip()
@@ -35,7 +60,7 @@ def _setting(env: Mapping[str, str], *names: str) -> Optional[str]:
 
 
 def locate(env: Optional[Mapping[str, str]] = None) -> StateRepoLocation:
-    env = os.environ if env is None else env
+    env = _environment() if env is None else env
     return StateRepoLocation(
         clone=_setting(env, "MARBLE_STATE_REPO", "MARBLE_REPO") or CLONE,
         host_checkout=_setting(env, "MARBLE_STATE_HOST_CHECKOUT") or HOST_CHECKOUT,
@@ -44,7 +69,7 @@ def locate(env: Optional[Mapping[str, str]] = None) -> StateRepoLocation:
 
 
 def marble_source(env: Optional[Mapping[str, str]] = None) -> str:
-    env = os.environ if env is None else env
+    env = _environment() if env is None else env
     src = _setting(env, "MARBLE_SRC_REPO") or locate(env).clone
     if not src.startswith("/"):
         raise ValueError(f"Marble's clone must be an absolute path, not {src!r}")
@@ -53,7 +78,7 @@ def marble_source(env: Optional[Mapping[str, str]] = None) -> str:
 
 def marble_slug(env: Optional[Mapping[str, str]] = None) -> str:
     """The Forgejo owner/name of Marble's own repository, for commit links."""
-    env = os.environ if env is None else env
+    env = _environment() if env is None else env
     slug = _setting(env, "MARBLE_SRC_SLUG") or locate(env).issues
     if not _SLUG.match(slug):
         raise ValueError(f"Marble's repository must be owner/name, not {slug!r}")

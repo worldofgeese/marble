@@ -6,8 +6,12 @@ different repository from Marble's own, so every step must name it through
 marble_core.adapters.state_repo, and nowhere else.
 """
 import ast
+import os
+import shutil
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
@@ -73,6 +77,30 @@ def _docstrings(tree):
             body = node.body
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
                 yield body[0].value
+
+
+class ContainerEnvironment(unittest.TestCase):
+    """ma-0yxc860c: a check runs with Gas City's reduced environment; the
+    container's own still names Marble's clone."""
+    def environ(self, text):
+        path = Path(tempfile.mkdtemp()) / "environ"
+        self.addCleanup(shutil.rmtree, path.parent)
+        path.write_bytes(text)
+        return str(path)
+    def test_the_containers_marble_settings_are_read(self):
+        path = self.environ(b"PATH=/bin\0MARBLE_SRC_REPO=/srv/marble/marble\0MARBLE_SRC_SLUG=kypris/marble\0")
+        self.assertEqual(state_repo._container_env(path),
+                         {"MARBLE_SRC_REPO": "/srv/marble/marble", "MARBLE_SRC_SLUG": "kypris/marble"})
+    def test_an_unreadable_environment_is_empty(self):
+        self.assertEqual(state_repo._container_env("/nonexistent/environ"), {})
+    def test_a_check_without_the_setting_gets_the_containers(self):
+        path = self.environ(b"MARBLE_SRC_REPO=/srv/marble/marble\0")
+        with patch.object(state_repo, "CONTAINER_ENV", path), \
+             patch.dict(os.environ, {"PATH": "/bin"}, clear=True):
+            self.assertEqual(state_repo.marble_source(), "/srv/marble/marble")
+        with patch.object(state_repo, "CONTAINER_ENV", path), \
+             patch.dict(os.environ, {"MARBLE_SRC_REPO": "/srv/x"}, clear=True):
+            self.assertEqual(state_repo.marble_source(), "/srv/x")
 
 
 class TwoClones(unittest.TestCase):

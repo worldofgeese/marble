@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from marble_core.adapters.git import Git, GitError
+from marble_core.domain import lanes
 
 
 def _clean(prefix: str) -> str:
@@ -79,3 +80,35 @@ class DirTree:
             for name in filenames:
                 found.append((Path(dirpath) / name).relative_to(self.root).as_posix())
         return sorted(found)
+
+
+class LaneTree:
+    """The two lanes' trees read as one (ADR-0015): a `marble/` path from
+    Marble's repository, every other path from the state repo. After the split
+    the state repo has no marble/ tree, so a plan that names Marble's own files
+    was refused as "not a file" by a check that read only the state repo
+    (ma-0yxc860c, 2026-12-25). root is the state tree's: holds and the host
+    checkout belong to the state lane."""
+
+    def __init__(self, state, marble):
+        self.state = state
+        self.marble = marble
+
+    @property
+    def root(self) -> Path:
+        return self.state.root
+
+    def tree(self, path: str):
+        return self.marble if lanes.lane(path) == lanes.MARBLE else self.state
+
+    def has(self, path: str) -> bool:
+        return self.tree(path).has(path)
+
+    def read(self, path: str) -> Optional[str]:
+        return self.tree(path).read(path)
+
+    def list(self, prefix: str = "") -> list[str]:
+        if _clean(prefix):
+            return self.tree(_clean(prefix)).list(prefix)
+        return sorted(set(self.state.list()) | set(self.marble.list(lanes.ROOT)))
+

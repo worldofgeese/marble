@@ -88,7 +88,7 @@ def make_clone(root, files, ahead=(), stale=(), origin_main=True, contents=None)
 
 def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
               claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True,
-              freshness=None, contents=None, seed=None, argv=()):
+              freshness=None, contents=None, seed=None, argv=(), marble_files=None):
     """Run the check over this plan; return (exit code, verdict, feedback, stdout).
 
     claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
@@ -96,12 +96,17 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
     them afterwards. freshness is the freshness step's freshness.json. contents
     gives a file of the clone its text (a hold line in openclaw.quadlets); seed
     writes files into the pass directory first (a stale verdict); argv is the
-    check's command line (`--self-check`)."""
+    check's command line (`--self-check`). marble_files, when given, makes a
+    second clone, Marble's own (ADR-0015 step 6), holding them."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         pass_dir = root / "passes" / "p1"
         pass_dir.mkdir(parents=True)
         working = make_clone(root, files, ahead, stale, origin_main, contents)
+        marble = None
+        if marble_files is not None:
+            (root / "marble-src").mkdir()
+            marble = make_clone(root / "marble-src", marble_files)
         for name, text in (seed or {}).items():
             (pass_dir / name).write_text(text)
         if units is not None:
@@ -120,6 +125,7 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, env), \
                 patch.object(classify, "REPO", working if repo else root / "missing"), \
+                patch.object(classify, "MARBLE_CLONE", marble), \
                 patch.object(classify, "CITY", root / "city"), \
                 redirect_stdout(out), redirect_stderr(err):
             code = classify.main(argv)
@@ -225,6 +231,23 @@ class NamesAndClassesTest(unittest.TestCase):
         code, _, feedback, _ = run_check({"changes": [dict(GOOD, files=[old])]}, stale=[old])
         self.assertEqual(code, classify.EX_REFUSED)
         self.assertIn(f"`{old}` is not a file in openclaw-config's origin/main", feedback)
+
+    def test_a_marble_path_is_checked_against_marbles_own_repository(self):
+        """ma-0yxc860c: after the split the state repo has no marble/ tree."""
+        state = ("AGENTS.md", "openclaw.quadlets", "calendar.env")
+        mine = "marble/city/assets/checks/classify.py"
+        change = dict(GOOD, title="Fix the classify check", files=[mine],
+                      plan="resolve marble/ plan paths against Marble's repository")
+        code, verdict, feedback, _ = run_check({"changes": [change]}, files=state,
+                                               marble_files=("marble/Containerfile", mine))
+        self.assertEqual(code, classify.EX_OK, (verdict or {}).get("problems"))
+        code, _, feedback, _ = run_check({"changes": [dict(change, files=["marble/city/nope.py"])]},
+                                         files=state, marble_files=("marble/Containerfile", mine))
+        self.assertEqual(code, classify.EX_REFUSED)
+        self.assertIn("`marble/city/nope.py` is not a file in Marble's repository's origin/main", feedback)
+        code, _, feedback, _ = run_check({"changes": [dict(GOOD, files=["marble/Containerfile"])]},
+                                         files=FILES, marble_files=("AGENTS.md",))
+        self.assertEqual(code, classify.EX_REFUSED, "a marble/ path only the state repo has is refused")
 
     def test_more_than_three_changes_are_refused(self):
         code, _, feedback, _ = run_check({"changes": [GOOD, GOOD, GOOD, GOOD]})
