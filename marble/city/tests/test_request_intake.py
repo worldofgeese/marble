@@ -135,6 +135,28 @@ class RequestStepTakesTheBead(unittest.TestCase):
         self.assertTrue(any(c[:3] == ("comments", "add", "ma-gikj4") for c in calls))
 
 
+    def test_giving_up_is_one_notice_and_no_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls, notices = [], []
+            def bd(*args):
+                calls.append(args)
+                return json.dumps([BEAD]) if args[:1] == ("list",) else ""
+            out = io.StringIO()
+            with mock.patch.object(request, "PASS_DIR", Path(tmp)), \
+                    mock.patch.object(request, "DRY_RUN", False), \
+                    mock.patch.object(request, "forgejo_all", lambda path: [ISSUE]), \
+                    mock.patch.object(request, "forgejo", side_effect=AssertionError("no Forgejo write")), \
+                    mock.patch.object(request, "earlier_runs", lambda key: ["gcg-1", "gcg-2", "gcg-3"]), \
+                    mock.patch.object(request, "bd", bd, create=True), \
+                    mock.patch.object(request._common, "notify", lambda *a: notices.append(a)), \
+                    redirect_stdout(out), self.assertRaises(SystemExit):
+                request.main()
+            result = json.loads(out.getvalue())
+        self.assertEqual(result["outcome"], "skipped")
+        self.assertEqual(result["root_metadata"]["marble.failure"], request.GAVE_UP)
+        self.assertEqual([n[0] for n in notices], ["request ma-gikj4 stopped"])
+        self.assertTrue(any(c[:2] == ("close", "ma-gikj4") for c in calls))
+        self.assertFalse((Path(tmp) / "request.json").exists())
 class ReportAnswersTheBead(unittest.TestCase):
 
     def answer(self, fails, answer="Found it.", changes=None):

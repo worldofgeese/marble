@@ -519,6 +519,23 @@ class TestLimitsWidened(unittest.TestCase):
 
 class TestMainIntegration(unittest.TestCase):
     """Integration tests calling report.main() with mocks."""
+    def test_a_request_given_up_sends_nothing_more(self):
+        """The request step already closed it and sent "request ... stopped"; the
+        pass that gave up used to add a Report and "passes are failing"."""
+        root = {"id": "ma-current", "metadata": {"marble.request": "ma-gikj4",
+                                                 "marble.failure": "request-gave-up"}}
+        steps = [{"id": "ma-r", "metadata": {"marble.step": "request", "gc.outcome": "skipped"},
+                  "close_reason": "Marble stopped request ma-gikj4 after 3 runs: a, b, c."}]
+        with patch.object(report, "bd_json", side_effect=[[root], steps, []]), \
+                patch.object(report, "mail") as mail, \
+                patch.object(report, "answer_request", side_effect=AssertionError("answered")), \
+                patch.object(report, "done"), \
+                patch.object(report, "previous_verdict", return_value=(True, ["x"])), \
+                patch.object(report, "pass_inputs", return_value=({"files": [], "units": []}, [])), \
+                patch.object(report, "self_filed_line", return_value=None), \
+                patch.object(report, "PASS", "ma-current"):
+            report.main()
+        self.assertEqual(mail.call_args_list, [])
 
     @patch.object(report, "limits_lines", return_value=["Limits widened: none."])
     @patch.object(report, "bd_json")

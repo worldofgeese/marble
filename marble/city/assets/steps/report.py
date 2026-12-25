@@ -992,6 +992,12 @@ def main():
     recovered = quota_recovery_line(root_meta)
     request = root_meta.get("marble.request")
     stalled = root_meta.get("marble.stalled")
+    gave_up = root_meta.get("marble.failure") == "request-gave-up"
+    if gave_up:
+        # The request step closed the request and sent "request ... stopped";
+        # this pass ran nothing else, so there is nothing to answer or report,
+        # and no verdict ("passes work again" after the failed runs is false).
+        request = None
     if request and stalled:  # no answer: the request runs again
         unanswered = f"the model stopped answering in {stalled}"
     else:
@@ -1027,8 +1033,8 @@ def main():
     new = set(causes(loud)) - set(previous_causes or [])
     again = bool(repeated) and bool(new) and new <= set(causes(failing(
         root_meta, [s for s in steps if (s.get("metadata") or {}).get("marble.step") in repeated])))
-    notice = failing_notice(fails, loud, loud_before, previous_causes, again, was_failing, stalled,
-                            unanswered)
+    notice = None if gave_up else failing_notice(fails, loud, loud_before, previous_causes, again,
+                                                 was_failing, stalled, unanswered)
     if notice:
         subject, text, is_loud, what = notice
         mail(subject, text, loud=is_loud)

@@ -34,6 +34,7 @@ CITY = str(Path(__file__).resolve().parents[2])
 RUN_PAGE = f"https://marble.hound-celsius.ts.net/city/marble/runs/{PASS}"
 REQUESTER = intake.REQUESTER
 MAX_TRIES = 3
+GAVE_UP = "request-gave-up"
 MAX_BODY = 6000
 
 
@@ -90,8 +91,11 @@ def main():
             close(key, f"gave up after {len(tries)} runs: {', '.join(tries)}")
             _common.notify(f"request {named} stopped", f"{text} {url}", True,
                            f"marble-request-{key}-gave-up")
-        done("fail", f"Marble stopped request {named} after {len(tries)} runs: {', '.join(tries)}.",
-             root_metadata={**root, "marble.failure": "request-gave-up"})
+        # Skipped, not failed: the Notice above is the whole outcome. As a failure
+        # the pass also sent a Report and "passes are failing" saying it again
+        # (ma-4q7xvkm5, ma-0yxc860c, ma-1elljbu5 on 2026-12-25: three messages each).
+        done("skipped", f"Marble stopped request {named} after {len(tries)} runs: {', '.join(tries)}.",
+             root_metadata={**root, "marble.failure": GAVE_UP})
     body = (item.get("description" if intake.is_bead(key) else "body") or "").strip()
     if len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n[cut]"
