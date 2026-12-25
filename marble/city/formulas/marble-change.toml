@@ -70,6 +70,9 @@ its check on loving-kypris: `{check}`
    same message and `Marble-Change` line. Without it, everything is in the one worktree.
 3. Commit it there as one commit: `git -C <worktree path> add <files>` and
    `git -C <worktree path> commit -m '<type>(<scope>): <what changed>' -m '<the plan>' -m 'Marble-Change: {pass}/{change_id}'`.
+   Add every file you created or changed, new files too: the deploy step refuses a
+   worktree with anything left uncommitted (`git -C <worktree path> status --short`
+   must print nothing after the commit).
    Each `-m` is its own paragraph, so the plan reaches the commit body and the
    `Marble-Change` line stays a line of its own. Git is set up as Marble. Write
    an imperative subject line. Keep the plan's words: the body carries the same plan the Report prints

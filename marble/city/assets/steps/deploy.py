@@ -183,10 +183,29 @@ def marble_lane_identity():
     return lane_bead, receipt
 
 
+RECEIPT_ERROR = ""
 try:
     RECEIPT = worktree_identity()
-except (wt.ReceiptError, OSError, ValueError):
-    RECEIPT = None
+except (wt.ReceiptError, OSError, ValueError) as e:
+    RECEIPT, RECEIPT_ERROR = None, str(e)[:300]
+
+
+def no_receipt(cid, outcome, error=None):
+    """Why a change has no usable worktree receipt, in words the next try can act on.
+
+    A receipt that exists but does not verify names its reason: a worktree the
+    apply step left with uncommitted files reads "worktree_dirty: ?? <file>",
+    and saying only "no worktree receipt" sent three tries of a pass to the same
+    wall (pass gcg-808284).
+    """
+    error = RECEIPT_ERROR if error is None else error
+    if not error:
+        return f"Deploy {cid} has no worktree receipt; {outcome}."
+    hint = ""
+    if error.startswith(wt.DIRTY):
+        hint = (" The apply step left changes it did not commit: it must commit"
+                " every file it changes or creates, or remove it.")
+    return f"Deploy {cid}: its worktree receipt does not verify ({error}); {outcome}.{hint}"
 WORKTREE = RECEIPT[1]["path"] if RECEIPT else CLONE
 RECEIPT_CLONE = receipt_clone(RECEIPT[1]) if RECEIPT else CLONE
 MARBLE_LANE_ERROR = ""
@@ -831,7 +850,7 @@ def push_main(before_push=None):
     # The guard below must be complete before anything is pushed. If the
     # worktree receipt is gone, deploy cannot ship a commit as this change.
     if not RECEIPT:
-        done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
+        done("fail", no_receipt(cid, "no commit was pushed"),
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     if not commits:
         push_closed("skipped", "skipped", change, f"{change['title']}: the apply step made no commit.")
@@ -939,7 +958,7 @@ def push_lanes(before_push=None):
     # The guard below must be complete before anything is pushed. If the
     # worktree receipt is gone, deploy cannot ship a commit as this change.
     if not RECEIPT:
-        done("fail", f"Deploy {cid} has no worktree receipt; no commit was pushed.",
+        done("fail", no_receipt(cid, "no commit was pushed"),
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     if MARBLE_LANE_ERROR:
         done("fail", f"Deploy {cid}: the Marble side's worktree receipt does not verify "
@@ -1117,7 +1136,7 @@ def main():
                f"{change['title']}: not deployed: the push step {state or 'did not finish'}: "
                f"{clip(record.get('summary') or '', 200)}")
     if not RECEIPT:
-        done("fail", f"Deploy {cid} has no worktree receipt; nothing was installed.",
+        done("fail", no_receipt(cid, "nothing was installed"),
              {"marble.worktree_cleanup": "pending", "gc.failure_reason": wt.FAIL_CLOSED})
     if record.get("lanes"):
         return deploy_lanes(change, record, state)

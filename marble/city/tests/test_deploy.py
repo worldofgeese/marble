@@ -301,6 +301,27 @@ class DeployExitPathTest(unittest.TestCase):
         self.assertIsNone(error)
 
 
+class NoReceiptMessageTest(unittest.TestCase):
+    """A receipt that fails to verify says why (pass gcg-808284)."""
+    def test_a_missing_receipt_keeps_the_old_words(self):
+        self.assertEqual(deploy.no_receipt("c1", "no commit was pushed", error=""),
+                         "Deploy c1 has no worktree receipt; no commit was pushed.")
+
+    def test_a_dirty_worktree_names_the_file_and_the_fix(self):
+        msg = deploy.no_receipt(
+            "c1", "no commit was pushed",
+            error="worktree_dirty: ?? marble/city/assets/asset_guard.py")
+        self.assertIn("?? marble/city/assets/asset_guard.py", msg)
+        self.assertIn("must commit every file it changes or creates", msg)
+        self.assertNotIn("has no worktree receipt", msg)
+
+    def test_another_receipt_error_is_reported_as_is(self):
+        msg = deploy.no_receipt("c2", "nothing was installed",
+                                error="worktree branch is a, not b")
+        self.assertEqual(msg, "Deploy c2: its worktree receipt does not verify "
+                              "(worktree branch is a, not b); nothing was installed.")
+
+
 class GuardMessageTest(unittest.TestCase):
     """Every guard message, exactly as captured before the refactor."""
 
