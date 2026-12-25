@@ -269,6 +269,8 @@ HOME_DIRS = (".config/containers/systemd", ".config/systemd/user")
 CHECKOUT = STATE_REPO.stack_name
 # Commands whose arguments are not host paths: a container's, a URL, text.
 NOT_HOST = {"podman", "ssh", "curl", "wget", "echo", "printf", "systemctl", "journalctl"}
+# Commands whose `-c` argument is code that may name host paths.
+INLINE_CODE = re.compile(r"python[\d.]*|sh|bash")
 # Shell keywords before a command: `if podman ...`, `do curl ...`.
 KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "{", "time"}
 OPENERS = {"for", "while", "until", "if", "case", "select", "{"}
@@ -999,6 +1001,12 @@ def host_paths(check):
             name = words[0].rsplit("/", 1)[-1]
             args, pattern = words[1:], name in PATTERN_FIRST
             for n, word in enumerate(args):
+                if n and args[n - 1] == "-c" and INLINE_CODE.fullmatch(name):
+                    # `python3 -c "...sys.path.insert(0, '/srv/marble/...')"` read a
+                    # path only the container has (pass gcg-814771); `sh -c` is a script.
+                    found += (host_paths(word) if name in ("sh", "bash") else
+                              re.findall(r"(?<![\w.:/-])(/[\w.-]+(?:/[\w.-]+)+)", word))
+                    continue
                 if word in ("-e", "-f", "--regexp") and name in PATTERN_FIRST:
                     pattern = False
                 if word.startswith("-"):

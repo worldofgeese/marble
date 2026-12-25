@@ -316,6 +316,14 @@ class ImageRulesTest(unittest.TestCase):
 
 
 class CheckRuleTest(unittest.TestCase):
+    def test_inline_python_reading_a_container_path_is_refused(self):
+        check = ("python3 -c \"import sys; sys.path.insert(0, '/srv/marble/marble/marble/city/assets'); "
+                 "import shepherd\"")
+        self.assertIn("/srv/marble/marble/marble/city/assets", classify.host_paths(check))
+
+    def test_inline_shell_paths_are_read_as_a_script(self):
+        self.assertEqual(classify.host_paths("sh -c 'cat /srv/x/y'"), ["/srv/x/y"])
+
     def test_a_check_naming_a_test_directory_of_the_change_is_refused(self):
         problems = classify.relative_path_problems(
             "c1", "python3 -m unittest discover -s marble/city/tests -p test_shepherd.py",
