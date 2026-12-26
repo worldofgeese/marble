@@ -587,8 +587,8 @@ BENIGN_MOTHER_PATTERNS = (
     re.compile(r"Cannot do update: Auto update not supported", re.I),
     # From the log-pattern triage of 2026-12-23 (section C), checked like the
     # loving-kypris entries above.
-    # #715 #718: mother's cloudflared edge churn.
-    re.compile(r"(?:WRN|ERR) (?:Serve tunnel error|Connection terminated) error=<q> connIndex=<v>"),  # and #716 #719
+    # #715 #718 #717 #1213: mother's cloudflared edge churn.
+    re.compile(r"(?:WRN|ERR) (?:Failed to dial a quic connection|Serve tunnel error|Connection terminated) error=<q> connIndex=<v>"),  # and #716 #719
     # #1207 #1208: Jellyfin falls back to the standard way when an I-frame
     # extraction fails, and skips a thumbnail it cannot grab from odd media.
     re.compile(r"MediaBrowser\.MediaEncoding\.Encoder\.MediaEncoder: I-frame image extraction failed, will attempt standard way"

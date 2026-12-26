@@ -515,6 +515,14 @@ class SecondPassTest(unittest.TestCase):
             self.assertTrue(any(rx.search(pattern) for rx in survey.BENIGN_MOTHER_PATTERNS), pattern)
         self.assertFalse(any(rx.search("[Error] DownloadMonitoringService: Couldn't process tracked download X")
                              for rx in survey.BENIGN_MOTHER_PATTERNS))
+    def test_quic_dial_errors_are_benign(self):
+        rows = [{"id": str(n), "container": "mother/cloudflared", "lines": 1,
+                 "pattern": f"<ts> {kind} Failed to dial a quic connection "
+                            "error=<q> connIndex=<v> event=<v> ip=<v>"}
+                for n, kind in enumerate(("ERR", "WRN"))]
+        kept, suppressed = survey.filter_mother_patterns(rows)
+        self.assertEqual(kept, [])
+        self.assertEqual([s["reason"] for s in suppressed], ["benign-noise", "benign-noise"])
 
 
 if __name__ == "__main__":
