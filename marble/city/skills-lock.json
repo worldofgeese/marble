@@ -3,12 +3,12 @@
   "skills": {
     "simple-english": {
       "source": "AminBlg/SimpleEnglish",
-      "ref": "01c43f690f33631d788e0af3055c1c07d5974128",
+      "ref": "1f90ffd6eb1de9f43b7e577c7eeeb89b38610639",
       "sourceType": "github",
       "skillPath": "skills/simple-english/SKILL.md",
-      "computedHash": "164166c94f6732bc8dfdc4e68913d9b3fdc25cc9d0a59dd48d35e817bcb2ed09",
+      "computedHash": "2881a47fe2a6035f032b4617110ba098938ed2c47f66d2d91edf29afeb20ff86",
       "installMode": "copy",
-      "release": "v3.0.2"
+      "release": "v3.0.3"
     },
     "humanizer": {
       "source": "blader/humanizer",
