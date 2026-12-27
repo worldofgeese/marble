@@ -433,7 +433,7 @@ def marble_itself(since, _now):
     """What self-watch used to check (merged into the shepherd, spec #1104 §4)."""
     lines = []
     try:
-        run("git", "fetch", "-q", "origin", "main", cwd=str(SRC), timeout=60)
+        run("git", "-C", str(SRC), "fetch", "-q", "origin", "main", timeout=60)
         out = run(str(SRC / "marble" / "city-apply.sh"), "--check", str(SRC), timeout=60)
         lines.append(f"- city config: {out.strip().splitlines()[-1] if out.strip() else 'no output'}")
     except subprocess.CalledProcessError as e:
