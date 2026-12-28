@@ -12,6 +12,7 @@ import time
 ORDER_TIMEOUT = 1200
 STATE = Path("/srv/marble/state/tdarr-import-commission.json")
 STATUSES = {
+    "route-verification-held",
     "awaiting-qualified-playback", "awaiting-qualified-dispatch", "waiting-for-safe-window",
     "prepared-one", "imports-held", "no-eligible-import", "queued-one", "postcheck-complete",
     "waiting-for-stage", "stage-requires-reconciliation", "waiting-for-verification-retry",
@@ -36,6 +37,13 @@ def run():
 
 
 def save(data):
+    # A worker restart or a maintenance-only pass cannot clear a safety alert.
+    outcome = data.get("outcome")
+    if outcome == "route-verification-held":
+        data = dict(data, route_held=True)
+    elif outcome not in {"queued-one", "postcheck-complete", "prepared-one", "no-eligible-import"}:
+        if STATE.is_file() and json.loads(STATE.read_text()).get("route_held") is True:
+            data = dict(data, route_held=True)
     fd, tmp = tempfile.mkstemp(dir=STATE.parent, prefix=".tdarr-import-")
     try:
         with os.fdopen(fd, "w") as stream:

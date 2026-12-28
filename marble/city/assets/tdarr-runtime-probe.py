@@ -14,10 +14,10 @@ import time
 
 # Qualified production pairs. Keep the prior pair for the guarded rollout
 # and rollback window. A mixture of generations is never approved.
-PREVIOUS = ('b16dba4099cb024fd2a51708e5afdf1e913465cbc9cfed54f28fa97b9bdf14b8',
-            'dd32263413aba2b076647126686c98213b56eefaf0bdbc15c6e882b472e0afc6')
-APPROVED = ('9af09e434270e15e0f48eb9545b5ac6ad5cf4455bee3cafd29b541daeae28454',
+PREVIOUS = ('9af09e434270e15e0f48eb9545b5ac6ad5cf4455bee3cafd29b541daeae28454',
             '5f6d1d7f0b500206f49e02f145175c306f77538eb977e53191e23f7a9d7df838')
+APPROVED = ('330fde83afa98fafa4ea68d32c4c41f853c4f7bf7fea9e522d58c11813e7d87e',
+            'ed9d16a9a27f73c671b714d71b135fa5883afc280676c8dba22cc8a9c5fc3f54')
 
 
 def approved_policy(rows):
@@ -26,12 +26,8 @@ def approved_policy(rows):
 
 
 def plugin_hashes_match(rows):
-    if len(rows) != 5 or any(len(row) != 4 for row in rows) or not approved_policy(rows[2:4]):
-        return False
-    for index, row in enumerate(rows):
-        if index not in (2, 3) and len(set(row)) != 1:
-            return False
-    return True
+    # Agreement across all locations and approval of the pair are separate alarms.
+    return len(rows) == 5 and all(len(row) == 4 and len(set(row)) == 1 for row in rows)
 
 REPORT = r"""
 import json, re

@@ -8,6 +8,21 @@ from marble_core.domain import tdarr_backlog as rules
 
 
 class SummaryTests(unittest.TestCase):
+    def test_paused_queue_does_not_predict_completion_from_idle_days(self):
+        state = rules.fresh_state()
+        state["files"] = {"a": {"status": "ok", "at": "2026-12-15T10:00:00+00:00"}}
+        state["batches"] = [{"submitted": "2026-12-15T09:00:00+00:00"}]
+        entries = [{"path": p, "size": 1} for p in ("a", "b")]
+        now = datetime(2026, 12, 28, 11, tzinfo=timezone.utc)
+        state["paused"] = {"since": "2026-12-15T11:00:00+00:00", "reason": "held"}
+        self.assertIsNone(rules.progress(state, entries, now)["eta"])
+        text = rules.summary_text(state, entries, now)
+        self.assertIn("paused", text.lower())
+        self.assertNotIn("done in about", text)
+        self.assertIn("0 in the last 24 hours", text)
+        state["paused"] = None
+        self.assertIsNotNone(rules.progress(state, entries, now)["eta"])
+
     def test_summary_distinguishes_recorded_success_and_unverified_metrics(self):
         state = rules.fresh_state()
         state["files"] = {

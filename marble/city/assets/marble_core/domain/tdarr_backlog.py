@@ -994,7 +994,7 @@ def progress(state, entries, now):
     first = min((b["submitted"] for b in state["batches"]), default=None)
     eta = None
     day = now - timedelta(days=1)
-    if first and done_bytes:
+    if first and done_bytes and not state.get("paused"):
         elapsed = (now - datetime.fromisoformat(first)).total_seconds()
         rate = done_bytes / max(elapsed, 1)  # bytes per wall-clock second, all waits included
         eta = timedelta(seconds=remaining_bytes / rate) if remaining_bytes else timedelta(0)
@@ -1023,11 +1023,13 @@ def summary_text(state, entries, now):
                 if p["attention"] else ""),
              f"Left to Tdarr's normal flow (changed, missing or unknown since the census): "
              f"{sum(p['counts'].get(k, 0) for k in SKIPPED)}",
-             f"Remaining: {p['remaining']} files ({gb(p['remaining_bytes'])})",
-             "Pace: " + (f"done in about {said(p['eta'])} at the pace so far"
-                         if p["eta"] is not None else "not measured yet")]
+             f"Remaining: {p['remaining']} files ({gb(p['remaining_bytes'])})"]
     if state["paused"]:
-        lines.append(f"Paused since {state['paused']['since'][:16]}: {state['paused']['reason']}")
+        lines.insert(0, f"The backlog has been paused since {state['paused']['since'][:10]}. "
+                     "This count excludes new imports and separate quality checks")
+    else:
+        lines.append("Pace: " + (f"done in about {said(p['eta'])} at the pace so far"
+                                if p["eta"] is not None else "not measured yet"))
     lines.append(f"Held imports: {len(state.get('held_imports', {}))}")
     unverified = sum(r.get("acceptance") == "unverified" for r in state["files"].values())
     if unverified:

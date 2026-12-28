@@ -259,6 +259,9 @@ def fetch_runtime(limit):
         state = json.loads((path / "state.json").read_text())
         data["controller_at"] = state["last_run"]["at"]
         data["paused"] = bool(state.get("paused"))
+        commission = STATE.with_name("tdarr-import-commission.json")
+        if commission.is_file():
+            data["route_held"] = json.loads(commission.read_text()).get("route_held") is True
         return data
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         raise Unreachable("runtime health evidence is incomplete") from None
@@ -636,6 +639,10 @@ def check_runtime(data, state, now):
     """Check actual service access and deployed files without starting work."""
     runtime = data["runtime"]
     findings = []
+    if runtime.get("route_held") is True:
+        findings.append(Finding("runtime-route-held", "Automatic conversions paused",
+                                "Tdarr could not verify an output. The original stays protected. "
+                                "The conversion route must pass its checks before it can resume."))
     for key, title in (("uid_access", "service permissions"), ("hashes_match", "plugin hashes"),
                        ("dependency_ok", "node dependency"), ("policy_approved", "approved production policy")):
         if runtime.get(key) is not True:

@@ -1,4 +1,5 @@
 import runpy
+import json
 import fcntl
 import subprocess
 import tempfile
@@ -10,6 +11,20 @@ MODULE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets" / "td
 
 
 class ImportCommissionTests(unittest.TestCase):
+    def test_route_alert_survives_restarts_until_qualified_work_resumes(self):
+        save = MODULE["save"]
+        self.assertIn("route-verification-held", MODULE["STATUSES"])
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            with patch.dict(save.__globals__, {"STATE": state}):
+                save({"status": "completed", "outcome": "route-verification-held"})
+                save({"status": "starting"})
+                save({"status": "completed", "outcome": "renewed-one"})
+                save({"status": "failed"})
+                self.assertTrue(json.loads(state.read_text())["route_held"])
+                save({"status": "completed", "outcome": "queued-one"})
+                self.assertFalse(json.loads(state.read_text()).get("route_held"))
+
     def test_only_known_status_is_published(self):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "awaiting-qualified-playback\n", "")) as call:
             self.assertEqual(MODULE["run"](), "awaiting-qualified-playback")

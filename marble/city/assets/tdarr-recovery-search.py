@@ -8,7 +8,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 ORDER_TIMEOUT = 3700
@@ -128,22 +127,6 @@ def dispatch_window():
         return {"outcome": "search-window-started"}
 
 
-def prepare_second():
-    command = ('d=$(realpath "$HOME/.local/share/tdarr-handoffs/20261221-auto-0aacdc4/tdarr"); '
-               'timeout --kill-after=5 200 python3 -B "$d/acquisition/prepare_replacement.py" --prepare-second')
-    try:
-        result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "mother", command],
-                                capture_output=True, text=True, timeout=220)
-        status = result.stdout.strip()
-        if result.returncode or status not in {"replacement-proposal-ready", "replacement-grant-invalid",
-                                               "replacement-authorized-awaiting-route", "no-new-qualified-release",
-                                               "second-replacement-needs-reconciliation", "waiting-for-idle"}:
-            status = "proposal-unavailable"
-    except (OSError, subprocess.SubprocessError):
-        status = "proposal-unavailable"
-    write_state(STATE.with_suffix(".proposal.json"), {"status": status, "at": int(time.time())})
-
-
 def worker_window(fd):
     lock = STATE.with_suffix(".lock")
     if not os.path.samestat(os.fstat(fd), lock.stat()):
@@ -151,12 +134,8 @@ def worker_window(fd):
     worker = STATE.with_suffix(".worker.json")
     write_state(worker, {"status": "running", "at": int(time.time())})
     try:
-        proposal = threading.Thread(target=prepare_second, daemon=True)
-        proposal.start()
-        try:
-            result = discover_window(fd)
-        finally:
-            proposal.join(timeout=225)
+        # Mother already owns replacement preparation, its lock and its retry clock.
+        result = discover_window(fd)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         failure = {"status": "failed", "at": int(time.time()), "error_type": type(error).__name__}
         write_state(worker, failure)

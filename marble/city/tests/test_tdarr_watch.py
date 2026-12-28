@@ -908,6 +908,8 @@ class RuntimeChecks(unittest.TestCase):
                    "controller_at": NOW.isoformat(), "job_end": NOW_MS - 60000,
                    "report_match": False}
         self.assertEqual(watch.check_runtime({"runtime": runtime}, {}, NOW), [])
+        self.assertEqual([f.id for f in watch.check_runtime(
+            {"runtime": dict(runtime, route_held=True)}, {}, NOW)], ["runtime-route-held"])
         runtime.update(uid_access=False, hashes_match=False, dependency_ok=False, policy_approved=False,
                        archive_age=5401, free=1, controller_at=(NOW - 46 * MIN).isoformat(),
                        job_end=NOW_MS - 31 * 60000)

@@ -10,6 +10,20 @@ MODULE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "assets" / "td
 
 
 class SearchServiceTests(unittest.TestCase):
+    def test_listings_do_not_launch_a_second_replacement_planner(self):
+        import fcntl
+        worker = MODULE["worker_window"]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "state.json"
+            discover = unittest.mock.Mock(return_value={"outcome": "waiting-for-idle"})
+            with state.with_suffix(".lock").open("a") as lock, \
+                    patch.dict(worker.__globals__, {"STATE": state, "discover_window": discover}), \
+                    patch.object(subprocess, "run") as remote:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                worker(lock.fileno())
+                discover.assert_called_once_with(lock.fileno())
+                remote.assert_not_called()
+
     def test_dispatch_inherits_lock_and_does_not_duplicate(self):
         dispatch = MODULE["dispatch_window"]
         import fcntl
