@@ -90,7 +90,8 @@ def main():
             note(key, text)
             close(key, f"gave up after {len(tries)} runs: {', '.join(tries)}")
             _common.notify(f"request {named} stopped", f"{text} {url}", True,
-                           f"marble-request-{key}-gave-up")
+                           f"marble-request-{key}-gave-up",
+                           "self-request" if intake.is_bead(key) else "owner-reply")
         # Skipped, not failed: the Notice above is the whole outcome. As a failure
         # the pass also sent a Report and "passes are failing" saying it again
         # (ma-4q7xvkm5, ma-0yxc860c, ma-1elljbu5 on 2026-12-25: three messages each).

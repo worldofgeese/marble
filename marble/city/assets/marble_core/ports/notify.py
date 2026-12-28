@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-Receipt = Literal["sent", "queued", "dry-run"]
+Receipt = Literal["sent", "queued", "dry-run", "recorded"]
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,9 @@ class Notice:
     body: str
     loud: bool = True
     dedup: str = ""  # same key, same message: a resend after a queue is harmless
+
+    # Default to owner delivery. Only positively identified routine events stay local.
+    kind: str = "exception"
 
     def wire_subject(self) -> str:
         return ("" if self.loud else "[silent] ") + f"Marble: {self.subject}"

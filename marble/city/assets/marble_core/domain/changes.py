@@ -136,5 +136,14 @@ def repeats_change(title: object, files: object, units: object, earlier: dict) -
     a, b = title_terms(title, skip), title_terms(earlier.get("title"), skip)
     if not a or not b:
         return False
+    # A distinctive compound identifier plus an identical, specific set of
+    # paths survives a rewrite of the surrounding prose (e.g. error_counts).
+    # Never join by filename alone or a generic unit in a shared bundle.
+    if now_files and now_files == old_files:
+        def identifiers(value: object) -> set[str]:
+            return set(re.findall(r"\b[a-z][a-z0-9]+(?:_[a-z0-9]+)+\b", str(value).lower()))
+        common = identifiers(title) & identifiers(earlier.get("title"))
+        if any(len(word) >= 10 and word not in {"health_check", "auto_update"} for word in common):
+            return True
     compared = (now_units and old_units) or (now_files and old_files)
     return len(a & b) / len(a | b) >= (0.6 if compared else 0.8)

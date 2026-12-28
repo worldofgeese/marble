@@ -305,6 +305,16 @@ def _local_autoupdate_violations(path, text):
     return hits
 
 
+# A factory proposal cannot rewrite the evaluator, its own approval
+# checks or the independent notification and recovery path. Review
+# these outside this push path, including both ends of a rename.
+PROTECTED_REVIEW = {"host/marble-evaluate.py", "host/tests/test_marble_evaluate.py",
+             "host/unit-alert.py", "host/marble-watchdog.py", "host/host-pin.sh",
+             "marble/city/assets/outcome-probe.py", "marble/city/assets/steps/deploy.py",
+             "marble/city/assets/steps/push.py", "marble/city/assets/marble_core/domain/attention.py",
+             "marble/city/assets/marble_core/domain/incidents.py"}
+
+
 def guard_violations(diff_range, files, git_fn=None):
     """Why the change must not deploy, or [] (ADR-0006 invariant 1).
 
@@ -324,6 +334,10 @@ def guard_violations(diff_range, files, git_fn=None):
         status, path = line.split("\t", 1)
         old = path.split("\t")[0]
         path = path.split("\t")[-1]
+        removing_watchdog = "watchdog" in old and (status.startswith("D") or
+                                                 (status.startswith("R") and "watchdog" not in path))
+        if not removing_watchdog and PROTECTED_REVIEW.intersection((old, path)):
+            problems.append(f"{path} affects independent evaluation or recovery; requires outside review")
         if path not in allowed:
             problems.append(f"{path} is not one of the change's files")
         if status.startswith("D") and TEST_FILE.search(path):

@@ -135,10 +135,11 @@ class Filing(Base):
         self.assertIn("## Minimal example", self.fake.posted)
         self.assertIn("Error: limit must be positive", self.fake.posted)
         self.assertIn("Filed by Marble", self.fake.posted)
-        mail = [c for c in self.fake.calls if c[:3] == ("gc", "mail", "send")][0]
-        self.assertEqual(mail[3], "human")
-        self.assertTrue(mail[5].startswith("[silent] Marble: filed org/repo"))
-        self.assertIn("https://github.com/org/repo/issues/42", mail[7])
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ("gc", "mail")])
+        archive = next((up.STATE_DIR / "attention").glob("*.jsonl"))
+        row = json.loads(archive.read_text())
+        self.assertEqual(row["kind"], "upstream")
+        self.assertIn("https://github.com/org/repo/issues/42", row["body"])
         entry = self.ledger()[-1]
         self.assertEqual((entry["action"], entry["url"], entry["noted"]),
                          ("filed", "https://github.com/org/repo/issues/42", True))
@@ -167,8 +168,8 @@ class Filing(Base):
 
     def test_a_failed_note_still_records_the_filing(self):
         self.search()
-        self.fake.fail = "gc"
-        self.assertEqual(self.file(), EX_OK)
+        with mock.patch("marble_core.adapters.gc_mail.GcMailNotifier.record", side_effect=OSError("offline")):
+            self.assertEqual(self.file(), EX_OK)
         self.assertFalse(self.ledger()[-1]["noted"])
 
     def test_gh_failing_is_a_tempfail(self):

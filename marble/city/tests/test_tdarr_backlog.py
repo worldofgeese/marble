@@ -795,6 +795,12 @@ class Run(unittest.TestCase):
         self.nas = {e["path"]: (e["size"], int(e["mtime"]), e["inode"]) for e in self.entries}
         self.mother = facts()
         self.submitted, self.mails, self.calls = [], [], []
+        self.history = []
+        record = patch("marble_core.adapters.gc_mail.GcMailNotifier.record",
+                       side_effect=lambda n: self.history.append({"subject": n.subject,
+                                                                 "text": n.body, "key": n.dedup}))
+        record.start()
+        self.addCleanup(record.stop)
         self.mail_fails = False
         for name, fake in (("STATE_DIR", self.dir),
                            ("fetch_tdarr", self.fake_tdarr), ("file_rows", self.fake_rows),
@@ -1685,12 +1691,13 @@ class Run(unittest.TestCase):
         self.assertIn("skip: Tdarr", self.out)
         self.assertEqual(self.mails, [])
 
-    def test_the_daily_summary_mails_once_a_day_after_8(self):
+    def test_the_daily_summary_is_recorded_once_after_8(self):
         self.main(now=datetime(2026, 12, 12, 6, 0, tzinfo=timezone.utc))  # 07:00 CPH
         self.assertEqual(self.mails, [])
         self.main(now=datetime(2026, 12, 12, 7, 15, tzinfo=timezone.utc))
         self.main(now=datetime(2026, 12, 12, 7, 30, tzinfo=timezone.utc))
-        summaries = [m for m in self.mails if "daily summary" in m["subject"]]
+        self.assertEqual(self.mails, [])
+        summaries = self.history
         self.assertEqual(len(summaries), 1)
         self.assertEqual(summaries[0]["key"], "tdarr-backlog-summary-2026-12-12")
         self.assertIn("Processed 0 of 8 backlog files", summaries[0]["text"])
@@ -1903,8 +1910,8 @@ class Run(unittest.TestCase):
         self.assertEqual([m["subject"] for m in self.mails], ["Marble: Tdarr backlog paused"])
         self.main(now=later + timedelta(minutes=30))
         self.assertEqual([m["subject"] for m in self.mails],
-                         ["Marble: Tdarr backlog paused",
-                          "[silent] Marble: Tdarr backlog daily summary"])
+                         ["Marble: Tdarr backlog paused"])
+        self.assertEqual(len(self.history), 1)
 
     def test_an_unexpected_error_mails_with_a_daily_key(self):
         with patch.object(script, "check_errors", side_effect=RuntimeError("boom")):
@@ -1976,7 +1983,7 @@ class Run(unittest.TestCase):
     def test_the_summary_names_the_last_run(self):
         self.main(now=datetime(2026, 12, 12, 7, 15, tzinfo=timezone.utc))
         self.main(now=datetime(2026, 12, 13, 7, 15, tzinfo=timezone.utc))
-        summary = [m for m in self.mails if "daily summary" in m["subject"]][-1]
+        summary = self.history[-1]
         self.assertIn("Last batch submitted 2026-12-12T07:15", summary["text"])
         self.assertIn("Last run: submitted batch 1: 5 files", summary["text"])
 

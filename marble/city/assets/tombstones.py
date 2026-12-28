@@ -179,6 +179,14 @@ def record_tombstone(
         "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (now + timedelta(days=ttl_days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    # Keep the chain across reworded retries; expiry governs admission only.
+    entry["problem_id"] = (prev or {}).get("problem_id") or (
+        f"{prev['pass']}/{prev['change']}" if prev and prev.get('pass') and prev.get('change')
+        else f"{pass_id}/{change_id}")
+    if prev:
+        fields = ("pass", "change", "recorded_at", "reason", "revert_sha")
+        entry["prior_attempts"] = [*prev.get("prior_attempts", []),
+                                   {k: prev.get(k) for k in fields}][-10:]
     rows.append(entry)
     rows = rows[-MAX_TOMBSTONES:]
     _atomic_write_json(ledger_path(path), rows)

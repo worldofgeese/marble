@@ -414,7 +414,8 @@ def record_revert(cid, change, paths, units, revert, claimed):
         tombstones.record_tombstone(
             PASS, cid, change.get("title", cid),
             tombstones._normalize_str_list(change.get("files")) or list(paths),
-            units, f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
+            units or tombstones._normalize_str_list(change.get("units")),
+            f"settle check failed; reverted in {revert[:9] or 'main'}", revert_sha=revert,
         )
         tombstones.capture_failed_pass(PASS_DIR, PASS, cid, f"reverted in {revert[:9] or 'main'}")
         model_outcomes.record_outcome(model_outcomes.current_model(), "revert", PASS, cid)

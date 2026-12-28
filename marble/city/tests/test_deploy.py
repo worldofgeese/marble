@@ -352,6 +352,12 @@ class GuardMessageTest(unittest.TestCase):
         with mock.patch.object(deploy, "git", fake_git):
             return deploy.guard_violations("origin/main..HEAD", files)
 
+    def test_factory_proposals_cannot_overwrite_their_evaluator(self):
+        for path in ("host/marble-evaluate.py", "marble/city/assets/outcome-probe.py",
+                     "marble/city/assets/steps/deploy.py"):
+            self.assertIn("outside review", self.guard(["M\t" + path], [], [path])[0])
+            self.assertIn("outside review", self.guard(["R100\t" + path + "\tnew"], [], ["new"])[0])
+
     def test_guards_match_the_captured_fixture(self):
         for name, (status_lines, removed_lines, files) in self.DIFFS.items():
             with self.subTest(guard=name):

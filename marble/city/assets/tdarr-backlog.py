@@ -643,6 +643,12 @@ def mail(note, dry_run):
     if dry_run:
         print(f"would mail: {note['subject']}\n  key: {note['key']}\n  {note['text']}")
         return
+    if note["key"].startswith("tdarr-backlog-summary-"):
+        from marble_core.adapters.gc_mail import GcMailNotifier
+        from marble_core.ports.notify import Notice
+        GcMailNotifier().record(Notice(note["subject"], note["text"], False,
+                                      note["key"], "tdarr-summary"))
+        return
     run("gc", "mail", "send", "human", "-s", note["subject"], "-m", note["text"],
         "--dedup", note["key"], "--json", timeout=MAIL_TIMEOUT)
 

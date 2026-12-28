@@ -32,6 +32,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 from _common import PASS_DIR, REPO, HTTPError, URLError, claims, done, forgejo_all, host  # noqa: E402
 import tombstones  # noqa: E402
+import playbooks  # noqa: E402
 import deploy  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
@@ -73,14 +74,15 @@ def sections(text):
     return out
 
 
-def write_unit_map():
+def write_unit_map(units: dict | None = None) -> int:
     """Write units.json, the only names classify may use, and return its size.
 
     The map comes from the same parser the deploy restarts with, so a name in it
     is a name a deploy can act on. An empty map would forbid every name, so an
     empty checkout fails the step instead of writing one.
     """
-    units = deploy.unit_map()
+    if units is None:
+        units = deploy.unit_map()
     if not units:
         done("fail", f"The unit map is empty: {deploy.WORKTREE} holds no Quadlet bundle "
                      "and no systemd user unit")
@@ -143,9 +145,10 @@ def main():
         "unadmitted_models": unadmitted_models,
         "backup_guard": False,
     }
-    PASS_DIR.mkdir(parents=True, exist_ok=True)
+    units = deploy.unit_map()
+    unit_count = write_unit_map(units)
+    context["playbook_candidates"] = playbooks.candidates(context, units)
     (PASS_DIR / "context.json").write_text(json.dumps(context, indent=1) + "\n")
-    unit_count = write_unit_map()
     summary = [
         f"Claims: {len(claimed_files)} files"
         + (f" ({', '.join(claimed_files[:12])}{', …' if len(claimed_files) > 12 else ''})" if claimed_files else "")

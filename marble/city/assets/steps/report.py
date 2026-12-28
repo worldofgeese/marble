@@ -1,39 +1,9 @@
 #!/usr/bin/env python3
 """Write the pass's Report and its Notices (spec: Forgejo issue #27, "Messages";
 built in issue #33).
-
-A Report goes to Tao when the pass applied or undid a change, the factory
-upgrade (factory-upgrade) included; a pass that
-changed nothing sends nothing. A request (marble.request on the root, issue
-#35) always sends one: first this step comments the answer and the changes on
-the request's issue and closes it only after successful completion. It lists one line per change (class, what
-changed, commit link, settle result), each undo with the check that failed,
-the files and units it left alone as another agent's claim, the Forgejo issues
-opened for new log patterns, the beads the pass filed about the factory
-(ADR-0006), every limit the factory widened and every guard file its commits
-changed (derived from git, bead home-manager-832c.13.4), and it links
-the pass's run page. When the OmniRoute gateway served the pass, it also names
-the upstream that answered, from the pick's model-proof.json. Each change's
-plan prints under its line, wrapped and capped, so Tao reads the reason without
-opening the run page (Forgejo #249).
-Reports are silent.
-
-A failing pass is loud when failures start and again whenever the set of
-failure causes differs from the previous pass's (bead home-manager-832c.11.35:
-ma-e5fhd failed for four new reasons and said nothing because ma-c3510 had
-already failed); the same causes again stay quiet. One failure waits a pass:
-a transient factory-upgrade failure in a pass that changed nothing, when none
-of the last QUIET_WINDOW passes of the same kind failed factory-upgrade
-(quiet_failures).
-A failed pass always mails
-its Report, changed or not. The first pass that works again says so, silently. A pass that ended on a temporary model error, or for
-lack of a free model, counts as neither for that streak, but it still mails its
-Report, which says plainly that no free model was available and what verify
-found (bead home-manager-832c.11.38: run-step.py runs verify and report
-without a model).
-A pass whose model stopped answering (marble.stalled, set by stall-watch.py,
-issue #228) counts as neither too. Its request stays open and runs again, and
-its Report, if it sends one, says where the model stopped.
+Routine Reports and pass transitions go to local operational history, not
+Telegram. Owner requests still receive a final answer. Broken undo and
+unclassified risks use the exception path independently of pass deduplication.
 """
 import json
 import re
@@ -46,6 +16,7 @@ if _ASSETS_DIR not in sys.path:
     sys.path.insert(0, _ASSETS_DIR)
 from marble_core.domain import lanes  # noqa: E402
 from marble_core.domain import reports as _domain_reports
+from marble_core.domain.attention import pass_exception
 from marble_core.domain.reports import causes, failing_notice_due
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -146,10 +117,13 @@ def bd_json(*args):
     return data if isinstance(data, list) else [data]
 
 
-def mail(subject, body, loud, key=None):
+def mail(subject, body, loud, key=None, *, kind="exception"):
     """Send one Notice. key overrides the pass-wide dedup key: a pass may send
     more than one loud Notice (a failed undo names its own change)."""
-    return _common.notify(subject, body, loud, key or f"marble-report-{PASS}-{'loud' if loud else 'silent'}")
+    if DRY_RUN:
+        return "dry-run"
+    return _common.notify(subject, body, loud,
+                          key or f"marble-report-{PASS}-{'loud' if loud else 'silent'}", kind)
 
 
 def failing(root_meta, steps, quiet=()):
@@ -1009,7 +983,8 @@ def main():
         body = report_body(root_meta, steps, lines, fails, request, unanswered, stalled, no_model,
                            recovered, claims, opened, self_filed)
         mail(f"Report for request {intake.name(request)}, pass {PASS}" if request else f"Report for pass {PASS}",
-             "\n".join(body), loud=False)
+             "\n".join(body), loud=False, kind=("owner-reply" if request and not unanswered
+                                                and not intake.is_bead(request) else "pass-report"))
         sent.append("Report")
     read = {}
 
@@ -1035,13 +1010,22 @@ def main():
         root_meta, [s for s in steps if (s.get("metadata") or {}).get("marble.step") in repeated])))
     notice = None if gave_up else failing_notice(fails, loud, loud_before, previous_causes, again,
                                                  was_failing, stalled, unanswered)
+    risk = pass_exception(root_meta, steps, {cid for cid, _, _ in broken_undoes})
+    if risk in ("monitoring_lost", "owner_only", "data_integrity", "incident", "undo-failed", "broke"):
+        # Explicit exceptions must survive even when pass-level notices are deduplicated.
+        detail = next((str(m[f"marble.{risk}"]) for m in [root_meta, *(s.get("metadata") or {} for s in steps)]
+                       if m.get(f"marble.{risk}")), "")
+        mail(f"attention needed: {risk}", f"Pass {PASS}: {clip(detail, 240)} {sentences(fails)} {RUN_PAGE}",
+             loud=True, key=f"marble-risk-{PASS}-{risk}")
+        risk = ""
+        sent.append("exception")
     if notice:
         subject, text, is_loud, what = notice
-        mail(subject, text, loud=is_loud)
+        mail(subject, text, loud=is_loud, kind="exception" if risk and is_loud else "pass-status")
         sent.append(what)
     summary = (f"{len([l for l in lines if l.startswith('- ') and not l.startswith('- Not deployed')])} changes reported, "
                f"{len(claims['files'])} claimed files and {len(claims['units'])} claimed units left alone. "
-               + (f"Sent: {', '.join(sent)}." if sent else "Nothing to send."))
+               + (f"Recorded or dispatched: {', '.join(sent)}." if sent else "Nothing to send."))
     if no_model:
         summary = no_model + " " + summary
     if preexisting_line(steps):

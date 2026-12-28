@@ -433,7 +433,7 @@ def recover_quota(step, root, name, now, session_id, line):
         end_model_work(step, root, name, now)
     NOTIFIER.send(Notice(f"pass {root} " + ("moved off a quota-blocked model" if replacement
                                             else "has no free model left"),
-                         note, False, f"marble-quota-{root}-{(blocked or 'unknown').replace('/', '-')}"))
+                         note, False, f"marble-quota-{root}-{(blocked or 'unknown').replace('/', '-')}", "quota"))
     return note
 
 

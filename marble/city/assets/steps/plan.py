@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, done  # noqa: E402
+import playbooks  # noqa: E402
 
 CITY = os.environ.get("GC_CITY") or str(Path(__file__).resolve().parents[2])
 
@@ -144,7 +145,14 @@ def main():
             kept.append(fan_out_item(change, len(kept) + 1))
     except (KeyError, AttributeError, TypeError) as e:
         bug(f"the check passed a change plan.py cannot read: {e!r}")
-    (PASS_DIR / "plan.json").write_text(json.dumps({"changes": kept, "dropped": []}, indent=1) + "\n")
+    record = {"changes": kept, "dropped": []}
+    evidence = playbooks.plan_evidence(PASS_DIR, kept)
+    if evidence:
+        record["playbook_candidates"] = evidence
+    releases = playbooks.release_evidence(PASS_DIR, kept)
+    if releases:
+        record["release_review"] = releases
+    (PASS_DIR / "plan.json").write_text(json.dumps(record, indent=1) + "\n")
     # A migration goes through marble-migration (#1109): the migrations step fans it out,
     # and marble-change gets the rest. plan.json and marble.changes still count them all.
     migrations = [c for c in kept if target_formula(c) == "marble-migration"]

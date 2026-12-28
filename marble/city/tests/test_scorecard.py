@@ -129,9 +129,9 @@ class WeekTest(Base):
         self.assertEqual(sc.week_start(MONDAY), MONDAY)
         self.assertEqual(sc.week_id(NOW), "2026-W51")
 
-    def test_the_card_is_due_on_sunday_evening_until_it_is_kept(self):
+    def test_the_card_is_due_on_sunday_morning_until_it_is_kept(self):
         self.assertTrue(sc.weekly_due(NOW))
-        self.assertFalse(sc.weekly_due(NOW.replace(hour=17)))
+        self.assertFalse(sc.weekly_due(NOW.replace(hour=7)))
         self.assertFalse(sc.weekly_due(NOW - timedelta(days=1)))
         sc.mark_week(NOW, self.fake)
         self.assertFalse(sc.weekly_due(NOW + timedelta(hours=2)))
@@ -140,7 +140,10 @@ class WeekTest(Base):
 class TestOneTest(Base):
     def test_messages_note_whether_a_fault_was_open(self):
         found = sc.tao_messages(self.fake, MONDAY)
-        self.assertEqual([(m["id"], m["fault_open"]) for m in found], [("t-1", False), ("t-2", True)])
+        self.assertEqual([(m["id"], m["fault_open"]) for m in found], [("t-1", False), ("t-2", False)])
+        self.fake.faults[0]["metadata"] = {"marble.fault_targets": "host/sonarr.service"}
+        self.fake.tao[1]["title"] = "sonarr is down"
+        self.assertTrue(sc.tao_messages(self.fake, MONDAY)[1]["fault_open"])
 
     def test_commits_find_reverts_hand_fixes_and_put_backs(self):
         c = sc.commits(self.fake, MONDAY)
@@ -209,11 +212,23 @@ class OtherTests(Base):
 
 
 class CardTest(Base):
+    def test_runner_sends_one_keyed_summary_not_model_instructions(self):
+        from marble_core.adapters.fakes import FakeNotifier
+        notifier = FakeNotifier()
+        with mock.patch.object(notifier, "send", return_value="sent") as send:
+            sc.mark_week(NOW, self.fake, notifier=notifier)
+            send.assert_called_once()
+            notice = send.call_args.args[0]
+            self.assertEqual(notice.dedup, "marble-week-2026-W51")
+            self.assertIn("Consumer restoration evidence: 0", notice.body)
+            self.assertIn("1 explanations", notice.body)
+            self.assertFalse(sc.weekly_due(NOW))
+
     def test_short_card_has_the_five_tests(self):
         text = sc.card(NOW, self.fake)
         for start in ("1. Tao noticed first", "2. topgrade", "3. Open log patterns", "4. Faults", "5. Marble made"):
             self.assertIn(start, text)
-        self.assertIn("1 of Tao's 2 Telegram messages came with no fault bead open", text)
+        self.assertIn("2 of Tao's 2 Telegram messages had no matching open fault", text)
         self.assertIn("fixed or explained within 30 minutes 1", text)
         self.assertNotIn("untrusted", text)
         self.assertLess(len(text), 1400)
@@ -243,10 +258,10 @@ class CardTest(Base):
 
 
 class ShepherdTest(Base):
-    def test_sunday_evening_round_is_the_weekly_one(self):
+    def test_sunday_round_is_the_weekly_one(self):
         beads = [{"id": "r", "status": "closed", "metadata": {sh.STARTED: sh.stamp(NOW - timedelta(minutes=20))}}]
         self.assertEqual(sh.due(NOW, beads), sh.WEEKLY)
-        self.assertIsNone(sh.due(NOW.replace(hour=17), beads))
+        self.assertIsNone(sh.due(NOW.replace(hour=7), beads))
         sc.mark_week(NOW, self.fake)
         self.assertIsNone(sh.due(NOW, beads))
 

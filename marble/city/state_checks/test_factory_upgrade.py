@@ -34,13 +34,15 @@ class QuadletMatch(unittest.TestCase):
         self.assertIn("--secret marble_forgejo_admin_token,target=marble_forgejo_token,", start)
         self.assertNotRegex(start, r"--secret marble_forgejo_token,")
 
-    def test_the_quadlet_mounts_the_checkout_entrypoint_over_the_image_one(self):
-        # The Containerfile bakes marble/entrypoint.sh at the path the quadlet
-        # bind-mounts the checkout's copy over (bead home-manager-832c.12.20).
+    def test_the_quadlet_uses_the_image_entrypoint_after_the_split(self):
+        # ADR-0015: the state checkout no longer carries the image sources.
         containerfile = (MARBLE / "Containerfile").read_text()
         entrypoint = re.search(r'^ENTRYPOINT \["([^"]+)"\]', containerfile, re.M).group(1)
         quadlets = (STATE / "openclaw.quadlets").read_text()
-        self.assertIn("/openclaw-config/marble/entrypoint.sh:" + entrypoint + ":ro", quadlets)
+        self.assertEqual(entrypoint, "/usr/local/bin/marble-entrypoint")
+        self.assertIn(f"COPY entrypoint.sh {entrypoint}\n", containerfile)
+        self.assertNotIn(":" + entrypoint + ":", quadlets)
+        self.assertIn("Environment=MARBLE_SRC_SLUG=kypris/marble", quadlets)
 
 
 if __name__ == "__main__":

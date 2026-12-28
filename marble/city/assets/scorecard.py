@@ -17,7 +17,7 @@ decides nothing.
 
 The shepherd's digest calls card() each round. The parts that ssh to the
 machines or call the GitHub API are slow, so the scorecard order refreshes them
-every 6 hours (`scorecard.py --refresh`). On Sunday evening the shepherd's
+every 6 hours (`scorecard.py --refresh`). On Sunday morning the shepherd's
 round sends Tao the card. It replaces the Sunday zine (sunday-tapestry).
 
     scorecard.py [--refresh]   print the full card (--refresh: read Atuin and den first)
@@ -54,7 +54,7 @@ DEN = "worldofgeese/den"
 MARBLE_EMAIL = "marble@"
 BASELINE_PATTERNS = {"2026-12-12": 423}  # spec #1104 test 3
 SLOW_EVERY = timedelta(hours=6)
-SEND_FROM_HOUR = 18  # Sunday, UTC: the card goes to Tao in the first round after this
+SEND_FROM_HOUR = 8  # Sunday, UTC: the card goes to Tao in the first round after this
 SSH_TIMEOUT = 40
 # Atuin is read over this, inside the order's deadline. Fleet machines run
 # systems Marble does not control, so the read goes without a host timeout.
@@ -141,8 +141,16 @@ def tao_messages(runner, start):
         at = parse(bead.get("created_at"))
         if not at or at < start:
             continue
-        open_then = any((parse(f.get("created_at")) or at) <= at
-                        and (not parse(f.get("closed_at")) or parse(f.get("closed_at")) > at) for f in fault_beads)
+        # An unrelated open fault must not count as earlier detection.
+        text = str(bead.get("title") or "").lower()
+        def matches(f):
+            meta = f.get("metadata") or {}
+            targets = [unit.split("/")[-1].removesuffix(".service").lower()
+                       for unit in str(meta.get("marble.fault_targets") or "").split()]
+            return any(len(target) >= 3 and re.search(r"(?<![\w-])" + re.escape(target) + r"(?![\w-])", text)
+                       for target in targets)
+        open_then = any(matches(f) and parse(f.get("created_at")) and parse(f["created_at"]) <= at
+                        and (not f.get("closed_at") or (parse(f["closed_at"]) or at) > at) for f in fault_beads)
         found.append({"id": bead.get("id"), "at": stamp(at), "title": str(bead.get("title") or "")[:120],
                       "fault_open": open_then})
     return sorted(found, key=lambda m: m["at"])
@@ -334,7 +342,7 @@ def fault_times(runner, start, now):
                 continue
             payload = event.get("payload") or {}
             fid, at = payload.get("fault"), parse(event.get("ts") or event.get("timestamp"))
-            if not fid or not at:
+            if not fid or not at or not start <= at <= now:
                 continue
             f = seen.setdefault(fid, {"unit": payload.get("unit")})
             if kind == faults.FAULT:
@@ -342,7 +350,12 @@ def fault_times(runner, start, now):
             elif kind == faults.ESCALATED:
                 f["escalated"] = True
             elif payload.get("state") in ("fixed", "explained"):
-                f["done"] = min(at, f.get("done", at))
+                if at < f.get("opened", start):
+                    continue
+                if at <= f.get("done", at):
+                    f["done"], f["claim"] = at, payload["state"]
+                if payload.get("restored") is True and payload.get("consumer_verified") is True:
+                    f["restored"] = True
     minutes, late, still_open = [], [], []
     for fid, f in seen.items():
         if "opened" not in f:
@@ -357,6 +370,9 @@ def fault_times(runner, start, now):
     opened = [f for f in seen.values() if "opened" in f]
     minutes.sort()
     return {"faults": len(opened), "in_time": sum(1 for m in minutes if m <= faults.WINDOW_MINUTES),
+            "claims": sum(f.get("claim") == "fixed" for f in opened),
+            "explained": sum(f.get("claim") == "explained" for f in opened),
+            "restored": sum(bool(f.get("restored")) for f in opened),
             "late": late, "open": still_open, "escalated": sum(1 for f in opened if f.get("escalated")),
             "median": round(minutes[len(minutes) // 2]) if minutes else None}
 
@@ -388,7 +404,9 @@ def numbers(m):
     c = m["commits"] if "error" not in m["commits"] else {}
     f = m["faults"] if "error" not in m["faults"] else {}
     tg = [h for h, t in m["topgrade"].items() if (t.get("last_ok") or "") >= m["start"]]
-    return {"week": m["week"], "tao_messages_no_fault": sum(1 for x in msgs if not x["fault_open"]),
+    return {"week": m["week"], "tao_messages_no_fault": (sum(1 for x in msgs if not x["fault_open"])
+                                                           if isinstance(m["messages"], list) else None),
+            "restored": f.get("restored"), "explained": f.get("explained"),
             "tao_unit_commits": len(c.get("tao_units") or []) + len(m["den"] if isinstance(m["den"], list) else []),
             "tao_unit_commands": len((m["atuin"] or {}).get("commands") or []),
             "topgrade_upgraded": len(tg), "topgrade_hosts": len(m["topgrade"]),
@@ -418,7 +436,7 @@ def card(now, runner=run, full=False):
         lines.append(f"1. Tao noticed first: Telegram unavailable ({msgs['error']})")
     else:
         lines.append(f"1. Tao noticed first (an estimate): {n['tao_messages_no_fault']} of Tao's {len(msgs)} "
-                     f"Telegram messages came with no fault bead open{was('tao_messages_no_fault')}; "
+                     f"Telegram messages had no matching open fault{was('tao_messages_no_fault')}; "
                      f"{n['tao_unit_commits']} commits under his name touched units{was('tao_unit_commits')} "
                      f"(agents commit as Tao too); "
                      f"{n['tao_unit_commands']} unit commands in Atuin{was('tao_unit_commands')}.")
@@ -455,7 +473,7 @@ def card(now, runner=run, full=False):
     else:
         lines.append(f"4. Faults: {f['faults']}{was('faults')}; fixed or explained within 30 minutes "
                      f"{f['in_time']}{was('faults_in_time')}; later {len(f['late'])}; not yet {len(f['open'])}; "
-                     f"reached Tao {f['escalated']}{was('faults_escalated')}"
+                     f"escalations recorded {f['escalated']}{was('faults_escalated')}"
                      + (f"; median {f['median']} min." if f["median"] is not None else ".")
                      + (f" Late: {items(f['late'], 6) or 'none'}. Not yet: {items(f['open'], 6) or 'none'}." if full else ""))
     c = m["commits"]
@@ -467,19 +485,85 @@ def card(now, runner=run, full=False):
                      f"{len(c['put_back'])} of Marble's changes (an estimate){was('tao_put_back')}."
                      + (f" Reverts: {items(c['reverts'], 6) or 'none'}. Put back: {items(c['put_back'], 6) or 'none'}. "
                         f"Refused passes: {items(m['refusals'], 6) or 'none'}." if full else ""))
+    if full:
+        lines.append(attention_line(STATE_DIR / "attention", week_start(now), now))
+        if "error" not in f:
+            lines.append(f"Claimed fixes {f['claims']}; explanations {f['explained']}; "
+                         f"restorations with consumer evidence {f['restored']}.")
     return "\n".join(lines)
 
 
+def attention_line(folder, start, end):
+    """Bounded dates, streaming reads. Never put raw reports into owner mail."""
+    counts = {}
+    seen = set()
+    disclosures = []
+    for day in range((end.date() - start.date()).days + 1):
+        path = folder / f"{start.date() + timedelta(days=day)}.jsonl"
+        try:
+            with path.open() as rows:
+                for line in rows:
+                    row = json.loads(line)
+                    at = parse(row["ts"])
+                    if not at or not start <= at <= end:
+                        continue
+                    kind, key = row["kind"], row["key"]
+                    if key and (kind, key) in seen:
+                        continue
+                    seen.add((kind, key))
+                    counts[kind] = counts.get(kind, 0) + 1
+                    if kind == "pass-report":
+                        lines = str(row.get("body") or "").splitlines()
+                        tail = lines[-1:]
+                        if any(line.startswith("Limits widened:") and line != "Limits widened: none." for line in lines):
+                            disclosures.append(f"{key}: review limits in report")
+                        if tail and tail[0].startswith("Guard files touched:") and tail[0] != "Guard files touched: none.":
+                            disclosures.append(f"{key}: {tail[0][:200]}")
+        except FileNotFoundError:
+            continue
+        except (OSError, TypeError, ValueError, KeyError):
+            return "Operational history incomplete."
+    summary = ", ".join(f"{k}: {n}" for k, n in sorted(counts.items())) or "no records available"
+    return "Local history: " + summary + ("\nGuard disclosures: " + items(disclosures, 4) if disclosures else "")
+
+
+def weekly_summary(m, now):
+    f = m["faults"]
+    lines = [f"Marble · {m['week']} through Sunday morning (UTC)"]
+    if "error" in f:
+        lines.append("Fault records unavailable. Restoration unknown.")
+    else:
+        lines.append(f"{f['faults']} faults recorded. Consumer restoration evidence: {f['restored']}. "
+                     f"First responses: {f['claims']} claimed fixes, {f['explained']} explanations. "
+                     f"Open: {len(f['open'])}. Escalations recorded: {f['escalated']}.")
+        if f['open']:
+            lines.append("Still open: " + items(f['open'], 5))
+    skipped = [f"{host}: {row.get('reason') or 'reason unknown'}" for host, row in m['topgrade'].items()
+               if row.get('status') == 'skipped']
+    lines.append("Last recorded update skips: " + (items(skipped, 6) or 'none recorded') +
+                 ". Effective versions not established by update jobs.")
+    lines.append(f"Owner-keep refusals: {len(m['refusals'])}. Log patterns: {m['patterns']['now']}. "
+                 "Outside assistance and owner time saved: unverified.")
+    lines.append(attention_line(STATE_DIR / 'attention', now - timedelta(days=7), now))
+    return "\n".join(lines)[:3500]
+
+
 def weekly_due(now):
-    """Sunday from 18:00 UTC until this week's card is marked sent."""
+    """Sunday from 08:00 UTC until this week's card is marked sent."""
     if now.astimezone(timezone.utc).weekday() != 6 or now.astimezone(timezone.utc).hour < SEND_FROM_HOUR:
         return False
     return not any(w.get("week") == week_id(now) for w in load_state()["weeks"])
 
 
-def mark_week(now, runner=run):
+def mark_week(now, runner=run, notifier=None):
     """Keep this week's numbers: the Sunday round has the card, and next week compares with them."""
     m, state = measure(now, runner)
+    if any(w.get("week") == m["week"] for w in state["weeks"]):
+        return
+    if notifier is not None:
+        from marble_core.ports.notify import Notice
+        notifier.send(Notice(f"Marble's week {m['week']}", weekly_summary(m, now), True,
+                             f"marble-week-{m['week']}"))
     state["weeks"] = [w for w in state["weeks"] if w.get("week") != m["week"]][-11:] + [numbers(m)]
     save_state(state)
 

@@ -45,13 +45,13 @@ class Mounts(unittest.TestCase):
         self.assertEqual([name for name in mounted if name in RAW], [])
         self.assertFalse([name for name in mounted if "omniroute" in name and name != INFERENCE])
 
-    def test_ssh_config_and_known_hosts_mount_from_the_checkout(self):
-        # home-manager-832c.12.15: a Host entry must not wait for an image build.
+    def test_ssh_files_are_baked_into_the_image_not_overlaid_by_the_state_repo(self):
+        containerfile = (MARBLE / "Containerfile").read_text()
         section = marble_section()
         for name, target in (("ssh_config", "/etc/ssh/ssh_config.d/50-marble.conf"),
                              ("known_hosts", "/etc/ssh/marble_known_hosts")):
-            self.assertIn(f"\nVolume=/var/home/worldofgeese/openclaw-config/marble/{name}:"
-                          f"{target}:ro,Z\n", section)
+            self.assertIn(f"COPY {name} {target}\n", containerfile)
+            self.assertNotIn(f":{target}:", section)
             self.assertTrue((MARBLE / name).is_file())
 
     def test_ssh_config_names_where_the_host_forced_command_lives(self):
@@ -65,11 +65,11 @@ class Mounts(unittest.TestCase):
         shell = (STATE / "host" / "host-shell.sh").read_text()
         self.assertIn("logger -t marble --size 65536 -- \"ssh: $(redact \"$cmd\")\"\nexec bash -c \"$cmd\"", shell)
 
-    def test_entrypoint_mounts_from_the_checkout_and_uses_marbles_token(self):
+    def test_image_entrypoint_uses_marbles_token(self):
         # home-manager-832c.12.10.1: Forgejo as user marble, never the kypris token.
         section = marble_section()
-        self.assertIn("\nVolume=/var/home/worldofgeese/openclaw-config/marble/entrypoint.sh:"
-                      "/usr/local/bin/marble-entrypoint:ro,Z\n", section)
+        self.assertNotIn(":/usr/local/bin/marble-entrypoint:", section)
+        self.assertNotRegex(section, r"(?m)^Entrypoint=")
         # ADR-0007 (bead home-manager-832c.12.25): marble's all-scopes token, at
         # the path the city reads.
         self.assertIn("\nSecret=marble_forgejo_admin_token,type=mount,target=marble_forgejo_token,"

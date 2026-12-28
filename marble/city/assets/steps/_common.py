@@ -228,6 +228,6 @@ URLError = urllib.error.URLError
 NOTIFIER = GcMailNotifier()
 
 
-def notify(subject, body, loud=True, dedup=""):
-    """Send one Notice; never raises. Returns "sent" or "queued"."""
-    return NOTIFIER.send(Notice(subject, body, loud, dedup))
+def notify(subject, body, loud=True, dedup="", kind="exception"):
+    """Record a routine event or dispatch a human notice."""
+    return NOTIFIER.send(Notice(subject, body, loud, dedup, kind))

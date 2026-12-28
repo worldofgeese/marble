@@ -323,11 +323,10 @@ def format_report(scorecard: dict) -> str:
 
 
 def send_digest(text: str, notifier=None) -> str:
-    """The scorecard as a silent notice to Tao, through the one notice path
-    (ADR-0014): kept and resent later when gc mail cannot take it now."""
+    """Archive the activity digest for the single weekly summary."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return (notifier or GcMailNotifier()).send(
-        Notice(subject="Capability scorecard", body=text, loud=False, dedup=f"capability-scorecard-{today}"))
+        Notice(subject="Capability scorecard", body=text, loud=False, dedup=f"capability-scorecard-{today}", kind="capability-digest"))
 
 
 def check_dag(city_dir: Path = CITY_DIR):

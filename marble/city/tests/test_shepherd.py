@@ -274,6 +274,43 @@ class SensorTest(Base):
         self.assertNotIn("gcg-8", text)  # model-rank is no pass
         self.assertLessEqual(len(text), sh.DIGEST_CHARS)
 
+    def test_fleet_stewardship_reaches_the_real_round_without_enrolling_peers(self) -> None:
+        self.fixtures()
+        st = sh.STATE_DIR
+        inventory = self.tmp / "tailnet-fleet.json"
+        write(inventory, {"peers": [{"host": "new-handheld", "role": "handheld"},
+                                    {"host": "oracle"}, {"host": "loving-kypris"}, {"host": "sold"}],
+                          "exclude_hosts": ["work", {"host": "SOLD"}]})
+        peers = st / "dominion-peers.json"
+        write(peers, {"peers": [{"host": "NEW-HANDHELD", "online": False, "reachable": False},
+                                {"host": "sold"}, {"host": "work"}, {"host": "visitor"}]})
+        os.utime(peers, (NOW.timestamp(), NOW.timestamp()))
+        write(st / "dominion-topgrade.json", {"results": [{"host": "work", "status": "failed"}]})
+        write(st / "dominion-whisper.json", {"disk_warnings": [{"host": "sold"}]})
+        write(sh.PASSES / "gcg-1/freshness/freshness.json", {
+            "at": ago(10), "marble_tools": [{"tool": "demo-tool", "current": "1", "latest": "2",
+                                             "skipped": [{"published": ago(9 * 1440)}]}]})
+        fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
+        with mock.patch.object(sh.fleet_stewardship, "INVENTORY", inventory):
+            sh.start_round(NOW)
+        text = fake.beads["ma-2"]["description"]
+        for want in ("expected-sleep: new-handheld", "Oracle peer relay", "Fly.io Matrix",
+                     "demo-tool: overdue", "health unknown", "1 undeclared"):
+            self.assertIn(want, text)
+        self.assertNotIn("work failed", text)
+        self.assertNotIn("disk sold", text)
+        self.assertNotIn("visitor", text)
+        self.assertLessEqual(len(text), sh.DIGEST_CHARS)
+
+    def test_broken_patrol_is_unknown_and_not_moved_or_rewritten(self) -> None:
+        path = sh.STATE_DIR / "dominion-peers.json"
+        path.write_text("{broken")
+        text, _ = sh.machines(NOW, NOW)
+        self.assertIn("Maintenance: unknown", text)
+        self.assertIn("unknown: loving-kypris", text)
+        self.assertNotIn("expected-sleep:", text)
+        self.assertEqual(path.read_text(), "{broken")
+
     def test_section_caps_fit_the_digest(self):
         heads = sum(len(t) + 6 for t, _, _ in sh.SECTIONS)
         self.assertLessEqual(sum(c for _, _, c in sh.SECTIONS) + heads + sh.RESERVE, sh.DIGEST_CHARS)

@@ -247,23 +247,17 @@ def gh(*args):
 
 
 def note(subject, message):
-    """Tell Tao. A note that cannot go out now is kept and sent later."""
+    """Preserve the upstream link without creating routine owner mail."""
     from marble_core.adapters.gc_mail import GcMailNotifier
     from marble_core.ports.notify import Notice
 
-    def gc(cmd, **kw):  # upstream's own runner, so its log and fakes see the call
-        try:
-            return subprocess.CompletedProcess(cmd, 0, run(*cmd, timeout=kw.get("timeout")), "")
-        except Exception as e:  # noqa: BLE001 - any failure keeps the note for later
-            return subprocess.CompletedProcess(cmd, 1, "", f"{type(e).__name__}: {e}")
-
-    loud = not subject.startswith("[silent] ")
-    subject = subject.removeprefix("[silent] ").removeprefix("Marble: ").removeprefix("Marble ")
-    notifier = GcMailNotifier(outbox=STATE_DIR / "notice-outbox.jsonl", runner=gc)
-    if notifier.send(Notice(subject, message, loud)) == "sent":
-        return True
-    print("upstream: the Telegram note is kept for a later send; tell Tao the link in your report")
-    return False
+    sink = GcMailNotifier(outbox=STATE_DIR / "notice-outbox.jsonl")
+    try:
+        sink.record(Notice(subject, message, False, message.splitlines()[0], "upstream"))
+    except OSError:
+        print("upstream: attention history unavailable; keeping the link in the filing ledger")
+        return False
+    return True
 
 
 # --- commands -----------------------------------------------------------------

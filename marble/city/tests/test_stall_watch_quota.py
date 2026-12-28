@@ -230,12 +230,12 @@ class RecoveryCase(unittest.TestCase):
         self.assertIn(REPLACEMENT, note)
         root_note = [c for c in self.updates() if ROOT in c][0]
         self.assertIn(f'marble.notes={note}', root_note)
-        mail = [c for c in self.calls if c[:3] == ("gc", "mail", "send")][0]
-        self.assertEqual(mail[mail.index("-s") + 1],
-                         f"[silent] Marble: pass {ROOT} moved off a quota-blocked model")
-        self.assertIn(note, mail[mail.index("-m") + 1])
-        self.assertEqual(mail[mail.index("--dedup") + 1],
-                         f"marble-quota-{ROOT}-opencode-deepseek-v4.1-flash-free")
+        self.assertFalse(any(c[:3] == ("gc", "mail", "send") for c in self.calls))
+        path = next((self.tmp / "attention").glob("*.jsonl"))
+        row = json.loads(path.read_text())
+        self.assertEqual(row["kind"], "quota")
+        self.assertIn(note, row["body"])
+        self.assertEqual(row["key"], f"marble-quota-{ROOT}-opencode-deepseek-v4.1-flash-free")
 
     def test_every_provider_exhausted_ends_the_model_work(self):
         self.ledger.replacement = None
@@ -250,9 +250,9 @@ class RecoveryCase(unittest.TestCase):
         # the session was closed here, and end_model_work then ends the pass
         self.assertEqual(self.sessions, ["ses_stuck"])
         self.assertEqual(ended[0][3], "ses_stuck")
-        mail = [c for c in self.calls if c[:3] == ("gc", "mail", "send")][0]
-        self.assertEqual(mail[mail.index("-s") + 1],
-                         f"[silent] Marble: pass {ROOT} has no free model left")
+        self.assertFalse(any(c[:3] == ("gc", "mail", "send") for c in self.calls))
+        row = json.loads(next((self.tmp / "attention").glob("*.jsonl")).read_text())
+        self.assertEqual(row["subject"], f"pass {ROOT} has no free model left")
 
     def test_a_failed_model_write_still_closes_the_session_and_says_so(self):
         self.ledger.raise_on_use = "read-only file system"

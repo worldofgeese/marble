@@ -5,12 +5,16 @@ import json
 import sys
 import tomllib
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 CITY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CITY / "assets"))
 from marble_core.adapters.fakes import FakeRemotePeer  # noqa: E402
 from marble_core.ports.shell import CommandResult  # noqa: E402
+from marble_core.domain.fleet_stewardship import maintenance, reconcile  # noqa: E402
 
 
 def load_fleet_map():
@@ -60,7 +64,94 @@ class FleetMapTest(unittest.TestCase):
         self.assertIn("mother-stack", md)
         self.assertIn("kypris/mother-stack", md)
         self.assertIn("Compose `docker`", md)
-        self.assertIn("All systemd services healthy.", md)
+        self.assertIn("No failed services listed.", md)
+        sample["hosts"]["paphos"]["reachable"] = False
+        md = mod.render_markdown(sample)
+        self.assertIn("Service state unknown", md)
+        self.assertNotIn("healthy", md)
+        self.assertNotIn("every running container", md)
+
+
+class StewardshipTest(unittest.TestCase):
+    now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+
+    def test_map_uses_existing_inputs_and_keeps_cloud_dependencies_separate(self) -> None:
+        mod = load_fleet_map()
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            freshness = root / "passes/p1/freshness/freshness.json"
+            freshness.parent.mkdir(parents=True)
+            freshness.write_text(json.dumps({"at": self.now.isoformat(),
+                "floating": [{"unit": "app.service", "running": "1.0", "candidate": "1.1"}],
+                "pending_digests": [{"Unit": "app.service"}],
+                "holds": [{"unit": "db", "condition": "met"}]}))
+            with mock.patch.object(mod, "OUT_DIR", root), mock.patch.multiple(
+                mod, probe_loving_kypris=lambda: {"reachable": True, "containers": []},
+                probe_mother=lambda: {"reachable": False, "containers": [], "compose": []},
+                probe_paphos=lambda: {"reachable": False, "failed_units": []},
+                probe_router=lambda: {"reached": False}, probe_gaps=lambda gaps: gaps,
+                probe_rigs=list, probe_forgejo_repos=list,
+            ):
+                fleet = mod.build_fleet_map()
+            view = fleet["stewardship"]
+            resources = view["resources"]
+            self.assertIn("peer relay", resources["oracle"]["role"])
+            self.assertEqual(resources["loving-kypris"]["health"], "unknown")
+            self.assertNotIn("m-02877", resources)
+            for dep in ("application", "machine", "persistent-volume", "DNS", "certificate"):
+                self.assertEqual(resources[f"fly-tuwunel/{dep}"]["coverage"], "unknown")
+            self.assertIn("tuwunel-auto-update.sh", mod.render_markdown(fleet))
+            update, hold = view["maintenance"]
+            self.assertEqual((update["effective"], update["available"], update["upstream"]),
+                             ("1.0", "1.1", "unknown"))
+            self.assertEqual(update["status"], "deadline unknown")
+            self.assertEqual(hold["hold"], "met")
+
+    def test_missing_stale_and_default_online_are_not_health_or_sleep(self) -> None:
+        inventory = {"peers": [{"host": "new", "role": "laptop"}, {"host": "other"}]}
+        for at, expected in ((None, "unknown"), (self.now, "unknown"),
+                             (self.now - timedelta(days=2), "stale")):
+            view = reconcile(inventory, {"peers": [{"host": "new", "online": True}]}, at, {}, {}, self.now)
+            self.assertEqual(view["resources"]["new"]["coverage"], expected)
+            self.assertEqual(view["resources"]["other"]["coverage"], "unknown")
+            self.assertEqual(view["maintenance"], [])
+
+    def test_sleep_and_hold_never_erase_a_deadline_or_prove_adoption(self) -> None:
+        peer = {"host": "portable", "online": False, "effective_version": "1",
+                "maintenance": [{"class": "emergency-security", "hold": "owner",
+                                 "available_at": "2026-12-26T00:00:00Z", "pending_reboot": True}]}
+        view = reconcile({"peers": [{"host": "portable", "expected_sleep": True}]},
+                         {"peers": [peer]}, self.now, {}, {}, self.now)
+        self.assertEqual(view["resources"]["portable"]["coverage"], "expected-sleep")
+        self.assertEqual(view["resources"]["portable"]["effective"], "1")
+        self.assertEqual(view["maintenance"][0]["status"], "overdue")
+        self.assertEqual(view["maintenance"][0]["hold"], "owner")
+
+    def test_release_review_needs_dated_evidence_not_the_age_of_the_pass(self) -> None:
+        inventory = {"peers": [{"host": "loving-kypris"}]}
+        report = {"exact_tags": [{"image": "app:1", "latest": "2",
+                                  "skipped": [{"published": "2026-12-01T00:00:00Z"}]}]}
+        for at, status in ((None, "deadline unknown"), ("2026-12-02T00:00:00Z", "pending"),
+                           ("2026-12-20T00:00:00Z", "overdue")):
+            view = reconcile(inventory, {}, None, {}, dict(report, at=at), self.now)
+            item, = view["maintenance"]
+            self.assertEqual(item["status"], status)
+            self.assertEqual(item["effective"], "unknown")  # the pin is not proof
+
+    def test_class_targets_are_separate_from_availability(self) -> None:
+        for kind, days in (("emergency-security", 1), ("important-security", 3), ("routine", 7),
+                           ("major-migration", 30), ("firmware", 14)):
+            item = {"class": kind, "available_at": self.now.isoformat()}
+            deadline = self.now + timedelta(days=days)
+            self.assertEqual(maintenance(item, self.now)["due_at"], deadline.isoformat())
+            self.assertEqual(maintenance(item, deadline + timedelta(seconds=1))["status"], "overdue")
+            if days > 7:
+                self.assertEqual(maintenance(item, self.now + timedelta(days=8))["status"], "assessment overdue")
+        end = self.now + timedelta(days=89)
+        self.assertEqual(maintenance({"class": "end-of-support", "support_end": end.isoformat()},
+                                     self.now)["status"], "overdue")
+        self.assertEqual(maintenance({"class": "routine", "available_at": "bad"}, self.now)["status"],
+                         "deadline unknown")
 
 
 class HealthProbeTest(unittest.TestCase):

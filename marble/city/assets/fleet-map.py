@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # no __pycache__ in the city
+import fleet_stewardship  # noqa: E402
 from workflows import budget, deadline  # noqa: E402
 from marble_core.adapters.ssh_peer import SshPeerAdapter  # noqa: E402
 
@@ -156,7 +157,7 @@ def render_markdown(fleet: dict) -> str:
         for u in pa["failed_units"]:
             lines.append(f"- FAILED: `{u}`")
     else:
-        lines.append("- All systemd services healthy.")
+        lines.append("- No failed services listed." if pa["reachable"] else "- Service state unknown.")
 
     rt = (fleet.get("hosts") or {}).get("router") or {}
     if rt:
@@ -177,7 +178,12 @@ def render_markdown(fleet: dict) -> str:
                 line += f"; no working probe: {g.get('note') or 'none found'}"
             lines.append(line)
     else:
-        lines.append("- None: every running container has a healthcheck.")
+        lines.append("- None observed; missing observations are not evidence of coverage.")
+    if view := fleet.get("stewardship"):
+        lines += ["", "## Fleet stewardship (observations only)", fleet_stewardship.summary(view)]
+        for name, row in view["resources"].items():
+            lines.append(f"- {name}: {row['role']}; channel {row['channel']}; "
+                         f"effective {row['effective']}; observed {row['observed_at'] or 'unknown'}")
 
     repos = fleet.get("forgejo_repos") or []
     lines += ["", f"## Forgejo Repositories (`kypris/*`, {len(repos)})"]
@@ -244,13 +250,16 @@ def build_fleet_map() -> dict:
         "paphos": probe_paphos(),
         "router": probe_router(),
     }
-    return {
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    now = datetime.now(timezone.utc)
+    fleet = {
+        "generated_at": now.isoformat(timespec="seconds"),
         "rigs": probe_rigs(),
         "hosts": hosts,
         "adoption_gaps": probe_gaps(compute_adoption_gaps(hosts)),
         "forgejo_repos": probe_forgejo_repos(),
     }
+    fleet["stewardship"] = fleet_stewardship.snapshot(OUT_DIR / "state", OUT_DIR / "passes", fleet, now)
+    return fleet
 
 
 def main() -> int:

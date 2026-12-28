@@ -209,7 +209,7 @@ def previous_model():
 
 
 def notice(subject, body):
-    return _common.notify(subject, body, False, f"marble-model-{PASS}")
+    return _common.notify(subject, body, False, f"marble-model-{PASS}", "model")
 
 
 def gateway_base(provider):

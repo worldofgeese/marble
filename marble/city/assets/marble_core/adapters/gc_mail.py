@@ -14,10 +14,12 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from marble_core.ports.notify import Notice, Receipt
+from marble_core.domain.attention import routine
 
 CITY = os.environ.get("GC_CITY") or "/srv/marble/city"
 OUTBOX = Path(os.environ.get("MARBLE_NOTICE_OUTBOX") or "/srv/marble/state/notice-outbox.jsonl")
@@ -50,7 +52,34 @@ class GcMailNotifier:
             return f"gc mail exited {proc.returncode}: {(proc.stderr or '').strip()[-200:]}"
         return ""
 
+    def record(self, notice: Notice) -> None:
+        """Retain operational evidence independently of the Telegram outbox."""
+        now = datetime.fromtimestamp(self._now(), timezone.utc)
+        folder = self._outbox.parent / "attention"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / f"{now.date()}.jsonl"
+        row = {"ts": now.isoformat(), "kind": notice.kind, "subject": notice.subject,
+               "body": notice.body, "key": notice.dedup}
+        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.write(json.dumps(row) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
     def send(self, notice: Notice) -> Receipt:
+        if routine(notice.kind):
+            try:
+                self.record(notice)
+                return "recorded"
+            except OSError as exc:
+                # An unavailable history is a loss of monitoring. Warn once per day,
+                # not once per record, and leave the original in the order log.
+                print(f"attention: {exc}; record not saved: {notice.dedup}", file=sys.stderr)
+                day = datetime.fromtimestamp(self._now(), timezone.utc).date()
+                notice = Notice("operational history unavailable",
+                                f"Cannot save {notice.kind} evidence. Check state storage.",
+                                True, f"marble-attention-storage-{day}")
         why = self._deliver(notice)
         if not why:
             return "sent"

@@ -154,7 +154,7 @@ class RequestStepTakesTheBead(unittest.TestCase):
             result = json.loads(out.getvalue())
         self.assertEqual(result["outcome"], "skipped")
         self.assertEqual(result["root_metadata"]["marble.failure"], request.GAVE_UP)
-        self.assertEqual([n[0] for n in notices], ["request ma-gikj4 stopped"])
+        self.assertEqual([(n[0], n[4]) for n in notices], [("request ma-gikj4 stopped", "self-request")])
         self.assertTrue(any(c[:2] == ("close", "ma-gikj4") for c in calls))
         self.assertFalse((Path(tmp) / "request.json").exists())
 class ReportAnswersTheBead(unittest.TestCase):
