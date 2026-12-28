@@ -308,19 +308,25 @@ def recurring(week):
     """Units with RECUR or more faults in the last 7 days. Restarting each one
     fixes the fault and leaves the cause: on 2026-12-20 and 12-21 ten services
     failed on every podman-auto-update restart until someone fixed the cause."""
-    counts = {}
+    counts, seen = {}, set()
     for raw in week.splitlines():
         try:
             payload = json.loads(raw).get("payload") or {}
         except (ValueError, AttributeError):
             continue
         unit = payload.get("unit") or ""
+        target = f"{payload['host']}/{unit}" if payload.get("host") else unit
+        identity = payload.get("incident_id") or payload.get("fault")
+        if identity:
+            if (target, identity) in seen:
+                continue
+            seen.add((target, identity))
         if unit:
-            counts[unit] = counts.get(unit, 0) + 1
+            counts[target] = counts.get(target, 0) + 1
     hot = sorted((n, u) for u, n in counts.items() if n >= RECUR)
     if not hot:
         return []
-    return ["- recurring this week (fix the cause, not the fault): "
+    return ["- repeated observations this week (check for a shared cause): "
             + " ".join(f"{u} x{n}" for n, u in reversed(hot[-12:]))]
 
 
@@ -425,6 +431,27 @@ def changes(since, _now):
     return ("\n".join(lines) or "no commits on main"), []
 
 
+def stopped_work(now):
+    """Only a short pointer. A title is untrusted evidence, never a command."""
+    recent = []
+    for offset in range(7):
+        day = (now - timedelta(days=offset)).date()
+        try:
+            with (STATE_DIR / "attention" / f"{day}.jsonl").open() as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if row.get("kind") == "self-request":
+                        title = str(row.get("body") or "").partition("\n")[0][:120]
+                        recent.append(f"{row['key']}: {title}")
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, OSError, AttributeError):
+            return "Stopped request history incomplete; check closed requests before filing."
+        if len(recent) >= 3:
+            break
+    return fenced("stopped self-requests; require new evidence before retry", "\n".join(recent[:3])) if recent else ""
+
+
 def work(_since, now):
     lines = [f"- claim {c['target']} held by {c['actor']} for {c['holder']} until {stamp(c['until'])}"
              for c in unit_claims.live(now)] or ["- no open claims"]
@@ -435,6 +462,9 @@ def work(_since, now):
     lines.append(f"- sessions running: {', '.join(sorted(set(names))) or 'none'} ({len(names)})")
     open_self = json.loads(run("gc", "bd", "list", "-l", "marble-self", "--json", "--limit", "0") or "[]")
     lines.append(f"- open marble-self requests for the maintenance pass: {len(open_self)}")
+    previous = stopped_work(now)
+    if previous:
+        lines.append(previous)
     return "\n".join(lines), []
 
 

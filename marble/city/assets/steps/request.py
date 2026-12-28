@@ -89,6 +89,9 @@ def main():
         if not DRY_RUN:
             note(key, text)
             close(key, f"gave up after {len(tries)} runs: {', '.join(tries)}")
+            if intake.is_bead(key):
+                text = (f"{str(item.get('title') or '')[:180]}\nFailed attempts: {', '.join(tries)}. "
+                        "Do not refile without new evidence.")
             _common.notify(f"request {named} stopped", f"{text} {url}", True,
                            f"marble-request-{key}-gave-up",
                            "self-request" if intake.is_bead(key) else "owner-reply")

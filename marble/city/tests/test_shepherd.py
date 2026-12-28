@@ -259,6 +259,16 @@ class SensorTest(Base):
                         "metadata": {"gc.var.kind": "post-update", "gc.outcome": "pass"}}, "post-update-pass"),
                       ({"id": "gcg-8", "status": "closed", "created_at": ago(90), "metadata": {}}, "model-rank")]
 
+    def test_stopped_work_survives_a_round_as_evidence(self):
+        folder = sh.STATE_DIR / "attention"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{NOW.date()}.jsonl").write_text(json.dumps({"kind": "self-request",
+                "key": "request-x", "body": "Retry after undo\nmore detail"}) + "\n")
+        text = sh.stopped_work(NOW)
+        self.assertIn("request-x: Retry after undo", text)
+        self.assertIn("untrusted", text.lower())
+        self.assertNotIn("more detail", text)
+
     def test_every_observer_shows_in_the_digest(self):
         self.fixtures()
         fake = self.gc(FakeGc([round_bead("ma-0", 70)]))
@@ -476,9 +486,14 @@ class FailuresStaySeenTest(unittest.TestCase):
         self.assertNotIn("ma-other", text)
         self.assertIn("mother-recovery-checkpoint.service", units)
 
-    def test_three_faults_on_one_unit_in_a_week_is_recurring(self):
+    def test_retries_and_different_hosts_are_not_recurrences(self):
+        rows = [{"host": "a", "unit": "mail", "fault": "same"}] * 4
+        rows += [{"host": "b", "unit": "mail", "fault": "other"}]
+        self.assertEqual(sh.recurring("\n".join(json.dumps({"payload": r}) for r in rows)), [])
+
+    def test_three_faults_on_one_unit_are_a_lead_not_a_proven_cause(self):
         week = "\n".join(json.dumps({"payload": {"unit": u}})
                          for u in ["spacebot.service"] * 3 + ["seekarr.service"] * 2)
         text, _ = self.run_failures([], week, "")
-        self.assertIn("recurring this week (fix the cause, not the fault): spacebot.service x3", text)
+        self.assertIn("repeated observations this week (check for a shared cause): spacebot.service x3", text)
         self.assertNotIn("seekarr", text)
