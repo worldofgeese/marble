@@ -10,6 +10,7 @@ yet" verdict that runs the step again, and the reasons go into
 Each test here is one refuse-rule from ticket home-manager-832c.6.2, the message
 the model reads, and the good plan that must still pass.
 """
+import hashlib
 import importlib.util
 import io
 import json
@@ -88,7 +89,7 @@ def make_clone(root, files, ahead=(), stale=(), origin_main=True, contents=None)
 
 def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=None,
               claims=None, keep=None, context=None, ahead=(), stale=(), origin_main=True,
-              freshness=None, contents=None, seed=None, argv=(), marble_files=None):
+              freshness=None, contents=None, seed=None, argv=(), marble_files=None, origin="forgejo"):
     """Run the check over this plan; return (exit code, verdict, feedback, stdout).
 
     claims is context.json's claims ({"files": [...], "units": [...]}); keep, a
@@ -100,13 +101,20 @@ def run_check(plan=ABSENT, *, units=UNITS, files=FILES, repo=True, extra_env=Non
     second clone, Marble's own (ADR-0015 step 6), holding them."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        pass_dir = root / "passes" / "p1"
+        pass_dir = root / "passes" / (Path(keep).name if keep else "p1")
         pass_dir.mkdir(parents=True)
         working = make_clone(root, files, ahead, stale, origin_main, contents)
         marble = None
         if marble_files is not None:
             (root / "marble-src").mkdir()
             marble = make_clone(root / "marble-src", marble_files)
+        # Existing policy cases test a directed request. Uncommissioned plans
+        # are exercised explicitly, including the case without any receipt.
+        if origin:
+            request = b'{"number":42}' if origin == "forgejo" else b'{"bead":"ma-self"}'
+            (pass_dir / "request.json").write_bytes(request)
+            (pass_dir / "request-origin.json").write_text(json.dumps({
+                "origin": origin, "pass": pass_dir.name, "digest": hashlib.sha256(request).hexdigest()}))
         for name, text in (seed or {}).items():
             (pass_dir / name).write_text(text)
         if units is not None:

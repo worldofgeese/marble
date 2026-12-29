@@ -49,7 +49,7 @@ class SplitTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.pass_dir = Path(tmp.name)
-        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [CHANGE]}))
+        (self.pass_dir / "plan.json").write_text(json.dumps({"commission": {"origin": "forgejo"}, "changes": [CHANGE]}))
         self.runs, self.installs, self.cleanups = [], [], []
         self.ancestor = 0
         patches = [

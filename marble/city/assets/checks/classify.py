@@ -159,6 +159,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 if str(Path(__file__).resolve().parents[1]) not in sys.path:  # assets/exitcodes.py
     sys.path.append(str(Path(__file__).resolve().parents[1]))
 import holds as holdlib  # noqa: E402
+import intake  # noqa: E402
+from marble_core.domain import commission  # noqa: E402
+from marble_core.adapters import commission_probe  # noqa: E402
 import tombstones as tomblib  # noqa: E402
 
 from exitcodes import EX_CONFIG, EX_OK, EX_REFUSED, EX_TEMPFAIL  # noqa: E402
@@ -1634,6 +1637,81 @@ def plan_problems(plan, units, repo, claims=(set(), set()), gate=None, tombs=Non
     return problems
 
 
+def commission_plan(directory: Path, plan: dict, units: dict, repo: StateTree, fresh: dict) -> tuple[dict, list]:
+    """Only called on a well-shaped plan that passed all other guards."""
+    origin = intake.provenance(directory)
+    decision = {"origin": origin, "items": []}
+    if any(secret_findings(c.get("justification")) for c in plan["changes"]):
+        return {}, ["never put a secret in justification"]
+    if origin in ("forgejo", "telegram"):
+        return decision, []
+    if not plan["changes"]:
+        if origin == "self" and plan.get("decision") == "observe":
+            decision["observe"] = True
+        return decision, []
+    if fresh.get("pass") != directory.name:
+        fresh = {}
+    try:
+        context = json.loads((directory / CONTEXT).read_text())
+        first = context.get("consumer_observations")
+    except (OSError, ValueError, AttributeError):
+        context, first = {}, None
+    first = first if isinstance(first, dict) else {}
+    last = {}
+    problems = []
+    for n, change in enumerate(plan["changes"], 1):
+        why = change.get("justification")
+        hold = change["class"] == "hold"
+        if hold and held_units(change, units) != set(change["units"]):
+            problems.append(f"item {n}: match the hold to the exact named unit")
+            continue
+        lifting = hold and lifts_only(change, units, repo)
+        if hold and not lifting and not (isinstance(why, dict) and states_break(why.get("quote"))):
+            problems.append(f"item {n}: cite an actual upstream breaking line, or observe without a change")
+            continue
+        if not last and any(isinstance(first.get(key), dict) and first[key].get("outcome") == "impaired"
+                            and unit in change["units"] for key, (unit, _) in commission.MEASURES.items()):
+            last = commission_probe.observations()
+        evidence, problem = commission.assess(change, units, first, last, fresh, datetime.now(timezone.utc),
+                                              lifting=lifting, context=context)
+        if problem:
+            problems.append(f"item {n}: not commissioned: {problem}. Drop the proposal; use changes: [] "
+                            "and decision: observe if none qualify. Do not retry the same evidence.")
+        elif any(item["unit"] == evidence["unit"] for item in decision["items"]):
+            problems.append(f"item {n}: do not commission the same unit twice")
+        else:
+            decision["items"].append(dict(evidence, change_id=f"c{n}"))
+    return decision, problems
+
+
+def still_commissioned(directory: Path, verdict: dict, size: int) -> bool:
+    """A delayed fan-out cannot reuse an old success or a changed request."""
+    decision = verdict.get("commission")
+    if not isinstance(decision, dict) or verdict.get("pass") != directory.name:
+        return False
+    origin = intake.provenance(directory)
+    if decision.get("origin") != origin:
+        return False
+    if origin in ("forgejo", "telegram"):
+        return True
+    items = decision.get("items")
+    if not isinstance(items, list) or len(items) != size:
+        return False
+    now = datetime.now(timezone.utc)
+    if not 0 <= commission.age(verdict.get("checked"), now) <= 300:
+        return False
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict) or item.get("change_id") != f"c{n}":
+            return False
+        measure = item.get("measure")
+        if measure in ("break", "lift", "monitoring"):
+            if not 0 <= commission.age(item.get("baseline"), now) <= 3600:
+                return False
+        elif not commission_probe.still_impaired(item):
+            return False
+    return True
+
+
 def feedback_text(pass_id, problems, config=False):
     if config:
         return "\n".join([
@@ -1757,6 +1835,7 @@ def main(argv=()):
         return cannot_run(pass_dir, clip(e), mine)
 
     digest = None
+    decision = {}
     notes = []
     try:
         raw = (pass_dir / "classify.json").read_bytes()
@@ -1767,8 +1846,10 @@ def main(argv=()):
         problems = [f"classify.json is missing or not JSON in {pass_dir}: {clip(e)}. "
                     "Write {\"changes\": [...]} there."]
     else:
-        problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS(),
-                                 fresh=read_freshness(pass_dir, notes))
+        fresh = read_freshness(pass_dir, notes)
+        problems = plan_problems(plan, units, repo, claims, gate=GATE, tombs=TOMBS(), fresh=fresh)
+        if not problems:
+            decision, problems = commission_plan(pass_dir, plan, units, repo, fresh)
         # A plan that passes is not refused for this, so the Report says it:
         # stderr alone reaches nobody. Only a hold is judged on freshness.
         notes = notes if has_hold(plan) else []
@@ -1778,7 +1859,7 @@ def main(argv=()):
         try:
             write_json(pass_dir / VERDICT, {"ok": not problems, "pass": pass_id,
                                             "checked": now(), "problems": problems,
-                                            "plan_sha256": digest, "notes": notes})
+                                            "plan_sha256": digest, "notes": notes, "commission": decision})
         except OSError as e:
             print(f"cannot write {pass_dir / VERDICT}: {clip(e)}", file=sys.stderr)
             return EX_CONFIG

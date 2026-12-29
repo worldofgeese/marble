@@ -58,8 +58,10 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
 - **Hard guards:** Never remove health checks or verification steps; never move services
   to paid models/plans or buy anything; never rebuild into a live image tag; leave another
   agent's uncommitted files in `~/openclaw-config` and their units untouched.
-- **Self-expand (ADR-0006, ADR-0007):** Never merely report a gap or limit you can lift
-  yourself. Load `marble-self-expand`, probe the real host (`ssh mother`, `ssh paphos`,
+- **Self-expand (ADR-0006, ADR-0007, amended by ADR-0016):** Investigate gaps, but never
+  turn a recovered interruption or unknown impact into another repair. Only commission
+  engineering on independent, current evidence or an explicit owner request. Keep an
+  unsupported proposal in observation history, without a retry or follow-up bead. Load `marble-self-expand`, probe the real host (`ssh mother`, `ssh paphos`,
   `ssh host`), and either fix it in this pass or file a deduplicated `marble-self` bead
   (`bd list --status open --label marble-self --json` first, then
   `bd create --type task --label marble-self "<title>" --description "Pass: <gc.root_bead_id> ..."`). Never edit
@@ -67,7 +69,7 @@ Gas City exposes pack skills via your `skill` tool (`gc skill list`):
   upstream through `python3 /srv/marble/city/assets/upstream.py` only (search first, a
   minimal example with synthetic data, and `--source`: a link into that repo showing the fault is
   theirs; it runs the secret scan and sends Tao the link). A failure in Marble's own scripts or
-  the homelab's config is never upstream: fix it here or file a `marble-self` bead. Escalate only what you truly cannot do (GitHub account actions, payments,
+  the homelab's config is never upstream: respect commissioning before filing a `marble-self` bead. Escalate only what you truly cannot do (GitHub account actions, payments,
   physical hardware) or owner-intent decisions: file the bead, note it in the Report, and
   finish without waiting.
 - **Floating images:** Non-DB images float (`AutoUpdate=registry` or `AutoUpdate=local` +

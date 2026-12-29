@@ -402,8 +402,12 @@ def answer_request(number, lines, fails, bd=None):
         plan = json.loads((PASS_DIR / "plan.json").read_text())
         plan_changes = plan.get("changes") or []
     except (OSError, ValueError, AttributeError):
-        plan_changes = []
+        plan, plan_changes = {}, []
 
+    observe = (bead and not fails and not plan_changes and intake.provenance(PASS_DIR) == "self"
+               and plan.get("commission") == {"origin": "self", "items": [], "observe": True})
+    if observe and plan.get("deferred"):
+        answer = "No engineering work commissioned. " + "; ".join(plan["deferred"])
     if not fails and (not isinstance(answer, str) or not answer.strip()):
         return "cannot answer request: the model wrote no answer"
     if not isinstance(answer, str):
@@ -419,9 +423,9 @@ def answer_request(number, lines, fails, bd=None):
         or "nothing needed to be done" in answer.lower()
     )
     no_changes = not classify_changes and not plan_changes
-    change_request_bead = bead and no_changes and not informational
+    change_request_bead = bead and no_changes and not informational and not observe
 
-    outcome = "could not finish" if fails else "carried out"
+    outcome = "could not finish" if fails else "declined to commission" if observe else "carried out"
     body = [f"Marble {outcome} this request in pass [{PASS}]({RUN_PAGE}).", ""]
     if not fails:
         body += [answer.strip() or "Marble wrote no answer to this request.", ""]
@@ -441,7 +445,8 @@ def answer_request(number, lines, fails, bd=None):
             # Change request with 0 changes and non-informational answer: stay open
             return "classify planned no changes; request stays open for retry"
         if bead:
-            bd("close", str(number), "--reason", f"carried out by pass {PASS}")
+            reason = "proposal deferred; incident not resolved" if observe else "carried out"
+            bd("close", str(number), "--reason", f"{reason} by pass {PASS}")
         else:
             forgejo("PATCH", f"/repos/{REPO}/issues/{number}", {"state": "closed"})
     except Exception as e:  # the request stays open and runs again

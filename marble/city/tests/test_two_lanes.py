@@ -104,7 +104,7 @@ class LanesTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.pass_dir = self.root / "pass"
         self.pass_dir.mkdir()
-        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [TWO]}))
+        (self.pass_dir / "plan.json").write_text(json.dumps({"commission": {"origin": "forgejo"}, "changes": [TWO]}))
         if self.split:
             self.state_bare, self.state_clone = make_remote(
                 self.root, "state", {"openclaw.quadlets": "# bundle\n", "AGENTS.md": "a\n"})
@@ -247,7 +247,7 @@ class SplitReposTest(LanesTest):
         run("git", "-C", str(self.marble_tree), "commit", "-q", "-m", "rm", "-m", "Marble-Change: p1/c1")
         commit(self.state_tree, {"openclaw.quadlets": "# 2\n"})
         files = dict(TWO, files=TWO["files"] + ",marble/city/tests/test_x.py")
-        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [files]}))
+        (self.pass_dir / "plan.json").write_text(json.dumps({"commission": {"origin": "forgejo"}, "changes": [files]}))
         done = self.push()
         self.assertEqual(done.outcome, "skipped")
         self.assertIn("deletes the test marble/city/tests/test_x.py", done.summary)
@@ -436,7 +436,7 @@ class OneRepoTest(LanesTest):
 
     def test_a_marble_only_change_still_takes_the_host_path(self):
         head = commit(self.state_tree, {"marble/city/assets/x.py": "x = 2\n"})
-        (self.pass_dir / "plan.json").write_text(json.dumps({"changes": [
+        (self.pass_dir / "plan.json").write_text(json.dumps({"commission": {"origin": "forgejo"}, "changes": [
             dict(TWO, files="marble/city/assets/x.py", units="")]}))
         with mock.patch.object(deploy, "live_claims", return_value=(set(), set())) as claims:
             done = self.push()

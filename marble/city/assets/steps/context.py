@@ -33,6 +33,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
 from _common import PASS_DIR, REPO, HTTPError, URLError, claims, done, forgejo_all, host  # noqa: E402
 import tombstones  # noqa: E402
 import playbooks  # noqa: E402
+from marble_core.adapters import commission_probe  # noqa: E402
 import deploy  # noqa: E402
 
 from marble_core.adapters.state_repo import LOCATION as STATE_REPO  # noqa: E402
@@ -108,11 +109,14 @@ def main():
         done("fail", f"Cannot list the open log-pattern issues: {e}")
     active_tombs = tombstones.active_tombstones()
     adoption_gaps = []
+    fleet_at = None
     fleet_map_path = Path("/srv/marble/fleet-map.json")
     if fleet_map_path.is_file():
         try:
-            adoption_gaps = json.loads(fleet_map_path.read_text()).get("adoption_gaps") or []
-        except (OSError, ValueError):
+            fleet = json.loads(fleet_map_path.read_text())
+            fleet_at = fleet.get("generated_at")
+            adoption_gaps = fleet.get("adoption_gaps") or []
+        except (OSError, ValueError, AttributeError):
             adoption_gaps = []
     free_tier_candidates = []
     ftc_path = Path("/srv/marble/state/free-tier-candidates.json")
@@ -140,7 +144,7 @@ def main():
         "unhealthy_containers": got["unhealthy"],
         "open_pattern_issues": sorted(issues, key=lambda i: i["number"]),
         "tombstones": active_tombs,
-        "adoption_gaps": adoption_gaps,
+        "adoption_gaps": adoption_gaps, "fleet_at": fleet_at,
         "free_tier_candidates": free_tier_candidates,
         "unadmitted_models": unadmitted_models,
         "backup_guard": False,
@@ -148,6 +152,8 @@ def main():
     units = deploy.unit_map()
     unit_count = write_unit_map(units)
     context["playbook_candidates"] = playbooks.candidates(context, units)
+    context["consumer_observations"] = (commission_probe.observations()
+                                        if "socat-proxy.service" in units else {})
     (PASS_DIR / "context.json").write_text(json.dumps(context, indent=1) + "\n")
     summary = [
         f"Claims: {len(claimed_files)} files"

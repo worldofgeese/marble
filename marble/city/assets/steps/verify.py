@@ -30,6 +30,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import PASS, PASS_DIR, clip, done, host  # noqa: E402
+from marble_core.adapters import commission_probe, files  # noqa: E402
+from marble_core.domain import commission  # noqa: E402
 
 CITY = Path(os.environ.get("GC_CITY") or "/srv/marble/city")
 
@@ -105,6 +107,25 @@ def judge(before, now, touched):
     return "pass", summary + " Nothing broke during this pass.", meta
 
 
+def remeasure(directory: Path) -> dict:
+    """An observation after the attempt, not proof of adoption or causation."""
+    try:
+        decision = json.loads((directory / "plan.json").read_text()).get("commission", {})
+        items = decision.get("items")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(items, list):
+        return {}
+    keys = {row["measure"] for row in items if isinstance(row, dict)
+            and isinstance(row.get("measure"), str) and row["measure"] in commission.MEASURES}
+    if not keys:
+        return {}
+    samples = commission_probe.observations()
+    result = {key: samples.get(key, {"outcome": "unknown"}) for key in keys}
+    files.write_json(directory / "commission-observations.json", result)
+    return result
+
+
 def main():
     no_model = os.environ.get("MARBLE_PASS_FAILURE", "")
     try:
@@ -137,6 +158,10 @@ def main():
     touched, error = touched_units() if set(now["failed"]) & set(before["failed_units"]) or \
         set(now["unhealthy"]) & set(before["unhealthy_containers"]) else (set(), None)
     outcome, summary, meta = judge(before, now, touched)
+    for key, sample in remeasure(PASS_DIR).items():
+        summary += f" Independent {key} observation: {sample['outcome']}; cause unresolved."
+        if sample["outcome"] != "working":
+            outcome = "fail"
     if error:
         summary += f" Touched units unknown: {error}"
     done(outcome, summary, meta)

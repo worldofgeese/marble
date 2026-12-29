@@ -110,6 +110,21 @@ def bug(why):
                  "step plans nothing rather than guess (bead home-manager-832c.6.7).")
 
 
+def defer_self(verdict: dict, reasons: list[str]) -> None:
+    """A policy decision ends the proposal. It is not a failed attempt at a repair."""
+    decision = verdict.get("commission") or {}
+    if (decision.get("origin") != "self" or check.intake.provenance(PASS_DIR) != "self"
+            or verdict.get("pass") != PASS_DIR.name or not verdict.get("plan_sha256")
+            or verdict["plan_sha256"] != check.plan_sha(PASS_DIR)):
+        return
+    record = {"changes": [], "dropped": [], "commission": {"origin": "self", "items": [],
+              "observe": True}, "deferred": reasons}
+    (PASS_DIR / MIGRATIONS).write_text('{"migrations": []}\n')
+    (PASS_DIR / "plan.json").write_text(json.dumps(record, indent=1) + "\n")
+    done("pass", "No engineering work commissioned. " + "; ".join(reasons),
+         {"marble.changes": 0, "marble.dropped": 0, "gc.output_json": json.dumps({"changes": []})})
+
+
 def main():
     try:
         verdict = json.loads((PASS_DIR / check.VERDICT).read_text())
@@ -124,6 +139,8 @@ def main():
              {"marble.changes": 0, "marble.classify_blocked": 1})
     if ok is False:
         refused = [str(p) for p in verdict.get("problems") or []]
+        defer_self(verdict, refused)
+        (PASS_DIR / MIGRATIONS).write_text('{"migrations": []}\n')
         (PASS_DIR / "plan.json").write_text(
             json.dumps({"changes": [], "dropped": refused}, indent=1) + "\n")
         done("pass", "\n".join(["0 changes go ahead: the classify check refused the plan."]
@@ -139,6 +156,13 @@ def main():
         bug("the classify check's verdict is not a pass for this classify.json")
     if not isinstance(proposed, list) or len(proposed) > MAX_CHANGES:
         bug(f"the check passed a plan that is not a list of at most {MAX_CHANGES} changes")
+    if proposed and not check.still_commissioned(PASS_DIR, verdict, len(proposed)):
+        why = "No current commissioning evidence; reassess in Operations, not Engineering."
+        defer_self(verdict, [why])
+        (PASS_DIR / MIGRATIONS).write_text('{"migrations": []}\n')
+        (PASS_DIR / "plan.json").write_text(json.dumps({"changes": [], "dropped": [why]}) + "\n")
+        done("pass", why, {"marble.changes": 0, "marble.dropped": len(proposed),
+                           "gc.output_json": json.dumps({"changes": []})})
     kept = []
     try:
         for change in proposed:
@@ -146,6 +170,8 @@ def main():
     except (KeyError, AttributeError, TypeError) as e:
         bug(f"the check passed a change plan.py cannot read: {e!r}")
     record = {"changes": kept, "dropped": []}
+    if verdict.get("commission"):
+        record["commission"] = verdict["commission"]
     evidence = playbooks.plan_evidence(PASS_DIR, kept)
     if evidence:
         record["playbook_candidates"] = evidence

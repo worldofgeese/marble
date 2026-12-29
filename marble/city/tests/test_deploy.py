@@ -354,7 +354,9 @@ class GuardMessageTest(unittest.TestCase):
 
     def test_factory_proposals_cannot_overwrite_their_evaluator(self):
         for path in ("host/marble-evaluate.py", "marble/city/assets/outcome-probe.py",
-                     "marble/city/assets/steps/deploy.py"):
+                     "marble/city/assets/steps/deploy.py", "marble/city/assets/checks/classify.py",
+                     "marble/city/assets/marble_core/domain/commission.py",
+                     "marble/city/assets/marble_core/adapters/commission_probe.py"):
             self.assertIn("outside review", self.guard(["M\t" + path], [], [path])[0])
             self.assertIn("outside review", self.guard(["R100\t" + path + "\tnew"], [], ["new"])[0])
 

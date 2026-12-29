@@ -405,6 +405,12 @@ class TestClassify(unittest.TestCase):
         (pass_dir / "units.json").write_text(json.dumps(units or UNITS))
         (pass_dir / "context.json").write_text(json.dumps({"claims": {"files": [], "units": []}}))
         (pass_dir / "classify.json").write_text(json.dumps(plan))
+        # Test owner-directed hold validation independently of automatic commissioning.
+        import hashlib
+        request = b'{"number":42}'
+        (pass_dir / "request.json").write_bytes(request)
+        (pass_dir / "request-origin.json").write_text(json.dumps({
+            "origin": "forgejo", "pass": pass_dir.name, "digest": hashlib.sha256(request).hexdigest()}))
         working = repo if repo is not None else root / "repo"
         working.mkdir(parents=True, exist_ok=True)
         (working / "openclaw.quadlets").write_text("# FileName=radicale\n[Container]\n")

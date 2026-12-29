@@ -88,12 +88,14 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _common  # noqa: E402
-from marble_core.adapters import files  # noqa: E402
+from marble_core.adapters import files, commission_probe  # noqa: E402
+from marble_core.domain import commission  # noqa: E402
 from marble_core.adapters.git import Git  # noqa: E402
 from _common import FORGEJO_WEB, PASS, PASS_DIR, REPO, claims, clip, done, host, sentences  # noqa: E402
 import backup_gate  # noqa: E402
@@ -312,7 +314,14 @@ PROTECTED_REVIEW = {"host/marble-evaluate.py", "host/tests/test_marble_evaluate.
              "host/unit-alert.py", "host/marble-watchdog.py", "host/host-pin.sh",
              "marble/city/assets/outcome-probe.py", "marble/city/assets/steps/deploy.py",
              "marble/city/assets/steps/push.py", "marble/city/assets/marble_core/domain/attention.py",
-             "marble/city/assets/marble_core/domain/incidents.py"}
+             "marble/city/assets/marble_core/domain/incidents.py",
+             "marble/city/assets/checks/classify.py", "marble/city/assets/intake.py",
+             "marble/city/assets/fleet-map.py", "marble/city/assets/health-probe.py",
+             "marble/city/assets/telegram-inbox.py", "marble/city/assets/steps/request.py",
+             "marble/city/assets/steps/context.py", "marble/city/assets/steps/freshness.py",
+             "marble/city/assets/steps/plan.py", "marble/city/assets/steps/verify.py",
+             "marble/city/assets/marble_core/adapters/commission_probe.py",
+             "marble/city/assets/marble_core/domain/commission.py"}
 
 
 def guard_violations(diff_range, files, git_fn=None):
@@ -790,6 +799,54 @@ def load_change(cid):
         done("fail", f"Change {cid!r} is not in plan.json: {e}")
 
 
+def commission_guard(change: dict, paths: list[str]) -> list[str]:
+    """Recheck scope and the independent baseline after the agent has edited."""
+    plan = json.loads((PASS_DIR / "plan.json").read_text())
+    decision = plan.get("commission")
+    if not isinstance(decision, dict):
+        return ["no commissioning receipt; return to Operations"]
+    if decision["origin"] in ("forgejo", "telegram"):
+        return []
+    item = next((x for x in decision["items"] if x["change_id"] == change["change_id"]), None)
+    if not item or paths != [quadlet.BUNDLE] or change["units"] != item["unit"]:
+        return ["change outside the commissioned scope"]
+    before, after = [quadlet.sections(git("show", f"{ref}:{quadlet.BUNDLE}")) for ref in ("origin/main", "HEAD")]
+    section = item["unit"].removesuffix(".service") + ".container"
+    if (section not in before or section not in after or set(before) != set(after)
+            or any(before[k] != after[k] for k in before if k != section)):
+        return ["bundle change outside the commissioned unit"]
+    if item["measure"] == "monitoring":
+        old, new = before[section], after[section]
+        if (not 0 <= commission.age(item.get("baseline"), datetime.now(timezone.utc)) <= 3600
+                or quadlet.directives(old, "ContainerName") != [section.removesuffix(".container")]
+                or not re.search(r"(?m)^\[Container\]\s*\n(?:[^\[\n][^\n]*\n|\n)*^HealthCmd=", new)
+                or quadlet.directives(old, "HealthCmd") or quadlet.directives(new, "HealthCmd") != [item["probe"]]
+                or new.replace("HealthCmd=" + item["probe"] + "\n", "", 1) != old):
+            return ["monitoring work may only add the observed check to that container"]
+    elif item["measure"] in ("break", "lift"):
+        old_image = quadlet.directive(before[section], "Image")
+        new_image = quadlet.directive(after[section], "Image")
+        if (not old_image or not new_image or len(quadlet.directives(after[section], "Image")) != 1
+                or quadlet.ImageRef.parse(old_image).base != quadlet.ImageRef.parse(new_image).base):
+            return ["a hold cannot substitute another image"]
+        if not 0 <= commission.age(item.get("baseline"), datetime.now(timezone.utc)) <= 3600:
+            return ["the update observation expired"]
+        def remainder(text: str) -> list[str]:
+            return [line for line in text.splitlines() if not re.match(r"^\s*(?:# marble-hold:|Image=|AutoUpdate=)", line)]
+        was_held = "# marble-hold:" in before[section]
+        now_held = "# marble-hold:" in after[section]
+        if item["measure"] == "lift":
+            if not was_held or now_held or quadlet.directive(after[section], "AutoUpdate") != "registry":
+                return ["a lift must restore automatic updates and remove the hold"]
+        elif not now_held or quadlet.directive(after[section], "AutoUpdate") == "registry":
+            return ["a release hold must document and stop the automatic update"]
+        if remainder(before[section]) != remainder(after[section]):
+            return ["a preventive hold cannot rewrite unrelated settings"]
+    elif not commission_probe.still_impaired(item):
+        return ["the consumer impairment is no longer independently confirmed"]
+    return []
+
+
 def verify_worktree():
     """Fail closed unless the worktree still matches prepare's exact receipt."""
     bead, saved = RECEIPT
@@ -888,7 +945,7 @@ def push_main(before_push=None):
         push_closed("fail", "failed", change, f"{change['title']}: {e}")
     hit = sorted(set(paths) & claimed_files)
     busy = sorted({u.rsplit(".", 1)[0] for u in units} & {u.rsplit(".", 1)[0] for u in claimed_units})
-    problems = guard_violations(diff_range, files)
+    problems = guard_violations(diff_range, files) + commission_guard(change, paths)
     if hit or busy or problems:
         why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
         push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: {why}",
@@ -1007,6 +1064,7 @@ def push_lanes(before_push=None):
         problems = [f"{p} is not under marble/, so it does not belong in the Marble side's worktree"
                     for p in lanes.outside(marble_paths, lanes.MARBLE)]
         problems += guard_violations(diff_range, files, git_fn=marble_git)
+        problems += commission_guard(change, marble_paths)
         if problems:
             push_closed("skipped", "skipped", change,
                         f"{change['title']}: not deployed: the Marble side {sentences(problems)}")
@@ -1039,7 +1097,7 @@ def push_lanes(before_push=None):
         if two:
             problems += [f"{p} is under marble/, so it belongs in the Marble side's worktree"
                          for p in lanes.outside(paths, lanes.STATE)]
-        problems += guard_violations(diff_range, files)
+        problems += guard_violations(diff_range, files) + commission_guard(change, paths)
     if hit or busy or problems:
         why = sentences(([f"another agent's claim on {', '.join(hit + busy)}"] if hit or busy else []) + problems)
         push_closed("skipped", "skipped", change, f"{change['title']}: not deployed: {why}",

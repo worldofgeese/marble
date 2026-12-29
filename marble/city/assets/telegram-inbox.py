@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import intake
 from workflows import budget, deadline  # noqa: E402
 from marble_core.adapters.telegram import TelegramHttpAdapter  # noqa: E402
 from marble_core.ports.telegram import TelegramTransientError  # noqa: E402
@@ -146,9 +147,12 @@ def file_tao_request(text, source="text", message_id=None, runner=None):
     proc = subprocess.run(cmd, cwd=CITY, capture_output=True, text=True, timeout=budget(BD_TIMEOUT), check=True)
     try:
         out = json.loads(proc.stdout)
-        return out.get("id") if isinstance(out, dict) else (out[0].get("id") if isinstance(out, list) and out else "filed")
+        key = out.get("id") if isinstance(out, dict) else (out[0].get("id") if isinstance(out, list) and out else None)
     except ValueError:
-        return proc.stdout.strip() or "filed"
+        key = proc.stdout.strip()
+    if key and type(message_id) is int and message_id > 0:
+        intake.telegram_receipt(key, title, desc, record=True)
+    return key or "filed"
 
 
 def reply_text(token, text, reply_to_message_id=None):

@@ -71,7 +71,11 @@ class TriageTest(unittest.TestCase):
             path = Path(tmp)
             (path / "context.json").write_text(json.dumps(self.data))
             (path / "classify.json").write_bytes(raw)
-            (path / plan.check.VERDICT).write_text(json.dumps({"ok": True, "plan_sha256": plan.check.plan_digest(raw)}))
+            (path / plan.check.VERDICT).write_text(json.dumps({"ok": True, "pass": path.name,
+                "commission": {"origin": "forgejo", "items": []}, "plan_sha256": plan.check.plan_digest(raw)}))
+            (path / "request.json").write_bytes(b'{}')
+            (path / "request-origin.json").write_text(json.dumps({"pass": path.name, "origin": "forgejo",
+                                                                   "digest": plan.check.plan_digest(b'{}')}))
             record, outputs = run_plan(tmp)
             self.assertEqual(record["playbook_candidates"], [{"id": "failed-service", "change_id": "c1",
                              "unit": "foo.service", "match_index": 1, "consumer_outcome": "unknown"}])

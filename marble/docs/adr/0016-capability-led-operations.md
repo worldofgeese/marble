@@ -33,6 +33,38 @@ and guard disclosures in operational history. Send the owner one weekly
 summary, requested replies and consequential exceptions. Never suppress an
 unknown alert merely because its subject resembles a routine report.
 
+## Engineering admission (29 December 2026)
+
+A failed start during an update recovered before a speculative repair. Seven
+commits later, the proxy used the original startup command. The interruption
+was worth recording, not evidence for rewriting the proxy.
+
+The native classify check now requires a separate justification for each
+self-filed or scheduled change. Focus, text, labels, issue numbers inside a
+plan, a model's report and a proposed shell command confer no authority.
+Request intake records the pass and the digest of the exact owner request.
+Direct Telegram requests must also match the authorized inbox's bead and text
+receipt. Owner requests still go through every ordinary check. These receipts
+protect against mistakes, not a compromised runner with write access to state.
+
+- For repairs, map the activity to an independently maintained observer and
+  target. The first is gateway forwarding: two failed host-side /readyz samples
+  60 seconds to one hour apart, recovery exhausted (failed unit, no pending
+  job), with no new activation or reboot. This measures local forwarding, not
+  tailnet access. Recheck before fan-out and push. Preserve the independent
+  post-attempt observation separately; it proves neither cause nor durability.
+- Prevention is narrower than repair. For a release hold require a matching
+  upstream breaking line for that unit and image, or a met condition for a
+  lift. For missing monitoring require a fresh fleet observation and a probe
+  that passed in the named container. Only that HealthCmd may be added. None
+  of these observations is proof of a consumer outage.
+- Unsupported targets and stale or conflicting evidence stay with Operations.
+  Add independently reviewed observers before enabling new classes of repair.
+  The native verdict records the decision in classify-check.json. A deferred
+  self-proposal ends without another engineering retry; plan.json records
+  the decision and the incident history remains open. No change to direct
+  recovery, escalation, native updates, the factory upgrade or rollback.
+
 ## Operations and recovery
 
 Use `assets/fault-intake.py history` in the live city for recorded problems.

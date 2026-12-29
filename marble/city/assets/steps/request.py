@@ -18,6 +18,7 @@ closes the issue or the bead and tells Tao. With no open request, or when Forgej
 be read, the pass ends here (marble.failure): its other steps, but the count,
 don't run, so a request never turns into a pass of its own choosing.
 """
+import hashlib
 import json
 import subprocess
 import sys
@@ -105,7 +106,11 @@ def main():
         body = body[:MAX_BODY] + "\n[cut]"
     request = {"bead": key} if intake.is_bead(key) else {"number": key}
     request.update({"url": url, "title": item["title"], "body": body})
-    (PASS_DIR / "request.json").write_text(json.dumps(request, indent=1) + "\n")
+    raw = (json.dumps(request, indent=1) + "\n").encode()
+    (PASS_DIR / "request.json").write_bytes(raw)
+    intake.files.write_json(PASS_DIR / "request-origin.json", {
+        "pass": PASS_DIR.name, "origin": intake.origin(key, item),
+        "digest": hashlib.sha256(raw).hexdigest()})
     if not DRY_RUN:
         note(key, f"Marble took this request as pass [{PASS}]({RUN_PAGE})"
              + (f" (run {len(tries) + 1} of {MAX_TRIES})." if tries else "."))

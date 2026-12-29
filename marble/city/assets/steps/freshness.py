@@ -706,7 +706,13 @@ def floating_updates(pending, containers, images, sources, exact_tag_repos=(), g
                              "source": source or "unknown", "notes": state,
                              "checked": checked,
                              "notes_path": "freshness/release-notes.md",
-                             "notes_urls": [r["url"] for r in releases if r.get("url")]})
+                             "notes_urls": [r["url"] for r in releases if r.get("url")],
+                             # Match a citation to this image's own upstream notes, not
+                             # another section of the combined untrusted markdown.
+                             "breaking_lines": [line.strip()[:500] for r in releases
+                                                for line in (r.get("notes") or "").splitlines()
+                                                if re.search(r"\b(breaking|incompatible|removes?|drops?)\b",
+                                                             line, re.I)][:40]})
             notes_releases.extend(releases)
     return sorted(floating, key=lambda f: (f["unit"], f["image"])), notes_releases
 

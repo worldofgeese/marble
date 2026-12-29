@@ -15,13 +15,61 @@ Report; nothing is mirrored or migrated between trackers. A request's key is
 its issue number (an int) or its bead id (a string such as `ma-gikj4`); the
 key is what the pass root carries as marble.request.
 """
+import hashlib
+import json
+import re
 from datetime import datetime, timezone
+from pathlib import Path
+
+from marble_core.adapters import files
 
 REQUESTER = "kypris"
 SELF_LABEL = "marble-self"
 ISSUE_QUERY = f"?state=open&type=issues&labels=marble&created_by={REQUESTER}"
 # bd list arguments for the self-filed requests, before --json.
 SELF_QUERY = ("list", "--status", "open", "--label", SELF_LABEL, "--limit", "0")
+
+
+TELEGRAM = Path("/srv/marble/state/telegram-requests")
+
+
+def telegram_receipt(key: str, title: str, body: str, *, record: bool = False) -> bool:
+    """Only the authorized inbox records a Telegram request. Labels are not proof."""
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+        return False
+    path = TELEGRAM / f"{key}.json"
+    binding = hashlib.sha256(json.dumps([key, title, body.strip()]).encode()).hexdigest()
+    if record:
+        files.write_json(path, {"binding": binding}, mode=0o600)
+        return True
+    try:
+        return json.loads(path.read_text()) == {"binding": binding}
+    except (OSError, ValueError):
+        return False
+
+
+def origin(key: int | str, item: dict) -> str:
+    """Called only after requests() filters owners and excludes pull requests."""
+    if type(key) is int and key > 0 and item.get("number") == key:
+        return "forgejo"
+    if ("from-tao" in (item.get("labels") or []) and item.get("id") == key
+            and telegram_receipt(key, item["title"], item.get("description") or "")):
+        return "telegram"
+    return "self"
+
+
+def provenance(directory: Path) -> str:
+    """Bind the native intake decision to this pass and the exact request bytes."""
+    try:
+        raw = (directory / "request.json").read_bytes()
+        receipt = json.loads((directory / "request-origin.json").read_text())
+        if (isinstance(receipt, dict) and receipt.get("pass") == directory.name
+                and receipt.get("digest") == hashlib.sha256(raw).hexdigest()
+                and receipt.get("origin") in ("forgejo", "telegram", "self")):
+            return receipt["origin"]
+    except (OSError, ValueError):
+        pass
+    return "uncommissioned"
 
 
 def is_bead(key):
