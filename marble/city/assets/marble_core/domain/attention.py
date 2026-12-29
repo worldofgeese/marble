@@ -32,6 +32,11 @@ def pass_exception(root: dict, steps: list[dict], broken: set[str]) -> str:
         step, cid = m.get('marble.step'), m.get('marble.change')
         if cid in broken and step in ('settle', 'undo', 'deploy'):
             continue
+        # Gas City's plan fanout inherits its child failure. Only fold this
+        # specific wrapper. Other failed steps and explicit risks still page.
+        if (broken and not step and m.get('gc.kind') == 'fanout'
+                and str(m.get('gc.step_id', '')).endswith('.plan-fanout')):
+            continue
         if 'undo-failed' in (m.get('marble.result'), m.get('marble.undo')):
             return 'undo-failed'
         if m.get('gc.outcome') != 'fail' or step in INTERNAL:

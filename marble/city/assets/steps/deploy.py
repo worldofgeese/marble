@@ -231,10 +231,10 @@ def marble_git(*args, check=True):
     return git_at(MARBLE_WORKTREE, *args, check=check)
 
 
-def notice(subject, body, loud=True):
+def notice(subject, body, loud=True, *, key=None):
     """Tell Tao; never raises, and a mail that cannot go out now is kept."""
     return _common.notify(subject, body, loud,
-                          f"marble-{re.sub(r'[^a-z]+', '-', subject.lower())[:40]}-{PASS}")
+                          key or f"marble-{re.sub(r'[^a-z]+', '-', subject.lower())[:40]}-{PASS}")
 
 
 def live_claims():
@@ -338,6 +338,18 @@ def guard_violations(diff_range, files, git_fn=None):
                                                  (status.startswith("R") and "watchdog" not in path))
         if not removing_watchdog and PROTECTED_REVIEW.intersection((old, path)):
             problems.append(f"{path} affects independent evaluation or recovery; requires outside review")
+        if old == quadlet.BUNDLE:
+            # The gateway port lives only in its network namespace. Repeated
+            # speculative rewrites took down ingress on Dec 29. Do not let a
+            # model change this startup contract on the strength of its own check.
+            before = quadlet.sections(git("show", f"{base}:{old}", check=False))
+            after = quadlet.sections(git("show", f"{head}:{path}", check=False))
+            section = "socat-proxy.container"
+            if section in before and (section not in after or any(
+                    quadlet.directives(before[section], k) != quadlet.directives(after[section], k)
+                    for k in ("ExecStartPre", "Network", "Exec"))):
+                problems.append("socat-proxy startup and forwarding require outside review; "
+                                "check the published /readyz path before proposing a repair")
         if path not in allowed:
             problems.append(f"{path} is not one of the change's files")
         if status.startswith("D") and TEST_FILE.search(path):

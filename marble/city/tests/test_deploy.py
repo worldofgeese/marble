@@ -358,6 +358,21 @@ class GuardMessageTest(unittest.TestCase):
             self.assertIn("outside review", self.guard(["M\t" + path], [], [path])[0])
             self.assertIn("outside review", self.guard(["R100\t" + path + "\tnew"], [], ["new"])[0])
 
+    def test_ingress_wait_changes_need_review_but_neighbour_edits_do_not(self):
+        old = "# FileName=socat-proxy\n[Container]\n[Service]\nExecStartPre=/usr/bin/podman exec openclaw-gateway /bin/bash -lc wait\n"
+        neighbour = "---\n# FileName=other\n[Container]\n[Service]\nExecStartPre=/bin/true\n"
+        def review(new):
+            def fake(*args, check=True):
+                if args[0] == "show":
+                    return old if args[1].startswith("base:") else new
+                if "--name-status" in args:
+                    return "M\topenclaw.quadlets"
+                return ""
+            return deploy.guard_violations("base..HEAD", ["openclaw.quadlets"], fake)
+        self.assertEqual(review(old + neighbour), [])
+        for command in ("/bin/bash -c host_loop", "/usr/bin/podman exec openclaw-gateway nc -z localhost 18789", ""):
+            self.assertIn("socat-proxy", " ".join(review(old.split("ExecStartPre=")[0] + "ExecStartPre=" + command)))
+
     def test_guards_match_the_captured_fixture(self):
         for name, (status_lines, removed_lines, files) in self.DIFFS.items():
             with self.subTest(guard=name):

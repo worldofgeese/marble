@@ -367,12 +367,13 @@ def _fail(cid, change, meta, feedback, reason):
                              "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     except OSError:
         pass
-    deploy.notice("an undo failed",
-                  f"Pass {PASS}: {change.get('title')} failed its check, and putting the old "
-                  f"version back failed too: {reason}. The change is closed as a failure; the "
-                  f"live host may be running neither version.")
+    receipt = deploy.notice(
+        "an undo failed",
+        f"Pass {PASS}: {change.get('title')} failed its check, and putting the old "
+        f"version back failed too: {reason}. The change is closed as a failure; the "
+        f"live host may be running neither version.", key=f"marble-undo-broken-{PASS}-{cid}")
     done("fail", f"{change['title']}: the undo failed: {reason}",
-         {"marble.undo": "undo-failed", "marble.change": cid,
+         {"marble.undo": "undo-failed", "marble.change": cid, "marble.undo_notice": receipt,
           "gc.failure_class": "hard"})
 
 

@@ -1042,6 +1042,25 @@ class TestFailingNoticeOnNewCauses(unittest.TestCase):
         loud = lambda calls: [c for c in calls if c[1].get("loud")]  # noqa: E731
         return loud(first_mail), loud(second_mail), first_mail, second_mail
 
+    def test_one_rollback_page_not_three_for_gcg_967469(self):
+        def row(**values):
+            return {"metadata": {"gc.outcome": "fail", **values}}
+        steps = [row(**{"gc.kind": "fanout", "gc.step_id": "marble-request.plan-fanout"}),
+                 row(**{"marble.step": "settle", "marble.change": "c1"}),
+                 row(**{"marble.step": "undo", "marble.change": "c1", "marble.undo": "undo-failed",
+                        "marble.undo_notice": "sent"})]
+        with patch.object(report, "deploy_lines", return_value=([], True, [("c1", "gateway", "failed")])):
+            def pages():
+                calls, _ = self.run_pass("gcg-967469", steps, [])
+                return [c for c in calls if c.kwargs.get("kind", "exception") == "exception"]
+            self.assertEqual(pages(), [])  # undo already delivered
+            steps[-1]["metadata"].pop("marble.undo_notice")
+            fallback = pages()
+            self.assertEqual(len(fallback), 1)
+            self.assertEqual(fallback[0].kwargs["key"], "marble-undo-broken-gcg-967469-c1")
+            steps.append(row(**{"marble.step": "verify", "marble.broke": "other.service"}))
+            self.assertEqual(len(pages()), 2)  # unrelated problem still visible
+
     def test_different_causes_send_two_notices(self):
         first, second, _, _ = self.passes(
             [self.failed_step("verify", "unit mother-recovery-checkpoint.service failed")],

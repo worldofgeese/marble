@@ -994,9 +994,14 @@ def main():
         return read["roots"]
 
     was_failing, previous_causes = previous_verdict(roots)
+    # The undo step pages immediately. Retry only an unconfirmed handoff,
+    # using its same key even if the step failed before recording the receipt.
+    delivered = {m.get("marble.change") for m in (s.get("metadata") or {} for s in steps)
+                 if m.get("marble.step") == "undo" and m.get("marble.undo_notice") == "sent"}
     for cid, title, note in broken_undoes:
-        undo_notice(cid, title, note)
-        sent.append(f"undo Notice for {cid}")
+        if cid not in delivered:
+            undo_notice(cid, title, note)
+            sent.append(f"undo Notice for {cid}")
     # Only the failures loud enough count for the Notice and the recorded
     # causes. A pass that failed only quietly recorded no causes, so the same
     # failure in the next pass says "passes are failing".
