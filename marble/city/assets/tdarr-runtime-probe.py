@@ -14,10 +14,10 @@ import time
 
 # Qualified production pairs. Keep the prior pair for the guarded rollout
 # and rollback window. A mixture of generations is never approved.
-PREVIOUS = ('9af09e434270e15e0f48eb9545b5ac6ad5cf4455bee3cafd29b541daeae28454',
-            '5f6d1d7f0b500206f49e02f145175c306f77538eb977e53191e23f7a9d7df838')
-APPROVED = ('330fde83afa98fafa4ea68d32c4c41f853c4f7bf7fea9e522d58c11813e7d87e',
+PREVIOUS = ('330fde83afa98fafa4ea68d32c4c41f853c4f7bf7fea9e522d58c11813e7d87e',
             'ed9d16a9a27f73c671b714d71b135fa5883afc280676c8dba22cc8a9c5fc3f54')
+APPROVED = ('29c3f4dca1e71f588c4d8d5020c5ec2e34a0d2ba5ad04cc24fa645ca32f5963c',
+            '0596f658ab69627b2848998a7b975fb1e8234d892f72ab6187c5b355a86494be')
 
 
 def approved_policy(rows):
