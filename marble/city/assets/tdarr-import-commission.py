@@ -19,6 +19,7 @@ STATUSES = {
     "native-submitted", "technical-check-complete",
     "discovery-submitted", "waiting-for-discovery",
     "renewed-one", "waiting-for-idle", "quarantine-requires-review",
+    "held-unowned-queue", "renewed-unowned-queue",
 }
 
 

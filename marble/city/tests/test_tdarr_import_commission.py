@@ -32,6 +32,12 @@ class ImportCommissionTests(unittest.TestCase):
             self.assertIn("20261221-auto-0aacdc4", call.call_args.args[0][-1])
             self.assertGreater(call.call_args.kwargs["timeout"], 1200)
 
+    def test_scanner_holds_are_reported_as_completed_work(self):
+        for status in ("held-unowned-queue", "renewed-unowned-queue"):
+            with self.subTest(status=status), patch.object(subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, status + "\n", "")):
+                self.assertEqual(MODULE["run"](), status)
+
     def test_errors_and_private_output_are_rejected(self):
         for code, output in ((1, "awaiting-qualified-playback"), (0, "/private/source")):
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, output, "private")):
