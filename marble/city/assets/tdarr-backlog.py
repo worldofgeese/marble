@@ -30,7 +30,7 @@ Each run:
    NAS, and submit the batch. Read the rows back: a batch Tdarr did not fully
    take, or a submit that failed after it may have reached Tdarr, pauses with
    the batch kept for a re-check.
-5. Mail the daily summary after 08:00; save the state, then send the mail.
+5. Record the daily summary locally after 08:00, after saving the state.
 
 Skipping is silent; only pauses mail. A mail that fails stays in the state's
 outbox and goes on the next run (`--dedup` makes a resend harmless). An
@@ -639,18 +639,11 @@ def save_state(state):
     write_atomic(state_path(), json.dumps(state, indent=1, sort_keys=True) + "\n")
 
 
-def mail(note, dry_run):
-    if dry_run:
-        print(f"would mail: {note['subject']}\n  key: {note['key']}\n  {note['text']}")
-        return
-    if note["key"].startswith("tdarr-backlog-summary-"):
-        from marble_core.adapters.gc_mail import GcMailNotifier
-        from marble_core.ports.notify import Notice
-        GcMailNotifier().record(Notice(note["subject"], note["text"], False,
-                                      note["key"], "tdarr-summary"))
-        return
-    run("gc", "mail", "send", "human", "-s", note["subject"], "-m", note["text"],
-        "--dedup", note["key"], "--json", timeout=MAIL_TIMEOUT)
+def mail(note: dict, dry_run: bool) -> None:
+    from marble_core.adapters.gc_mail import producer_notice
+    kind = "tdarr-summary" if note["key"].startswith("tdarr-backlog-summary-") else "exception"
+    producer_notice(note["subject"], note["text"], note["key"], kind,
+                    run=run, timeout=MAIL_TIMEOUT, dry_run=dry_run)
 
 
 def flush(state, dry_run):

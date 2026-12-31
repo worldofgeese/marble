@@ -3,7 +3,8 @@ from __future__ import annotations
 
 
 ROUTINE = frozenset({"pass-report", "pass-status", "self-request", "model", "quota",
-                     "capability-digest", "tdarr-summary"})
+                     "capability-digest", "tdarr-summary", "tdarr-recovery", "tdarr-delay",
+                     "tdarr-review", "tdarr-baseline", "factory-result"})
 # Failures of these planning steps do not establish an outage. The host alert,
 # watchdog, suspension and data integrity routes remain independent.
 INTERNAL = frozenset({"prepare", "apply", "classify", "plan", "survey", "freshness",
@@ -12,6 +13,33 @@ INTERNAL = frozenset({"prepare", "apply", "classify", "plan", "survey", "freshne
 
 def routine(kind: str) -> bool:
     return kind in ROUTINE
+
+
+# The policy plugin holds these inputs for review before producing output.
+# Match the entire producer code, never words in a filename or rendered mail.
+METADATA_REVIEW = ("Reviewed media policy: Tdarr_Plugin_local_Policy_Production v1.0.0: "
+                   "[DP2:CONTENT:METADATA_AMBIGUOUS] review required")
+
+
+def tdarr_errors(kind: str, increase: int, rows: list[dict], guarded: bool) -> str:
+    if (guarded and kind == "transcode" and increase == len(rows) > 0
+            and all(r.get("transcodeErrorReason") == METADATA_REVIEW
+                    and not r.get("healthCheckErrorReason") and not r.get("errorMessage") for r in rows)):
+        return "tdarr-review"
+    return "exception"
+
+
+# An unsafe acceptance setting or an unapproved write path cannot wait for
+# a second quarter-hour sample. A repeated observation is still one episode.
+TDARR_URGENT = frozenset({"acceptance-setting", "stage-limit", "runtime-policy_approved",
+                          "runtime-hashes_match", "runtime-route-held", "runtime-budget"})
+
+
+def tdarr_episode(fid: str, age_seconds: float) -> str:
+    # Queue and progress observations are best effort, not a permanent mute.
+    if 0 <= age_seconds < 24 * 3600 and (fid == "queue-stalled" or fid.startswith("worker-stuck-")):
+        return "tdarr-delay"
+    return "exception"
 
 
 def pass_exception(root: dict, steps: list[dict], broken: set[str]) -> str:

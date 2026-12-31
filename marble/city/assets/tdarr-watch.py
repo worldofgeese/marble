@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Watch Tdarr, its node, Jellyfin's transcode space and the NAS (bead
-home-manager-zv28.10), and mail `human` once per problem.
+home-manager-zv28.10), and record or escalate each finding.
 
 The tdarr-watch order runs this every 15 minutes, with no model. Each run reads
 three sources, all read-only:
@@ -12,12 +12,12 @@ three sources, all read-only:
 
 Each check is a small function in CHECKS. It reads what the sources returned
 and gives back findings: an id, a title and a text. A finding that lasts is an
-episode. It opens after CONFIRM runs in a row find it (so the 05:04 Tdarr
+episode. Safety gates alert on first observation. Other episodes open after
+CONFIRM runs in a row find them (so the 05:04 Tdarr
 self-update, the node's midnight image update or a container restart do not
-mail), mails once (`gc mail send human ... --dedup tdarr-<id>-<start>`), and
-ends with a silent all-clear after CONFIRM clean runs in a row. A finding that
-is an event (new error rows, new node log lines) mails at once with its own
-key and is not kept; the baseline it moves is saved only once the mail went.
+page). Only a successful delivery or durable local record advances the cursor.
+A confirmed recovery is recorded locally. An ongoing operational delay can
+still escalate; an unknown error or protection failure is not routine.
 
 A source that does not answer, exits non-zero (a host-side timeout is 124) or
 cuts its output short is its own episode, and the checks that need it are
@@ -47,6 +47,8 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 sys.path.insert(0, str(Path(__file__).resolve().parent / "steps"))
 from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip, host_command, sentences  # noqa: E402
+from marble_core.adapters.gc_mail import producer_notice  # noqa: E402
+from marble_core.domain.attention import TDARR_URGENT, tdarr_episode, tdarr_errors  # noqa: E402
 
 TDARR = os.environ.get("MARBLE_TDARR_URL") or "http://192.168.99.200:8265"
 NODE_NAME = "LovingKypris"
@@ -113,7 +115,8 @@ class Missing(Exception):
 
 
 class Finding:
-    def __init__(self, id, title, text, event=False, key=None, commit=None):
+    def __init__(self, id, title, text, event=False, key=None, commit=None, kind="exception"):
+        self.kind = kind
         self.id, self.title, self.text, self.event, self.key = id, title, text, event, key
         self.commit = commit  # run once the mail went
 
@@ -395,8 +398,8 @@ ERROR_KINDS = (("transcode", "table3Count", "transcode_errors", "lastTranscodeDa
 
 def check_errors(data, state, now):
     """Error counts above the saved baseline, with the new messages. The first
-    run saves the counts and sends one summary. A rise moves the baseline only
-    once its mail went, so a failed mail is sent again next run."""
+    run saves the counts and records one summary. A rise advances the baseline
+    only after recording or delivering it, so failures retry next run."""
     tdarr, first_run = data["tdarr"], "errors" not in state
     saved, found, summary, pending = state.get("errors") or {}, [], [], {}
     for kind, count_field, rows_field, date_field in ERROR_KINDS:
@@ -416,16 +419,25 @@ def check_errors(data, state, now):
                 sentences([f"Tdarr has {plural(count - base['count'], 'new ' + kind + ' error')}"
                            f", {count} in all"] + (new or ["The new rows do not show yet"])),
                 event=True, key=f"tdarr-{kind}-errors-{count}-{int(newest)}",
+                kind=tdarr_errors(kind, count - base["count"],
+                                  [r for r in rows if (r.get(date_field) or 0) > base["newest"]],
+                                  tdarr.get("auto_accept") is False and str(tdarr.get("stage_limit")) == "1"),
                 commit=lambda kind=kind, mark=mark: state.setdefault("errors", {})
                 .__setitem__(kind, mark)))
         else:
             saved[kind] = mark
     if first_run:
-        found.append(Finding("baseline", "watch started",
-                             sentences(["The Tdarr watch started and saved these counts. "
-                                        "It alerts when they rise"] + summary),
+        def saved_baseline() -> None:
+            state["errors"] = pending
+            state.pop("lost_baseline", None)
+
+        lost = state.get("lost_baseline")
+        found.append(Finding("baseline", "error baseline lost" if lost else "watch started",
+                             sentences(["Tdarr could not recover its previous error counts" if lost else
+                                        "The Tdarr watch started and saved these counts"] + summary),
                              event=True, key=f"tdarr-baseline-{int(now.timestamp())}",
-                             commit=lambda: state.__setitem__("errors", pending)))
+                             kind="exception" if lost else "tdarr-baseline",
+                             commit=saved_baseline))
     else:
         state["errors"] = saved
     return found
@@ -746,7 +758,7 @@ def load_state(dry_run=False):
     except OSError as e:
         print(f"tdarr-watch: cannot read the state {STATE}: {e}; starting over",
               file=sys.stderr)
-        return {}
+        return {"lost_baseline": True}
     problems = []
     try:
         data = json.loads(text)
@@ -769,7 +781,12 @@ def load_state(dry_run=False):
                                 and all(_int(log.get(k)) for k in ("inode", "size", "offset"))):
         problems.append("node_log has the wrong shape")
         del data["node_log"]
+    if "errors" in data and any(kind not in data["errors"] for kind, *_ in ERROR_KINDS):
+        problems.append("incomplete error baseline")
+        del data["errors"]
     if problems:
+        if "errors" not in data:
+            data["lost_baseline"] = True
         bad = STATE.with_suffix(STATE.suffix + ".bad")
         kept = "not kept (dry run)"
         if not dry_run:
@@ -830,19 +847,14 @@ def key(fid, since):
     return f"tdarr-{fid}-{int(datetime.fromisoformat(since).timestamp())}"
 
 
-def mail(subject, text, dedup, dry_run):
-    """Send one mail to human. True when sent (or printed), False when --dedup
-    found a live copy."""
-    if dry_run:
-        print(f"would mail: {subject}\n  key: {dedup}\n  {text}")
-        return True
-    out = run("gc", "mail", "send", "human", "-s", subject, "-m", text,
-              "--dedup", dedup, "--json", timeout=MAIL_TIMEOUT)
-    line = (out.strip().splitlines() or ["{}"])[-1]
-    return not json.loads(line).get("already_done")
+def mail(subject: str, text: str, dedup: str, dry_run: bool, kind: str = "exception") -> bool | None:
+    return producer_notice(subject, text, dedup, kind, run=run, timeout=MAIL_TIMEOUT,
+                           dry_run=dry_run, state=STATE)
 
 
 def said_mail(sent, dry_run):
+    if sent is None:
+        return "would record locally" if dry_run else "recorded locally"
     if dry_run:
         return "printed, not mailed (dry run)"
     return "mailed Tao" if sent else "already mailed Tao"
@@ -930,11 +942,11 @@ def main(argv=None, now=None):
     lines = []
     for f in events:
         try:
-            sent = mail(f"Marble: Tdarr — {f.title}", f.text, f.key, dry_run)
+            sent = mail(f"Marble: Tdarr — {f.title}", f.text, f.key, dry_run, f.kind)
             if f.commit:
                 f.commit()
             lines.append(f"{f.id}: {said_mail(sent, dry_run)}")
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as e:
             print(f"tdarr-watch: {f.id}: cannot mail: {why(e)}", file=sys.stderr)
             failed += 1
     pending = []
@@ -943,16 +955,18 @@ def main(argv=None, now=None):
                                             "alerted": False, "title": f.title,
                                             "bad": 0, "good": 0})
         episode["bad"], episode["good"] = episode.get("bad", 0) + 1, 0
-        if episode.get("alerted"):
+        kind = tdarr_episode(fid, (now - datetime.fromisoformat(episode["since"])).total_seconds())
+        if episode.get("alerted") and not (episode.get("local_delay") and kind == "exception"):
             continue
-        if episode["bad"] < CONFIRM:
+        if episode["bad"] < CONFIRM and fid not in TDARR_URGENT:
             pending.append(fid)
             continue
         try:
-            sent = mail(f"Marble: Tdarr — {f.title}", f.text, key(fid, episode["since"]), dry_run)
+            sent = mail(f"Marble: Tdarr — {f.title}", f.text, key(fid, episode["since"]), dry_run, kind)
             episode["alerted"] = True
+            episode["local_delay"] = kind == "tdarr-delay"
             lines.append(f"{fid}: {said_mail(sent, dry_run)}")
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as e:
             print(f"tdarr-watch: {fid}: cannot mail: {why(e)}", file=sys.stderr)
             failed += 1
     for fid, episode in list(episodes.items()):
@@ -968,9 +982,9 @@ def main(argv=None, now=None):
             mail(f"[silent] Marble: Tdarr — {episode.get('title') or fid} is fine again",
                  sentences([f"The problem \"{episode.get('title') or fid}\" ended",
                             f"It lasted {said(now - datetime.fromisoformat(episode['since']))}"]),
-                 key(fid, episode["since"]) + "-clear", dry_run)
+                 key(fid, episode["since"]) + "-clear", dry_run, "tdarr-recovery")
             lines.append(f"{fid}: cleared")
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as e:
             print(f"tdarr-watch: {fid}: cannot mail the all-clear: {why(e)}", file=sys.stderr)
             failed += 1
             continue

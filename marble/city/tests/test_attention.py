@@ -23,6 +23,24 @@ class Attention(unittest.TestCase):
         self.runner = Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
         self.sink = GcMailNotifier(outbox=self.folder / 'outbox', runner=self.runner)
 
+    def test_factory_result_in_weekly_history_not_human_mail(self):
+        import runpy
+        with patch('marble_core.adapters.gc_mail.OUTBOX', self.folder / 'outbox'), \
+                patch('marble_core.adapters.gc_mail.GcMailNotifier', return_value=self.sink):
+            notify = runpy.run_path(str(ASSETS / 'factory-notice.py'))['main']
+            notify('upgraded', 'healthy', 'upgrade-1')
+        self.runner.assert_not_called()
+        [file] = (self.folder / 'attention').glob('*.jsonl')
+        self.assertEqual(json.loads(file.read_text())['kind'], 'factory-result')
+
+    def test_december_29_review_is_not_output_rejection(self):
+        from marble_core.domain.attention import METADATA_REVIEW, tdarr_errors
+        review = {"transcodeErrorReason": METADATA_REVIEW}
+        for kind, count, rows, safe in [("transcode", 2, [review], True), ("health", 1, [review], True),
+                                        ("transcode", 1, [review], False), ("transcode", 1, [{}], True),
+                                        ("transcode", 1, [{"transcodeErrorReason": METADATA_REVIEW + "!"}], True)]:
+            self.assertEqual(tdarr_errors(kind, count, rows, safe), "exception")
+
     def test_december_27_volume_and_restart(self):
         for i, kind in enumerate(['pass-report'] * 16 + ['quota'] * 9 + ['self-request'] * 3):
             self.assertEqual(self.sink.send(Notice('same', 'record', True, str(i), kind)), 'recorded')

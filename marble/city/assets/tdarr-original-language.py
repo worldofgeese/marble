@@ -12,7 +12,7 @@ and keeps the old file when it fails.
 A failure (ssh does not answer, the script is missing, exits non-zero or runs
 out of time) opens an episode after CONFIRM failed runs in a row. The episode
 mails once (`gc mail send human ... --dedup tdarr-lookup-<start>`) and ends
-with a silent all-clear after CONFIRM good runs in a row. A good run is
+with a local recovery record after CONFIRM good runs in a row. A good run is
 otherwise silent.
 
 `--dry-run` runs the script with --dry-run (it writes nothing), prints the mail
@@ -29,6 +29,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the city
 sys.path.insert(0, str(Path(__file__).resolve().parent / "steps"))
 from workflows import budget, deadline, run, time_left  # noqa: E402
 from _common import clip, host_command, sentences  # noqa: E402
+from marble_core.adapters.gc_mail import producer_notice  # noqa: E402
 
 DOCKER_DIR = "/volume1/homes/taohansen/docker"  # kypris/mother-stack on mother
 SCRIPT = "tdarr/original-language/build-lookup.py"
@@ -120,16 +121,9 @@ def key(since):
     return f"tdarr-{EPISODE}-{int(datetime.fromisoformat(since).timestamp())}"
 
 
-def mail(subject, text, dedup, dry_run):
-    """Send one mail to human. True when sent (or printed), False when --dedup
-    found a live copy."""
-    if dry_run:
-        print(f"would mail: {subject}\n  key: {dedup}\n  {text}")
-        return True
-    out = run("gc", "mail", "send", "human", "-s", subject, "-m", text,
-              "--dedup", dedup, "--json", timeout=MAIL_TIMEOUT)
-    line = (out.strip().splitlines() or ["{}"])[-1]
-    return not json.loads(line).get("already_done")
+def mail(subject: str, text: str, dedup: str, dry_run: bool, kind: str = "exception") -> bool | None:
+    return producer_notice(subject, text, dedup, kind, run=run, timeout=MAIL_TIMEOUT,
+                           dry_run=dry_run, state=STATE)
 
 
 def why(e):
@@ -167,7 +161,7 @@ def main(argv=None, now=None):
                 episode["alerted"] = True
                 print("tdarr-original-language: " + ("mailed Tao" if sent else
                                                     "already mailed Tao"))
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as e:
                 print(f"tdarr-original-language: cannot mail: {why(e)}", file=sys.stderr)
                 failed += 1
     elif episode is not None:
@@ -180,10 +174,10 @@ def main(argv=None, now=None):
                     mail("[silent] Marble: Tdarr — original-language lookup is fine again",
                          sentences(["The original-language lookup on mother refreshes again",
                                     f"The problem started {episode['since']}"]),
-                         key(episode["since"]) + "-clear", dry_run)
+                         key(episode["since"]) + "-clear", dry_run, "tdarr-recovery")
                     del state["episode"]
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
-                        ValueError) as e:
+                        ValueError, OSError) as e:
                     print(f"tdarr-original-language: cannot mail the all-clear: {why(e)}",
                           file=sys.stderr)
                     failed += 1

@@ -205,11 +205,16 @@ class Watch(unittest.TestCase):
         return [(c[c.index("-s") + 1], c[c.index("-m") + 1], c[c.index("--dedup") + 1])
                 for c in calls]
 
+    def history(self, kind: str) -> list:
+        return [(r["subject"], r["body"], r["key"])
+                for file in (watch.STATE.parent / "attention").glob("*.jsonl")
+                for r in map(json.loads, file.read_text().splitlines()) if r["kind"] == kind]
+
     def started(self):
-        """A watch past its first run: the baseline is saved and mailed."""
+        """A watch past its first run: baseline durable, no owner mail."""
         self.assertEqual(self.run_watch(), 0)
-        self.assertEqual(len(self.sent()), 1)
-        self.mails.unlink()
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(len(self.history("tdarr-baseline")), 1)
 
     def subjects(self):
         return [s for s, _, _ in self.sent()]
@@ -221,7 +226,8 @@ class Watch(unittest.TestCase):
 class FirstRun(Watch):
     def test_saves_the_baseline_and_sends_one_summary(self):
         self.assertEqual(self.run_watch(), 0)
-        [(subject, text, key)] = self.sent()
+        [(subject, text, key)] = self.history("tdarr-baseline")
+        self.assertEqual(self.sent(), [])
         self.assertEqual(subject, "Marble: Tdarr — watch started")
         self.assertIn("8 transcode errors now", text)
         self.assertIn("0 health errors now", text)
@@ -251,15 +257,15 @@ class FirstRun(Watch):
         self.twice()
         self.assertIn("SettingsGlobalJSONDB", Tdarr.asked)
         self.assertNotIn("fixture-not-a-secret", watch.STATE.read_text())
-        self.assertNotIn("fixture-not-a-secret", self.mails.read_text() + self.out)
+        self.assertNotIn("fixture-not-a-secret", str(self.history("tdarr-baseline")) + self.out)
 
-    def test_a_failed_baseline_mail_is_sent_again(self):
-        self.bad_gc()
-        self.assertEqual(self.run_watch(), 1)
+    def test_a_failed_baseline_record_is_tried_again(self):
+        with patch("marble_core.adapters.gc_mail.GcMailNotifier.record", side_effect=OSError("full")):
+            self.assertEqual(self.run_watch(), 1)
         self.assertNotIn("errors", self.state())
-        self.good_gc()
         self.run_watch(NOW + MIN)
-        self.assertEqual(self.subjects(), ["Marble: Tdarr — watch started"])
+        self.assertEqual(self.subjects(), ["Marble: operational history unavailable"])
+        self.assertEqual(len(self.history("tdarr-baseline")), 1)
 
 
 class Errors(Watch):
@@ -269,6 +275,24 @@ class Errors(Watch):
             self.a["table3"].append({"file": f"/media/movies/New{n}.mkv",
                                      "lastTranscodeDate": NOW_MS + n * 1000,
                                      "transcodeErrorReason": "pnpm add failed: EEXIST"})
+
+    def test_only_a_complete_review_only_batch_is_local(self):
+        self.started()
+        self.rise()
+        for row in self.a["table3"][-2:]:
+            row["transcodeErrorReason"] = ("Reviewed media policy: Tdarr_Plugin_local_Policy_Production "
+                                           "v1.0.0: [DP2:CONTENT:METADATA_AMBIGUOUS] review required")
+        self.run_watch(NOW + MIN)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(len(self.history("tdarr-review")), 1)
+        self.assertEqual(self.state()["errors"]["transcode"]["count"], 10)
+        self.a["statistics"]["table3Count"] += 2
+        self.a["table3"].extend([dict(self.a["table3"][-1], lastTranscodeDate=NOW_MS + 3000),
+                                 {"lastTranscodeDate": NOW_MS + 4000,
+                                  "transcodeErrorReason": "[DP2:VERIFY:OUTPUT_INVALID] rejected"}])
+        self.run_watch(NOW + 2 * MIN)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("OUTPUT_INVALID", self.sent()[0][1])
 
     def test_a_rise_names_the_new_messages_once_at_once(self):
         self.started()
@@ -337,7 +361,8 @@ class Workers(Watch):
         self.run_watch(NOW + timedelta(minutes=61))
         self.assertEqual(self.sent(), [])  # one bad run is not yet an episode
         self.run_watch(NOW + timedelta(minutes=76))
-        [(subject, text, _), _] = self.sent()  # both workers
+        self.assertEqual(self.sent(), [])
+        [(subject, text, _), _] = self.history("tdarr-delay")  # both workers
         self.assertEqual(subject, "Marble: Tdarr — worker making no progress")
         self.assertIn("has stayed at 68.93% for 76 minutes, on S02E01.mkv", text)
 
@@ -368,6 +393,14 @@ class Staged(Watch):
         self.run_watch(NOW + 12 * MIN)
         self.run_watch(NOW + 13 * MIN)
         self.assertEqual(self.sent(), [])
+
+    def test_unsafe_acceptance_pages_on_first_sample_and_only_once(self):
+        self.started()
+        self.a["globalsettings"]["autoAcceptTranscodes"] = True
+        self.run_watch(NOW + MIN)
+        self.assertEqual(self.subjects(), ["Marble: Tdarr — Tdarr acceptance setting"])
+        self.run_watch(NOW + 2 * MIN)
+        self.assertEqual(len(self.sent()), 1)
 
     def test_a_finished_file_waiting_while_auto_accept_is_on(self):
         self.started()
@@ -458,10 +491,13 @@ class Queue(Watch):
         self.a["statistics"]["table1Count"] = 4
         self.a["table2"][0]["lastTranscodeDate"] = NOW_MS - 3 * HOUR_MS
         self.twice()
-        [(subject, text, _)] = self.sent()
+        self.assertEqual(self.sent(), [])
+        [(subject, text, _)] = self.history("tdarr-delay")
         self.assertEqual(subject, "Marble: Tdarr — queue stalled")
         self.assertIn("4 files wait in the transcode queue", text)
         self.assertIn("finished 3 hours ago", text)
+        self.twice(NOW + timedelta(hours=24))
+        self.assertEqual(self.subjects(), ["Marble: Tdarr — queue stalled"])
 
     def test_moving_workers_keep_a_long_backlog_quiet(self):
         self.started()
@@ -473,7 +509,7 @@ class Queue(Watch):
         self.started()
         self.tick_pct = self.tick_ts = False
         self.twice(NOW + timedelta(hours=2, minutes=15))
-        self.assertIn("Marble: Tdarr — queue stalled", self.subjects())
+        self.assertIn("Marble: Tdarr — queue stalled", [r[0] for r in self.history("tdarr-delay")])
 
     def test_queued_with_a_recent_completion_is_quiet(self):
         self.started()
@@ -736,7 +772,8 @@ class Episodes(Watch):
         self.run_watch(NOW + 4 * MIN)
         self.assertEqual(len(self.sent()), 1)  # one clean run is not yet the end
         self.run_watch(NOW + 5 * MIN)
-        subject, text, key = self.sent()[-1]
+        self.assertEqual(len(self.sent()), 1)
+        [(subject, text, key)] = self.history("tdarr-recovery")
         self.assertEqual(subject, "[silent] Marble: Tdarr — node not seen is fine again")
         self.assertIn("It lasted 75 minutes", text)
         self.assertEqual(key, first_key + "-clear")
@@ -800,7 +837,8 @@ class Unreachable(Watch):
         Tdarr.down = False
         self.seen(NOW_MS + 90 * 60000)
         self.twice(NOW + 5 * MIN)
-        self.assertEqual(sorted(self.subjects()[2:]), [
+        self.assertEqual(len(self.sent()), 2)
+        self.assertEqual(sorted(x[0] for x in self.history("tdarr-recovery")), [
             "[silent] Marble: Tdarr — cannot reach tdarr is fine again",
             "[silent] Marble: Tdarr — node not seen is fine again"])
 
@@ -862,14 +900,14 @@ class StateFile(Watch):
         self.assertEqual(self.run_watch(NOW + MIN), 0)
         self.assertIn("1 bad entry in errors", self.err)
         self.assertIn("node_log has the wrong shape", self.err)
-        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.subjects(), ["Marble: Tdarr — error baseline lost"])
 
     def test_not_json(self):
         self.write("{not json")
         self.assertEqual(self.run_watch(), 0)
         self.assertIn("not JSON", self.err)
         self.assertEqual(watch.STATE.with_suffix(".json.bad").read_text(), "{not json")
-        self.assertEqual(self.subjects(), ["Marble: Tdarr — watch started"])
+        self.assertEqual(self.subjects(), ["Marble: Tdarr — error baseline lost"])
 
     def test_a_dry_run_keeps_no_copy(self):
         self.write("[]")
@@ -963,7 +1001,7 @@ class Budget(Watch):
 class DryRun(Watch):
     def test_prints_the_mails_and_writes_nothing(self):
         self.assertEqual(self.run_watch(argv=["--dry-run"]), 0)
-        self.assertIn("would mail: Marble: Tdarr — watch started", self.out)
+        self.assertIn("would record: Marble: Tdarr — watch started", self.out)
         self.assertIn("open problems: none", self.out)
         self.assertFalse(watch.STATE.exists())
         self.assertEqual(self.sent(), [])

@@ -33,6 +33,25 @@ and guard disclosures in operational history. Send the owner one weekly
 summary, requested replies and consequential exceptions. Never suppress an
 unknown alert merely because its subject resembles a routine report.
 
+## What reaches the owner (31 December 2026)
+
+A silent Telegram message still takes attention. Tdarr and factory results
+use the same typed policy and private weekly history as maintenance reports.
+The producer retains its own retry cursor until the record or mail succeeds.
+Archive clean upgrade and rollback results, confirmed recoveries, a new
+watch baseline, and short queue or worker progress delays. Escalate a
+continuing delay after 24 hours from first observation. A missing baseline
+caused by a damaged state file is not a normal start.
+
+Tdarr counts held inputs and rejected outputs together. Only a full set of
+new rows with the exact metadata-review code and confirmed staging guards
+qualifies as routine. Send mixed, incomplete, unknown, health or verification
+failures. Keep drift, approval, staged owner review, controller failure,
+partial rollback and failed undo alerts. Unsafe or unknown acceptance and
+staging settings, mismatched or unapproved plugins, held routes and storage
+floor violations escalate on the first observation. Neither routing nor the weekly
+summary can approve a plugin, accept media or resume the backlog.
+
 ## Engineering admission (29 December 2026)
 
 A failed start during an update recovered before a speculative repair. Seven

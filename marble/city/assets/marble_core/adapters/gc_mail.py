@@ -31,6 +31,37 @@ MAX_AGE = 7 * 24 * 3600
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
+def producer_notice(subject: str, text: str, key: str, kind: str, *, run: Callable[..., str],
+                    timeout: int, dry_run: bool, state: Path | None = None) -> bool | None:
+    """For producers that already own durable retry state. Never advance it on failure.
+
+    Return None for local evidence, True for new mail and False for a duplicate.
+    Keep the producer's deadline and dedup key; do not create a second outbox.
+    """
+    local = routine(kind)
+    if dry_run:
+        print(f"would {'record' if local else 'mail'}: {subject}\n  key: {key}\n  {text}")
+        return None if local else True
+    if local:
+        sink = GcMailNotifier(outbox=state.with_name('notice-outbox.jsonl') if state else OUTBOX)
+        try:
+            sink.record(Notice(subject, text, False, key, kind))
+        except OSError:
+            day = datetime.now(timezone.utc).date()
+            run('gc', 'mail', 'send', 'human', '-s', 'Marble: operational history unavailable',
+                '-m', f'Cannot record {kind}. Check state storage; evidence remains pending.',
+                '--dedup', f'marble-attention-storage-{day}', timeout=timeout)
+            raise
+        return None
+    out = run('gc', 'mail', 'send', 'human', '-s', subject, '-m', text,
+              '--dedup', key, '--json', timeout=timeout)
+    try:
+        response = json.loads((out.strip().splitlines() or ['{}'])[-1])
+        return not response.get('already_done')
+    except (ValueError, AttributeError) as error:
+        raise OSError('invalid mailbox receipt') from error
+
+
 class GcMailNotifier:
     def __init__(self, *, city: str = CITY, outbox: Path = OUTBOX,
                  runner: Runner = subprocess.run, clock: Callable[[], float] = time.time):

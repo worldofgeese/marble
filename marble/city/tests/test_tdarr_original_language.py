@@ -158,9 +158,11 @@ class RunTests(Base):
         self.assertEqual(len(self.sent()), 1)  # one good run is not enough
         self.run_main(NOW + 6 * HOUR)
         mails = self.sent()
-        self.assertEqual(len(mails), 2)
-        self.assertTrue(self.subject(mails[1]).startswith("[silent] "))
-        self.assertEqual(mails[1]["key"], f"tdarr-lookup-{int(NOW.timestamp())}-clear")
+        self.assertEqual(len(mails), 1)
+        [file] = (self.state.parent / "attention").glob("*.jsonl")
+        row = json.loads(file.read_text())
+        self.assertEqual(row["kind"], "tdarr-recovery")
+        self.assertEqual(row["key"], f"tdarr-lookup-{int(NOW.timestamp())}-clear")
         self.assertEqual(json.loads(self.state.read_text()), {})
 
     def test_failure_kinds(self):
